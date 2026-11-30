@@ -98,7 +98,10 @@ type ref struct {
 type entry struct {
 	Note
 	refs []ref
-	stat FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
+	// refsCut is true when the note had more than MaxNoteRefs distinct links;
+	// the rest are not indexed and the note is flagged Partial.
+	refsCut bool
+	stat    FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
 	// mtime is the file modification time seen when the note was read, even for
 	// an unreadable note. It is the note's date when its frontmatter has none.
 	mtime time.Time
@@ -154,6 +157,12 @@ type Index struct {
 // for that note until the note is read again. Real vaults have hundreds of
 // tags; 20,000 is far above that and bounds the tag index to a few MB.
 const MaxIndexedTags = 20_000
+
+// MaxNoteRefs caps the distinct links (by kind, target and relation) kept per
+// note. A note past it is flagged Partial and its later distinct links are
+// not indexed. Real notes have dozens; this bounds a hostile one to a few MB
+// and the vault-wide re-resolve to a fixed cost per note.
+const MaxNoteRefs = 10_000
 
 // tagSet is the notes that hold one tag. name is the one string the index
 // shares among every note's Meta.Tags.
@@ -812,24 +821,30 @@ type refKey struct {
 // by distinct targets, not by link count. A frontmatter over
 // markdown.MaxFrontmatterBytes is neither parsed nor read for relations.
 func parse(path, content string) *entry {
-	all := links.Extract(content)
 	yamlStart, yamlEnd, blockEnd, hasFM := markdown.FrontmatterSpan(content)
 	bigFM := hasFM && yamlEnd-yamlStart > markdown.MaxFrontmatterBytes
 
-	refs := make([]ref, 0, len(all))
-	plain := make(map[refKey]int, len(all))
-	for _, r := range all {
+	var refs []ref
+	plain := map[refKey]int{}
+	cut := false
+	links.Scan(content, func(r links.Ref) {
 		k := refKey{r.Kind, targetOf(r), r.Target == ""}
 		inFM := hasFM && r.Offset < blockEnd
 		if i, ok := plain[k]; ok {
 			if !inFM {
 				refs[i].fmOnly = false
 			}
-			continue
+			return
+		}
+		if len(refs) >= MaxNoteRefs {
+			cut = true
+			return
 		}
 		plain[k] = len(refs)
 		refs = append(refs, ref{Ref: cloneRef(r), fmOnly: inFM})
-	}
+	})
+	// Scan yields wikilinks before markdown links; restore source order.
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].Offset < refs[j].Offset })
 	e := &entry{Note: Note{Path: path}}
 	// Relations are read only from a frontmatter ParseFrontmatter accepts: one
 	// that is invalid, repeats a key or is too complex gives plain links only.
@@ -841,18 +856,23 @@ func parse(path, content string) *entry {
 			rels, _, _ := markdown.ParseRelations(content)
 			typed := map[typedKey]bool{}
 			for _, rel := range rels {
-				for _, r := range links.Extract(rel.Value) {
+				links.Scan(rel.Value, func(r links.Ref) {
 					k := typedKey{refKey{r.Kind, targetOf(r), r.Target == ""}, rel.Name}
 					if typed[k] {
-						continue
+						return
+					}
+					if len(refs) >= MaxNoteRefs {
+						cut = true
+						return
 					}
 					typed[k] = true
 					refs = append(refs, ref{Ref: cloneRef(r), rel: rel.Name})
-				}
+				})
 			}
 		}
 	}
 	e.refs = refs
+	e.refsCut = cut
 	return e
 }
 

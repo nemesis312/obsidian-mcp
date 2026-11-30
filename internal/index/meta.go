@@ -86,7 +86,7 @@ func prepare(p, content string, readPartial bool) *entry {
 	e := parse(p, content)
 	body := search.StripFrontmatter(content)
 	scan := body
-	partial := readPartial
+	partial := readPartial || e.refsCut
 	if len(scan) > search.MaxBodyBytes {
 		partial = true
 		n := search.MaxBodyBytes
