@@ -71,6 +71,9 @@ type Note struct {
 type GraphNode struct {
 	ID   string
 	Kind NodeKind
+	// Project and Type are the note's frontmatter values. Only GraphPage sets
+	// them, and only on notes.
+	Project, Type string
 }
 
 // ref is a link found in a note: a plain one anywhere in its content, or a
@@ -432,6 +435,11 @@ func (ix *Index) Outgoing(path string) ([]Edge, error) {
 	}
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.outgoingLocked(path)
+}
+
+// outgoingLocked is Outgoing without the refresh. ix.mu must be held.
+func (ix *Index) outgoingLocked(path string) ([]Edge, error) {
 	e, err := ix.noteLocked(path)
 	if err != nil {
 		return nil, err
@@ -446,6 +454,11 @@ func (ix *Index) Backlinks(path string) ([]Edge, error) {
 	}
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.backlinksLocked(path)
+}
+
+// backlinksLocked is Backlinks without the refresh. ix.mu must be held.
+func (ix *Index) backlinksLocked(path string) ([]Edge, error) {
 	e, err := ix.noteLocked(path)
 	if err != nil {
 		return nil, err
@@ -464,16 +477,7 @@ func (ix *Index) Backlinks(path string) ([]Edge, error) {
 // good state.
 func (ix *Index) Orphans() []string {
 	_ = ix.Refresh()
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	out := []string{}
-	for p, e := range ix.notes {
-		if len(e.Out) == 0 && len(ix.in[p]) == 0 {
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
+	return ix.OrphansIn(Filter{})
 }
 
 // Graph returns every note, every ghost target and every linked attachment,
@@ -483,6 +487,11 @@ func (ix *Index) Graph() ([]GraphNode, []Edge) {
 	_ = ix.Refresh()
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.graphLocked()
+}
+
+// graphLocked is Graph without the refresh. ix.mu must be held.
+func (ix *Index) graphLocked() ([]GraphNode, []Edge) {
 	nodes := make([]GraphNode, 0, len(ix.notes))
 	seen := map[GraphNode]bool{}
 	edges := []Edge{}

@@ -25,8 +25,9 @@ import (
 // Index.Orphans calls Refresh first, so BenchmarkOrphans* is dominated by the
 // stat walk and cannot show a regression in the orphan computation itself.
 // It reports scan-ns/op: the time per call minus a Refresh measured on the
-// same index (noisy; a few ms either way). Task 5 adds a non-refreshing
-// orphan listing the benchmark can time alone.
+// same index (noisy; a few ms either way). BenchmarkOrphansIn10k times the
+// non-refreshing listing alone. The graph benchmarks below (Neighbors,
+// ShortestPath, Overview, Unresolved, GraphPage) never refresh either.
 const (
 	benchNotes   = 5000
 	benchFolders = 50
@@ -124,6 +125,113 @@ func BenchmarkOrphans5k(b *testing.B)         { benchOrphans(b, benchNotes, benc
 func BenchmarkBuild10k(b *testing.B)           { benchBuild(b, bigNotes, bigFolders) }
 func BenchmarkRefreshNoChange10k(b *testing.B) { benchRefreshNoChange(b, bigNotes, bigFolders) }
 func BenchmarkOrphans10k(b *testing.B)         { benchOrphans(b, bigNotes, bigFolders) }
+
+// BenchmarkOrphansIn10k times the orphan listing without the stat walk.
+func BenchmarkOrphansIn10k(b *testing.B) {
+	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
+	if got := len(ix.OrphansIn(index.Filter{})); got != st.Orphans || got == 0 {
+		b.Fatalf("OrphansIn = %d notes, generator isolated %d", got, st.Orphans)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = ix.OrphansIn(index.Filter{})
+	}
+}
+
+// BenchmarkNeighbors10k walks two hops around the most linked note of the
+// vault, in both directions.
+func BenchmarkNeighbors10k(b *testing.B) {
+	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
+	if len(st.Hubs) == 0 {
+		b.Fatal("the generator wrote no hub")
+	}
+	hub := st.Hubs[0]
+	o := index.NeighborOptions{Depth: 2, MaxVisit: 10_000}
+	items, _ := ix.Neighbors(hub, o)
+	back, err := ix.Backlinks(hub)
+	if err != nil {
+		b.Fatal(err)
+	}
+	if len(items) < 500 || len(items) < len(back) {
+		b.Fatalf("%d neighbors for a hub with %d backlinks", len(items), len(back))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = ix.Neighbors(hub, o)
+	}
+}
+
+// BenchmarkShortestPath10k finds undirected paths between notes far apart in
+// the generated graph.
+func BenchmarkShortestPath10k(b *testing.B) {
+	ix, _, _, _ := benchIndex(b, bigNotes, bigFolders, true)
+	paths := ix.NotePaths()
+	type pair struct{ from, to string }
+	var pairs []pair
+	for i := 0; len(pairs) < 20 && i < len(paths); i++ {
+		p := pair{paths[i], paths[len(paths)-1-(i*37)%len(paths)]}
+		if r := ix.ShortestPath(p.from, p.to, index.PathOptions{MaxDepth: 10}); r.Found && len(r.Steps) >= 2 {
+			pairs = append(pairs, p)
+		}
+	}
+	if len(pairs) < 20 {
+		b.Fatalf("only %d connected pairs found in a 10,000 note vault", len(pairs))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p := pairs[i%len(pairs)]
+		_ = ix.ShortestPath(p.from, p.to, index.PathOptions{MaxDepth: 10})
+	}
+}
+
+func BenchmarkOverview10k(b *testing.B) {
+	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
+	ov := ix.Overview(index.OverviewOptions{Top: 25})
+	if ov.Notes != bigNotes || ov.Orphans != st.Orphans || ov.Links < bigNotes || ov.TypedLinks == 0 ||
+		len(ov.Hubs) != 25 || len(ov.TopTags) == 0 || ov.UnresolvedTargets == 0 {
+		b.Fatalf("overview of the 10k vault looks empty: %+v", ov)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = ix.Overview(index.OverviewOptions{Top: 25})
+	}
+}
+
+func BenchmarkUnresolved10k(b *testing.B) {
+	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
+	got := ix.UnresolvedTargets(index.Filter{})
+	if st.Ghosts == 0 || len(got) == 0 || len(got) > st.Ghosts {
+		b.Fatalf("%d unresolved targets, generator linked %d ghosts", len(got), st.Ghosts)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = ix.UnresolvedTargets(index.Filter{})
+	}
+}
+
+// BenchmarkGraphPage10k pages the whole 10,000 note graph, 500 notes at a time.
+func BenchmarkGraphPage10k(b *testing.B) {
+	ix, _, _, _ := benchIndex(b, bigNotes, bigFolders, true)
+	walk := func() (notes, edges int) {
+		after := ""
+		for {
+			p := ix.GraphPage(index.Filter{}, after, 500, 100)
+			notes += len(p.Notes)
+			edges += len(p.Edges)
+			if p.Next == "" {
+				return notes, edges
+			}
+			after = p.Next
+		}
+	}
+	if notes, edges := walk(); notes != bigNotes || edges < bigNotes {
+		b.Fatalf("paged %d notes and %d edges", notes, edges)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_, _ = walk()
+	}
+}
 
 // BenchmarkUpdate10k measures Index.Update of one changed note in a 10,000
 // note index. The file is rewritten outside the timed section.
