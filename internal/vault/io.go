@@ -219,8 +219,30 @@ func (v *Vault) ReadNote(path string) (string, error) {
 		return "", err
 	}
 	readNoteHook.run()
-	content, err := v.readValidated("read note", path, safePath)
+	content, err := v.readNoteBounded(path, safePath)
 	return string(content), err
+}
+
+// readNoteBounded reads a whole note, refusing one over MaxNoteBytes: by its
+// size before reading, and by never reading past the limit when the file
+// grows after the stat.
+func (v *Vault) readNoteBounded(arg, safePath string) ([]byte, error) {
+	f, rel, closeAll, err := v.openRegular("read note", arg, safePath)
+	if err != nil {
+		return nil, err
+	}
+	defer closeAll()
+	if info, serr := f.Stat(); serr == nil && info.Size() > MaxNoteBytes {
+		return nil, errNoteTooBig(rel, info.Size())
+	}
+	content, err := io.ReadAll(io.LimitReader(f, MaxNoteBytes+1))
+	if err != nil {
+		return nil, v.fsError("read note", arg, err)
+	}
+	if len(content) > MaxNoteBytes {
+		return nil, errNoteTooBig(rel, int64(len(content)))
+	}
+	return content, nil
 }
 
 // ReadNoteHead implements index.BoundedSource: it reads at most max bytes of a
@@ -428,6 +450,21 @@ func errNoteTooBig(rel string, size int64) error {
 		filepath.ToSlash(rel), size, int64(MaxNoteBytes), MaxNoteBytes>>20)
 }
 
+// errResultTooBig is the refusal of a write whose resulting note would be over
+// MaxNoteBytes. The note is never written, so it is as it was.
+func errResultTooBig(rel string, size int) error {
+	return argErrorf("the note %s would be %d bytes after this change, over the %d bytes (%d MiB) this server writes to one note; nothing was written and the note is unchanged. Split the content into smaller notes",
+		filepath.ToSlash(rel), size, int64(MaxNoteBytes), MaxNoteBytes>>20)
+}
+
+// checkResultSize refuses a write of n bytes to rel when n is over MaxNoteBytes.
+func checkResultSize(rel string, n int) error {
+	if n > MaxNoteBytes {
+		return errResultTooBig(rel, n)
+	}
+	return nil
+}
+
 // readNoteAfterStreamHook, when set by a test, runs after a pass has read the
 // whole note and before its size is checked against the file.
 var readNoteAfterStreamHook testHook
@@ -622,6 +659,9 @@ func (v *Vault) indexRemove(norm string) {
 func (v *Vault) writeNoteLocked(path, content string) error {
 	norm, err := NormalizeNotePath(path)
 	if err != nil {
+		return err
+	}
+	if err := checkResultSize(norm, len(content)); err != nil {
 		return err
 	}
 	safePath, err := v.resolveNote(norm)

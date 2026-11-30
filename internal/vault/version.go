@@ -173,6 +173,10 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 		}
 	}
 
+	if err := checkResultSize(out, len(content)); err != nil {
+		return NoteSnapshot{}, err
+	}
+
 	err = func() error {
 		if writeLockHook != nil {
 			writeLockHook()
@@ -233,7 +237,15 @@ func (v *Vault) AppendToNote(arg, content, expected string) (NoteSnapshot, error
 		if content == "" {
 			return current, nil // nothing to append: not even a newline is added
 		}
+		sep := 0
 		if !strings.HasSuffix(current, "\n") {
+			sep = 1
+		}
+		// Checked before the concatenation, so a refused append builds nothing.
+		if err := checkResultSize(rel, len(current)+sep+len(content)); err != nil {
+			return "", err
+		}
+		if sep == 1 {
 			current += "\n"
 		}
 		return current + content, nil

@@ -65,6 +65,9 @@ func writeTemp(r *os.Root, targetRel string, data []byte, mode fs.FileMode) (tmp
 // writeFileAtomic replaces rel with data via temp file + rename, through r,
 // keeping the existing file's mode (0644 for new files).
 func writeFileAtomic(r *os.Root, rel string, data []byte) error {
+	if err := checkResultSize(rel, len(data)); err != nil {
+		return err
+	}
 	mode := defaultNoteMode
 	if info, err := r.Stat(rel); err == nil {
 		if info.IsDir() {
@@ -86,6 +89,9 @@ func writeFileAtomic(r *os.Root, rel string, data []byte) error {
 // createExclusive creates rel with data and mode through r, failing with
 // errNoteExists if it already exists.
 func createExclusive(r *os.Root, rel string, data []byte, mode fs.FileMode) error {
+	if err := checkResultSize(rel, len(data)); err != nil {
+		return err
+	}
 	tmp, err := writeTemp(r, rel, data, mode)
 	if err != nil {
 		return err
