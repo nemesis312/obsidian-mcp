@@ -1,4 +1,4 @@
-.PHONY: build test coverage lint deps clean install release snapshot help
+.PHONY: build test bench coverage lint deps clean install release snapshot help
 
 # Binary name
 BINARY=obsidian-mcp
@@ -19,6 +19,10 @@ build: ## Build the binary
 test: ## Run tests
 	@echo "Running tests..."
 	@go test -v -race ./...
+
+bench: ## Run benchmarks
+	@echo "Running benchmarks..."
+	@go test -run '^$$' -bench . -benchmem ./internal/...
 
 coverage: ## Run tests with coverage
 	@echo "Running tests with coverage..."

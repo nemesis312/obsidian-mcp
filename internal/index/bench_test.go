@@ -2,55 +2,35 @@ package index_test
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 )
 
 const (
 	benchNotes   = 5000
 	benchFolders = 50
+	bigNotes     = 10000
+	bigFolders   = 100
 )
 
-// genVault writes benchNotes notes across benchFolders folders. Each note is
-// 0.5-3 KB; when linked is true it holds 3-10 basename wikilinks to other
-// notes, otherwise none. The seed is fixed, so every run sees the same vault.
-func genVault(tb testing.TB, root string, linked bool) {
+// genVault writes n notes across folders folders with the shared synthetic
+// generator. The seed is fixed, so every run sees the same vault. When
+// linked is false the notes have no links and no frontmatter.
+func genVault(tb testing.TB, root string, n, folders int, linked bool) {
 	tb.Helper()
-	rng := rand.New(rand.NewPCG(1, 2))
-	const filler = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. "
-	for i := 0; i < benchNotes; i++ {
-		dir := filepath.Join(root, fmt.Sprintf("folder%02d", i%benchFolders))
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			tb.Fatal(err)
-		}
-		var sb strings.Builder
-		fmt.Fprintf(&sb, "# Note %d\n\n", i)
-		if linked {
-			for n := 3 + rng.IntN(8); n > 0; n-- {
-				fmt.Fprintf(&sb, "See [[note%04d]]. ", rng.IntN(benchNotes))
-			}
-		}
-		size := 500 + rng.IntN(2501)
-		for sb.Len() < size {
-			sb.WriteString(filler)
-		}
-		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("note%04d.md", i)), []byte(sb.String()), 0o644); err != nil {
-			tb.Fatal(err)
-		}
-	}
+	testvault.Generate(tb, root, testvault.Options{Notes: n, Folders: folders, Seed: 1, Linked: linked})
 }
 
-func benchSource(tb testing.TB, linked bool) *vault.Vault {
+func benchSource(tb testing.TB, n, folders int, linked bool) *vault.Vault {
 	tb.Helper()
 	root := tb.TempDir()
-	genVault(tb, root, linked)
+	genVault(tb, root, n, folders, linked)
 	v, err := vault.New(root)
 	if err != nil {
 		tb.Fatal(err)
@@ -58,8 +38,8 @@ func benchSource(tb testing.TB, linked bool) *vault.Vault {
 	return v
 }
 
-func BenchmarkBuild5k(b *testing.B) {
-	v := benchSource(b, true)
+func benchBuild(b *testing.B, n, folders int) {
+	v := benchSource(b, n, folders, true)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		if _, err := index.Build(v); err != nil {
@@ -68,8 +48,8 @@ func BenchmarkBuild5k(b *testing.B) {
 	}
 }
 
-func BenchmarkRefreshNoChange5k(b *testing.B) {
-	v := benchSource(b, true)
+func benchRefreshNoChange(b *testing.B, n, folders int) {
+	v := benchSource(b, n, folders, true)
 	ix, err := index.Build(v)
 	if err != nil {
 		b.Fatal(err)
@@ -82,8 +62,8 @@ func BenchmarkRefreshNoChange5k(b *testing.B) {
 	}
 }
 
-func BenchmarkOrphans5k(b *testing.B) {
-	v := benchSource(b, true)
+func benchOrphans(b *testing.B, n, folders int) {
+	v := benchSource(b, n, folders, true)
 	ix, err := index.Build(v)
 	if err != nil {
 		b.Fatal(err)
@@ -94,13 +74,58 @@ func BenchmarkOrphans5k(b *testing.B) {
 	}
 }
 
+func BenchmarkBuild5k(b *testing.B)           { benchBuild(b, benchNotes, benchFolders) }
+func BenchmarkRefreshNoChange5k(b *testing.B) { benchRefreshNoChange(b, benchNotes, benchFolders) }
+func BenchmarkOrphans5k(b *testing.B)         { benchOrphans(b, benchNotes, benchFolders) }
+
+func BenchmarkBuild10k(b *testing.B)           { benchBuild(b, bigNotes, bigFolders) }
+func BenchmarkRefreshNoChange10k(b *testing.B) { benchRefreshNoChange(b, bigNotes, bigFolders) }
+func BenchmarkOrphans10k(b *testing.B)         { benchOrphans(b, bigNotes, bigFolders) }
+
+// BenchmarkUpdate10k measures Index.Update of one changed note in a 10,000
+// note index. The file is rewritten outside the timed section.
+func BenchmarkUpdate10k(b *testing.B) {
+	root := b.TempDir()
+	genVault(b, root, bigNotes, bigFolders, true)
+	v, err := vault.New(root)
+	if err != nil {
+		b.Fatal(err)
+	}
+	ix, err := index.Build(v)
+	if err != nil {
+		b.Fatal(err)
+	}
+	paths := ix.NotePaths()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		b.StopTimer()
+		p := paths[(i*7919)%len(paths)]
+		full := filepath.Join(root, filepath.FromSlash(p))
+		f, err := os.OpenFile(full, os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if _, err := fmt.Fprintf(f, "\nEdit %d links [[note%05d]].\n", i, (i*31)%bigNotes); err != nil {
+			f.Close()
+			b.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err := ix.Update(p); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 // TestOrphans5kLinkless guards against a regression to O(N^2): with no links
 // at all, every note is an orphan, which was the worst case of the old code.
 func TestOrphans5kLinkless(t *testing.T) {
 	if testing.Short() {
 		t.Skip("generates 5,000 notes")
 	}
-	v := benchSource(t, false)
+	v := benchSource(t, benchNotes, benchFolders, false)
 	ix, err := index.Build(v)
 	if err != nil {
 		t.Fatal(err)
