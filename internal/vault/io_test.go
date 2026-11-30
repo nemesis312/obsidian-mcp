@@ -287,7 +287,7 @@ func TestReadCanvasRequiresCanvas(t *testing.T) {
 	}
 }
 
-// A canvas over 32 MiB is refused from its size, without reading it; one at
+// A canvas over 4 MiB is refused from its size, without reading it; one at
 // the limit is not refused for its size.
 func TestReadCanvasSizeLimit(t *testing.T) {
 	v := newTestVault(t)
@@ -307,7 +307,7 @@ func TestReadCanvasSizeLimit(t *testing.T) {
 	}
 	mk("over.canvas", MaxCanvasBytes+1)
 	_, err := v.ReadCanvas("over.canvas")
-	if err == nil || !strings.Contains(err.Error(), "too large") || !strings.Contains(err.Error(), "32 MiB") {
+	if err == nil || !strings.Contains(err.Error(), "too large") || !strings.Contains(err.Error(), "4 MiB") {
 		t.Fatalf("over the limit: err = %v", err)
 	}
 	if strings.Contains(err.Error(), v.Root()) {

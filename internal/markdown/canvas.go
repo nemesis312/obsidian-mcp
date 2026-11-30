@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,13 +40,115 @@ type CanvasEdge struct {
 	Label    string `json:"label,omitempty"`
 }
 
-// ParseCanvas decodes a canvas JSON file
+// MaxCanvasNodes and MaxCanvasEdges bound what ParseCanvas accepts. Obsidian
+// canvases have tens to a few thousand of each; the cap keeps the decoded
+// size to a few MB whatever the file holds.
+const (
+	MaxCanvasNodes = 20_000
+	MaxCanvasEdges = 20_000
+)
+
+// ParseCanvas decodes a canvas JSON file. It reads the nodes and edges one at
+// a time and refuses a canvas with more than MaxCanvasNodes nodes or
+// MaxCanvasEdges edges before holding them all.
 func ParseCanvas(content []byte) (*Canvas, error) {
-	var canvas Canvas
-	if err := json.Unmarshal(content, &canvas); err != nil {
+	c, err := parseCanvas(content)
+	if err != nil {
+		var tooMany *canvasTooLargeError
+		if errors.As(err, &tooMany) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("invalid canvas JSON: %s", canvasDecodeReason(err))
 	}
+	return c, nil
+}
+
+type canvasTooLargeError struct{ what string }
+
+func (e *canvasTooLargeError) Error() string {
+	limit := MaxCanvasNodes
+	if e.what == "edges" {
+		limit = MaxCanvasEdges
+	}
+	return fmt.Sprintf("canvas has more than %d %s, which is more than this server reads; split it into smaller canvases", limit, e.what)
+}
+
+var errNotCanvas = errors.New("not a canvas")
+
+func parseCanvas(content []byte) (*Canvas, error) {
+	dec := json.NewDecoder(bytes.NewReader(content))
+	var canvas Canvas
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil { // a bare null, which json.Unmarshal reads as an empty canvas
+		if _, err := dec.Token(); err != io.EOF {
+			return nil, errNotCanvas
+		}
+		return &canvas, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil, errNotCanvas
+	}
+	for dec.More() {
+		keyTok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, _ := keyTok.(string)
+		switch key {
+		case "nodes":
+			canvas.Nodes, err = decodeList[CanvasNode](dec, MaxCanvasNodes, "nodes")
+		case "edges":
+			canvas.Edges, err = decodeList[CanvasEdge](dec, MaxCanvasEdges, "edges")
+		default:
+			var skip json.RawMessage
+			err = dec.Decode(&skip)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if _, err := dec.Token(); err != nil { // the closing brace
+		return nil, err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		if err == nil {
+			err = errNotCanvas
+		}
+		return nil, err
+	}
 	return &canvas, nil
+}
+
+// decodeList reads a JSON array of T, or null, refusing more than limit items.
+func decodeList[T any](dec *json.Decoder, limit int, what string) ([]T, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, &json.UnmarshalTypeError{Value: "non-array", Offset: dec.InputOffset()}
+	}
+	var out []T
+	for dec.More() {
+		if len(out) >= limit {
+			return nil, &canvasTooLargeError{what: what}
+		}
+		var item T
+		if err := dec.Decode(&item); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	if _, err := dec.Token(); err != nil { // the closing bracket
+		return nil, err
+	}
+	return out, nil
 }
 
 // GetCanvasFiles returns all file references in a canvas
