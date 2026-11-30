@@ -8,12 +8,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 )
 
-var _ index.Source = (*Vault)(nil)
+var (
+	_ index.Source        = (*Vault)(nil)
+	_ index.BoundedSource = (*Vault)(nil)
+)
 
 // walkVault walks the vault without following symlinks (info is from Lstat),
 // skipping every hidden file or directory, which covers .obsidian and .git.
@@ -98,6 +102,9 @@ func (v *Vault) ListFiles() ([]string, error) {
 // note are not detected until the link itself changes. Entries that are
 // neither regular files nor symlinks (FIFOs, sockets, devices) are skipped.
 func (v *Vault) StatNotes() ([]index.FileStat, error) {
+	if statWalkHook != nil {
+		statWalkHook()
+	}
 	var out []index.FileStat
 	err := v.walkVault(func(rel string, info os.FileInfo) {
 		if m := info.Mode(); !m.IsRegular() && m&fs.ModeSymlink == 0 {
@@ -136,6 +143,10 @@ func (v *Vault) ListCanvases() ([]string, error) {
 	return canvases, err
 }
 
+// statWalkHook, when set by a test, runs at the start of every StatNotes, so
+// a test can count the stat walks a call makes.
+var statWalkHook func()
+
 // readNoteHook, when set by a test, runs between validation and open.
 var readNoteHook func()
 
@@ -153,39 +164,71 @@ func (v *Vault) ReadNote(path string) (string, error) {
 	return string(content), err
 }
 
+// ReadNoteHead implements index.BoundedSource: it reads at most max bytes of a
+// note through the same validated, root-scoped open as ReadNote. When the
+// note is longer, the content is cut on a rune boundary and partial is true.
+func (v *Vault) ReadNoteHead(path string, max int) (content string, partial bool, err error) {
+	safePath, err := v.security.ValidatePath(path)
+	if err != nil {
+		return "", false, err
+	}
+	b, partial, err := v.readValidatedLimit("read note", path, safePath, max)
+	return string(b), partial, err
+}
+
 // readValidated reads safePath, a path ValidatePath returned for arg. The
 // file is opened through an os.Root on the vault, so a symlink swapped in
 // after the check cannot lead outside the vault, and only a regular file is
 // read (a FIFO is rejected without blocking: O_NONBLOCK on unix). Errors
 // name arg or a vault-relative path, prefixed with op.
 func (v *Vault) readValidated(op, arg, safePath string) ([]byte, error) {
+	b, _, err := v.readValidatedLimit(op, arg, safePath, 0)
+	return b, err
+}
+
+// readValidatedLimit is readValidated that reads at most limit bytes when
+// limit > 0 (limit <= 0 reads the whole file). A longer file is cut on a
+// rune boundary and partial is true. The file is never read past limit+1
+// bytes.
+func (v *Vault) readValidatedLimit(op, arg, safePath string, limit int) (content []byte, partial bool, err error) {
 	rel, err := filepath.Rel(v.security.root, safePath)
 	if err != nil || !relInside(rel) {
-		return nil, errOutside
+		return nil, false, errOutside
 	}
 
 	root, err := os.OpenRoot(v.security.root)
 	if err != nil {
-		return nil, v.fsError(op, arg, err)
+		return nil, false, v.fsError(op, arg, err)
 	}
 	defer root.Close()
 	f, err := root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
 	if err != nil {
-		return nil, v.fsError(op, arg, err)
+		return nil, false, v.fsError(op, arg, err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, v.fsError(op, arg, err)
+		return nil, false, v.fsError(op, arg, err)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s %s: not a regular file", op, filepath.ToSlash(rel))
+		return nil, false, fmt.Errorf("%s %s: not a regular file", op, filepath.ToSlash(rel))
 	}
-	content, err := io.ReadAll(f)
+	var r io.Reader = f
+	if limit > 0 {
+		r = io.LimitReader(f, int64(limit)+1)
+	}
+	content, err = io.ReadAll(r)
 	if err != nil {
-		return nil, v.fsError(op, arg, err)
+		return nil, false, v.fsError(op, arg, err)
 	}
-	return content, nil
+	if limit > 0 && len(content) > limit {
+		n := limit
+		for n > 0 && !utf8.RuneStart(content[n]) {
+			n--
+		}
+		content, partial = content[:n], true
+	}
+	return content, partial, nil
 }
 
 // NormalizeNotePath enforces that write operations only target markdown notes.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/nemesis312/obsidian-mcp/internal/links"
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
 // FileStat is the stat data the index compares to detect changes.
@@ -88,6 +89,11 @@ type entry struct {
 	Note
 	refs []ref
 	stat FileStat // zero after Update: re-verified by the next stat walk
+	meta Meta
+	keys metaKeys
+	// prep is the analyzed search document. prepare fills it outside the
+	// lock; setLocked hands it to the corpus and clears it.
+	prep search.Prepared
 }
 
 // Index is safe for concurrent use.
@@ -112,6 +118,12 @@ type Index struct {
 	// because its walk and reads may be older than that write.
 	epoch   uint64
 	written map[string]uint64
+
+	// corpus holds the search document of every note, keyed by path. It and
+	// tagIdx change only under ix.mu, in setLocked and dropLocked, so they
+	// always describe exactly the notes in ix.notes.
+	corpus *search.Corpus
+	tagIdx map[string]map[string]struct{} // exact tag -> note paths
 }
 
 // Build stats and reads the whole vault. It fails only when the stat walk
@@ -124,6 +136,8 @@ func Build(src Source) (*Index, error) {
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
 		written:  map[string]uint64{},
+		corpus:   search.NewCorpus(search.Limits{}),
+		tagIdx:   map[string]map[string]struct{}{},
 	}
 	if err := ix.Refresh(); err != nil {
 		return nil, err
@@ -132,10 +146,28 @@ func Build(src Source) (*Index, error) {
 }
 
 type readResult struct {
-	path    string
-	stat    FileStat
-	content string
-	err     error
+	path  string
+	stat  FileStat
+	entry *entry // prepared outside the lock; nil when err is set
+	err   error
+}
+
+// readPrepared reads a note, at most MaxReadBytes of it when the source can
+// bound a read, and prepares it. A read error gives an empty note, so an
+// unreadable note is still found by its name; the error is returned too.
+func (ix *Index) readPrepared(p string) (*entry, error) {
+	var content string
+	var partial bool
+	var err error
+	if b, ok := ix.src.(BoundedSource); ok {
+		content, partial, err = b.ReadNoteHead(p, MaxReadBytes)
+	} else {
+		content, err = ix.src.ReadNote(p)
+	}
+	if err != nil {
+		content, partial = "", false
+	}
+	return prepare(p, content, partial), err
 }
 
 // Refresh stats the vault, re-reads only new or changed notes, drops deleted
@@ -207,7 +239,7 @@ func (ix *Index) Refresh() error {
 
 	if len(toRead) > 0 || len(deleted) > 0 || attsChanged {
 		for i := range toRead {
-			toRead[i].content, toRead[i].err = ix.src.ReadNote(toRead[i].path)
+			toRead[i].entry, toRead[i].err = ix.readPrepared(toRead[i].path)
 		}
 		ix.apply(snap, toRead, deleted, attsChanged, attStats)
 	}
@@ -237,20 +269,19 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		_, existed := ix.notes[r.path]
 		if errors.Is(r.err, fs.ErrNotExist) {
 			if existed {
-				delete(ix.notes, r.path)
+				ix.dropLocked(r.path)
 				pathsChanged = true
 			}
 			continue
 		}
-		content, stat := r.content, r.stat
+		e, stat := r.entry, r.stat
 		if r.err != nil {
 			// Unreadable: an existing note with no content. A zero stat
 			// makes the next Refresh retry it, so transient locks heal.
-			content, stat = "", FileStat{}
+			stat = FileStat{}
 		}
-		e := parse(r.path, content)
 		e.stat = stat
-		ix.notes[r.path] = e
+		ix.setLocked(r.path, e)
 		changed = append(changed, e)
 		if !existed {
 			pathsChanged = true
@@ -261,7 +292,7 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 			continue
 		}
 		if _, ok := ix.notes[p]; ok {
-			delete(ix.notes, p)
+			ix.dropLocked(p)
 			pathsChanged = true
 		}
 	}
@@ -296,7 +327,7 @@ func (ix *Index) Update(path string) error {
 	}
 	ix.mu.RUnlock()
 
-	content, err := ix.src.ReadNote(path)
+	e, err := ix.readPrepared(path)
 
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
@@ -304,16 +335,12 @@ func (ix *Index) Update(path string) error {
 	_, existed := ix.notes[path]
 	if errors.Is(err, fs.ErrNotExist) {
 		if existed {
-			delete(ix.notes, path)
+			ix.dropLocked(path)
 			ix.reindex(true, nil)
 		}
 		return fmt.Errorf("index: update %s: %w", path, err)
 	}
-	if err != nil {
-		content = ""
-	}
-	e := parse(path, content)
-	ix.notes[path] = e
+	ix.setLocked(path, e)
 	ix.reindex(!existed, []*entry{e})
 	if err != nil {
 		return fmt.Errorf("index: update %s: %w", path, err)
@@ -334,8 +361,48 @@ func (ix *Index) Remove(path string) {
 		path = c
 	}
 	ix.markWrittenLocked(path)
-	delete(ix.notes, path)
+	ix.dropLocked(path)
 	ix.reindex(true, nil)
+}
+
+// setLocked stores e as the note at p, replacing any earlier entry, and keeps
+// the tag index and the search corpus in step. ix.mu must be held for writing.
+func (ix *Index) setLocked(p string, e *entry) {
+	if old, ok := ix.notes[p]; ok {
+		ix.untagLocked(p, old)
+	}
+	ix.notes[p] = e
+	for _, t := range e.meta.Tags {
+		set := ix.tagIdx[t]
+		if set == nil {
+			set = map[string]struct{}{}
+			ix.tagIdx[t] = set
+		}
+		set[p] = struct{}{}
+	}
+	ix.corpus.Put(p, e.prep)
+	e.prep = search.Prepared{}
+}
+
+// dropLocked removes the note at p from the notes, the tag index and the
+// corpus. ix.mu must be held for writing.
+func (ix *Index) dropLocked(p string) {
+	if old, ok := ix.notes[p]; ok {
+		ix.untagLocked(p, old)
+	}
+	delete(ix.notes, p)
+	ix.corpus.Delete(p)
+}
+
+func (ix *Index) untagLocked(p string, old *entry) {
+	for _, t := range old.meta.Tags {
+		if set := ix.tagIdx[t]; set != nil {
+			delete(set, p)
+			if len(set) == 0 {
+				delete(ix.tagIdx, t)
+			}
+		}
+	}
 }
 
 // Canonical returns the indexed note path matching path, ignoring case, NFC
