@@ -219,7 +219,9 @@ func toolError(v *vault.Vault, err error) *mcp.CallToolResult {
 		msg = "The request was cancelled or timed out before it finished. Try again."
 	case errors.As(err, &arg):
 		msg = arg.Msg
-	case errors.As(err, &rel), errors.As(err, &seed):
+	case errors.As(err, &rel):
+		msg = unknownRelationMessage(rel)
+	case errors.As(err, &seed):
 		msg = err.Error()
 	case errors.As(err, &amb):
 		msg = err.Error() // lists the candidate paths
@@ -230,6 +232,20 @@ func toolError(v *vault.Vault, err error) *mcp.CallToolResult {
 		msg = scrubRoot(msg, v.Root())
 	}
 	return errorResult(msg)
+}
+
+// unknownRelationMessage words a vault.UnknownRelationError with every name
+// cleaned by cleanText: the relations this vault uses come from its notes, and
+// the name asked for from the caller.
+func unknownRelationMessage(e *vault.UnknownRelationError) string {
+	if len(e.Known) == 0 {
+		return fmt.Sprintf("no such relation %s; this vault has no links yet", quote(e.Name))
+	}
+	known := make([]string, len(e.Known))
+	for i, k := range e.Known {
+		known[i] = cleanText(k, maxNameBytes)
+	}
+	return fmt.Sprintf("no such relation %s; this vault uses: %s", quote(e.Name), strings.Join(known, ", "))
 }
 
 // scrubRoot replaces every spelling of the vault root in msg with "<vault>".

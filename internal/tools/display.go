@@ -117,7 +117,14 @@ func (c *clipper) field(kind, s string, max int) string {
 // relation name.
 func (c *clipper) tag(s string) string   { return c.field("tags", s, maxTagBytes) }
 func (c *clipper) title(s string) string { return c.field("titles", s, maxTitleBytes) }
-func (c *clipper) name(s string) string  { return c.field("names", s, maxNameBytes) }
+
+// name cleans the text first (cleanText: control, bidi and zero-width
+// characters out, white space collapsed) because the names of projects,
+// types, statuses and relations come from notes. Accented and non-Latin
+// letters are kept.
+func (c *clipper) name(s string) string {
+	return c.field("names", cleanText(s, 4*maxNameBytes), maxNameBytes)
+}
 
 // path returns the note path to put in an item and whether it is too long to
 // be returned. A path that fits maxPathBytes is returned byte for byte (it is
