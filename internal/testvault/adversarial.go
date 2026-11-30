@@ -60,7 +60,7 @@ func Adversarial(tb testing.TB, root string) []Case {
 		var b bytes.Buffer
 		b.WriteString("# Marks\n\nnormal words before. e")
 		for i := 0; i < 500_000; i++ {
-			b.WriteString("́")
+			b.WriteString("\u0301")
 		}
 		b.WriteString(" and normal words after.\n")
 		write("adv-marks/marks.md", b.String())
@@ -123,6 +123,31 @@ func Adversarial(tb testing.TB, root string) []Case {
 		}
 		add("clique", "adv-clique", "300 notes that each link the other 299")
 	}
+	// 100,000 plain lines with no blank line: one paragraph. The setext
+	// heading scan looks back over such a run.
+	{
+		var sb strings.Builder
+		for i := 0; i < 100_000; i++ {
+			sb.WriteString("line ")
+			sb.WriteString(strconv.Itoa(i))
+			sb.WriteByte('\n')
+		}
+		write("adv-paragraph/paragraph.md", sb.String())
+		add("long-paragraph", "adv-paragraph/paragraph.md", "100,000 short plain lines with no blank line (about 1 MB)")
+	}
+	// Heading levels that jump between deep and shallow.
+	{
+		var sb strings.Builder
+		levels := [...]int{1, 6, 2, 5, 1, 6, 3, 4}
+		for i := 0; i < 100_000; i++ {
+			sb.WriteString(strings.Repeat("#", levels[i%len(levels)]))
+			sb.WriteString(" a")
+			sb.WriteString(strconv.Itoa(i))
+			sb.WriteByte('\n')
+		}
+		write("adv-altheadings/altheadings.md", sb.String())
+		add("alternating-headings", "adv-altheadings/altheadings.md", "100,000 headings whose levels alternate between deep and shallow")
+	}
 	// Self-link and a two-note cycle.
 	write("adv-self/selfie.md", "# Self\n\nI link [[selfie]] and [[selfie#Self]].\n")
 	add("self-link", "adv-self/selfie.md", "a note that links itself")
@@ -141,10 +166,33 @@ func Adversarial(tb testing.TB, root string) []Case {
 		write("adv-tags/tagflood.md", sb.String())
 		add("many-tags", "adv-tags/tagflood.md", "note with 50,000 distinct inline tags")
 	}
+	// Frontmatter tag floods: one under the 256 KiB frontmatter cap, one
+	// over it.
+	{
+		for _, c := range []struct {
+			name, file string
+			n          int
+			what       string
+		}{
+			{"frontmatter-tags", "adv-fmtags/fmtags.md", 15_000, "frontmatter with 15,000 distinct tags (about 180 KB, under the 256 KiB cap)"},
+			{"frontmatter-tags-over-cap", "adv-fmtags-big/fmtagsbig.md", 60_000, "frontmatter with 60,000 distinct tags (over 256 KiB)"},
+		} {
+			var sb strings.Builder
+			sb.WriteString("---\ntags:\n")
+			for i := 0; i < c.n; i++ {
+				sb.WriteString("  - ft")
+				sb.WriteString(strconv.Itoa(i))
+				sb.WriteByte('\n')
+			}
+			sb.WriteString("---\n\n# Frontmatter tags\n")
+			write(c.file, sb.String())
+			add(c.name, c.file, c.what)
+		}
+	}
 	// NFD file names. The links use the NFC spelling.
 	{
-		write("adv-nfd/Café.md", "# Café\n\nNamed in NFD. Links [[Año]].\n")
-		write("adv-nfd/Año.md", "# Año\n\nNamed in NFD. Links [[Café]].\n")
+		write("adv-nfd/Cafe\u0301.md", "# Caf\u00e9\n\nNamed in NFD. Links [[Caf\u00e9]] and [[A\u00f1o]].\n")
+		write("adv-nfd/An\u0303o.md", "# A\u00f1o\n\nNamed in NFD. Links [[Caf\u00e9]].\n")
 		add("nfd-names", "adv-nfd", "notes whose file names are in NFD (Cafe+U+0301, An+U+0303o) linked in NFC")
 	}
 	// A symlink to a file outside the vault.
