@@ -161,10 +161,17 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: err.Error()})
 			continue
 		}
-		if _, changed, err := renamer.RenameNote(content); err != nil {
+		_, changed, skipped, err := renamer.RenameNoteSkipping(content)
+		if err != nil {
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: err.Error()})
 			continue
-		} else if !changed {
+		}
+		if skipped != "" {
+			// The frontmatter is refused (as the index refuses it), so only the
+			// inline tags of the body are renamed. Say so, whatever else happens.
+			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: "frontmatter skipped: " + skipped})
+		}
+		if !changed {
 			continue
 		}
 
@@ -201,7 +208,7 @@ func (v *Vault) renameTagInNote(renamer *markdown.TagRenamer, file string) (bool
 	if err != nil {
 		return false, err
 	}
-	updated, changed, err := renamer.RenameNote(content)
+	updated, changed, _, err := renamer.RenameNoteSkipping(content)
 	if err != nil || !changed {
 		return false, err
 	}

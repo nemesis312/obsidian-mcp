@@ -74,7 +74,7 @@ func brute(t *testing.T, ix *index.Index, attachments, top int) index.Overview {
 		return ov.Hubs[i].Path < ov.Hubs[j].Path
 	})
 	ov.Hubs = ov.Hubs[:min(top, len(ov.Hubs))]
-	tags := ix.TagCounts(index.Filter{})
+	tags, _ := ix.TagCounts(index.Scope{}, 0, 100)
 	sort.SliceStable(tags, func(i, j int) bool { return tags[i].Count > tags[j].Count })
 	if len(tags) > 0 {
 		ov.TopTags = tags[:min(top, len(tags))]
@@ -185,7 +185,7 @@ func TestOverviewScopedByFolderAndProject(t *testing.T) {
 		"lonely.md": "",
 	})
 	all := ix.Overview(index.OverviewOptions{})
-	in := ix.Overview(index.OverviewOptions{Filter: index.Filter{Folder: "in"}})
+	in := ix.Overview(index.OverviewOptions{Scope: sc(t, index.Filter{Folder: "in"})})
 	if all.Notes != 6 || in.Notes != 3 {
 		t.Fatalf("notes: all %d, in %d", all.Notes, in.Notes)
 	}
@@ -211,15 +211,12 @@ func TestOverviewScopedByFolderAndProject(t *testing.T) {
 			t.Errorf("hub %s is outside the folder", h.Path)
 		}
 	}
-	alpha := ix.Overview(index.OverviewOptions{Filter: index.Filter{Project: "ALPHA"}})
+	alpha := ix.Overview(index.OverviewOptions{Scope: sc(t, index.Filter{Project: "ALPHA"})})
 	if alpha.Notes != 3 || len(alpha.Projects) != 1 || alpha.Projects[0] != (index.NameCount{Name: "alpha", Count: 3}) {
 		t.Errorf("alpha = %+v", alpha)
 	}
 	if len(all.Types) != 1 || all.Types[0].Count != 5 || len(all.TopTags) != 1 || all.TopTags[0].Count != 5 {
 		t.Errorf("types %+v tags %+v", all.Types, all.TopTags)
-	}
-	if none := ix.Overview(index.OverviewOptions{Filter: index.Filter{Folder: "../x"}}); none.Notes != 0 {
-		t.Errorf("an invalid filter matches nothing: %+v", none)
 	}
 }
 

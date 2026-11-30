@@ -100,31 +100,35 @@ func uniqueTags(tags []string) []string {
 	return result
 }
 
-// Limits of NoteTags, so one hostile note cannot make the index grow without a
-// bound: it returns at most MaxNoteTags distinct tags and looks at no more than
-// maxTagMatches inline matches.
-const (
-	MaxNoteTags   = 1024
-	maxTagMatches = 4096
-)
+// MaxNoteTags is the most distinct tags NoteTags returns for one note. A note
+// with more is cut and NoteTags reports it.
+const MaxNoteTags = 128
 
 // NoteTags returns the distinct tags of a note, frontmatter first, then inline
 // tags in document order, with the same rules rename_tag follows: inline tags
-// inside fenced code and code spans are ignored, a tag may hold any Unicode
-// letter or digit (#acción), "_", "-" and "/", and "#123" is a tag. Frontmatter
-// "tags" and "tag" values are a string (split on commas and spaces), a list of
-// such strings or both; a leading "#" is dropped and non-string values are
-// ignored. Tags keep their case. content is the note body, without its
-// frontmatter; fm is the decoded frontmatter, or nil. Every tag returned is one
-// TagRenamer renames. The result never aliases content.
-func NoteTags(content string, fm map[string]any) []string {
-	var tags []string
+// inside fenced code and code spans are ignored, a tag is made of Unicode
+// letters and digits, "_", "-" and "/" (#acción), "#123" is a tag, and case
+// matters. Frontmatter "tags" and "tag" values are a string (split on commas
+// and spaces), a list of such strings or both; a leading "#" is dropped, and
+// a token that is not a valid tag name, or any non-string value, is ignored
+// (rename_tag could never name it). content is the note body, without its
+// frontmatter; fm is the decoded frontmatter, or nil, and must come from
+// ParseFrontmatter, which refuses what rename_tag refuses.
+//
+// A tag repeated is free: only distinct tags count toward MaxNoteTags.
+// truncated is true when a further distinct tag was left out. The result never
+// aliases content.
+func NoteTags(content string, fm map[string]any) (tags []string, truncated bool) {
 	seen := map[string]struct{}{}
 	add := func(t string) {
-		if t == "" || len(tags) >= MaxNoteTags {
+		if t == "" {
 			return
 		}
 		if _, dup := seen[t]; dup {
+			return
+		}
+		if len(tags) >= MaxNoteTags {
+			truncated = true
 			return
 		}
 		t = strings.Clone(t)
@@ -136,23 +140,17 @@ func NoteTags(content string, fm map[string]any) []string {
 			frontmatterTagTokens(v, add)
 		}
 	}
-	budget := maxTagMatches
-	scan := func(text string) {
-		if budget > 0 {
-			budget -= scanInlineTags(text, budget, add)
-		}
-	}
 	if strings.Contains(content, "#") {
 		last := 0
 		if strings.ContainsAny(content, "`~") {
 			for _, cr := range codeRanges(content) {
-				scan(content[last:cr[0]])
+				scanInlineTags(content[last:cr[0]], add)
 				last = cr[1]
 			}
 		}
-		scan(content[last:])
+		scanInlineTags(content[last:], add)
 	}
-	return tags
+	return tags, truncated
 }
 
 // isTagRune reports whether r can be part of an inline tag: a letter, a number,
@@ -164,14 +162,13 @@ func isTagRune(r rune) bool {
 	return unicode.IsLetter(r) || unicode.IsNumber(r)
 }
 
-// scanInlineTags calls add for each inline tag of text, at most limit of them,
-// and returns how many it found. It finds exactly what tagToken finds, in one
+// scanInlineTags calls add for each inline tag of text. It finds exactly what tagToken finds, in one
 // pass without a regular expression: a '#' that starts the text or follows a
 // rune that is not a letter, number, "_", "/", "#", "&" or "-" (the rune must
 // lie after the previous tag), then one or more tag runes.
-func scanInlineTags(text string, limit int, add func(string)) int {
-	n, lastEnd := 0, 0
-	for i := 0; i < len(text) && n < limit; {
+func scanInlineTags(text string, add func(string)) {
+	lastEnd := 0
+	for i := 0; i < len(text); {
 		h := strings.IndexByte(text[i:], '#')
 		if h < 0 {
 			break
@@ -193,13 +190,21 @@ func scanInlineTags(text string, limit int, add func(string)) int {
 			}
 			if j > i+1 {
 				add(text[i+1 : j])
-				n++
 				lastEnd = j
 			}
 		}
 		i = j
 	}
-	return n
+}
+
+// isTagName reports whether s is made only of tag runes.
+func isTagName(s string) bool {
+	for _, r := range s {
+		if !isTagRune(r) {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // frontmatterTagTokens calls add for each tag of a "tags" or "tag" value, the
@@ -207,7 +212,9 @@ func scanInlineTags(text string, limit int, add func(string)) int {
 func frontmatterTagTokens(v any, add func(string)) {
 	split := func(s string) {
 		for _, tok := range listToken.FindAllString(s, -1) {
-			add(strings.TrimPrefix(tok, "#"))
+			if name := strings.TrimPrefix(tok, "#"); isTagName(name) {
+				add(name)
+			}
 		}
 	}
 	switch x := v.(type) {

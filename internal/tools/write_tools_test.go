@@ -259,11 +259,16 @@ func TestRenameTag(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &resp); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if resp.NotesUpdated != 1 || len(resp.Renamed) != 1 || resp.Renamed[0] != "a.md" {
+	// bad.md has a frontmatter that is refused: it is left as it is, its body is
+	// renamed, and the report says the frontmatter was skipped.
+	if resp.NotesUpdated != 2 || len(resp.Renamed) != 2 || resp.Renamed[0] != "a.md" || resp.Renamed[1] != "bad.md" {
 		t.Errorf("renamed = %+v", resp)
 	}
-	if len(resp.Failed) != 1 || resp.Failed[0].Path != "bad.md" || resp.Failed[0].Error == "" {
+	if len(resp.Failed) != 1 || resp.Failed[0].Path != "bad.md" || !strings.HasPrefix(resp.Failed[0].Error, "frontmatter skipped: ") {
 		t.Errorf("failed = %+v", resp.Failed)
+	}
+	if got := e.read("bad.md"); got != "---\ntags: [old\n---\n#fresh" {
+		t.Errorf("bad.md = %q", got)
 	}
 	got := e.read("a.md")
 	for _, want := range []string{"fresh", "fresh/child", "See #fresh #fresh, and (#fresh) #older\n```\n#old\n```\n"} {

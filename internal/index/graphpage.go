@@ -45,10 +45,10 @@ type GraphPage struct {
 // and maxEdgesPerNote to 100 (at most 1,000). A caller that must keep a page
 // small can drop trailing notes and use the last kept path as the next
 // `after`. It does not refresh.
-func (ix *Index) GraphPage(f Filter, after string, limit, maxEdgesPerNote int) GraphPage {
+func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote int) GraphPage {
 	limit = clampOpt(limit, defaultGraphPageNotes, maxGraphPageNotes)
 	maxEdges := clampOpt(maxEdgesPerNote, defaultPageEdges, maxPageEdges)
-	m := newMatcher(f)
+	m := newMatcher(s)
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()

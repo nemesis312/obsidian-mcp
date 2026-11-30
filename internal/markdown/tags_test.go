@@ -89,7 +89,7 @@ func TestNoteTags(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := NoteTags(tt.content, tt.fm)
+			got, _ := NoteTags(tt.content, tt.fm)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("NoteTags = %q, want %q", got, tt.want)
 			}
@@ -102,9 +102,36 @@ func TestNoteTagsBounded(t *testing.T) {
 	for i := 0; i < 20000; i++ {
 		fmt.Fprintf(&b, "#t%d ", i)
 	}
-	got := NoteTags(b.String(), nil)
-	if len(got) != MaxNoteTags {
-		t.Errorf("len = %d, want %d", len(got), MaxNoteTags)
+	got, truncated := NoteTags(b.String(), nil)
+	if len(got) != MaxNoteTags || !truncated {
+		t.Errorf("len = %d truncated = %v, want %d and true", len(got), truncated, MaxNoteTags)
+	}
+	if got, truncated := NoteTags("#a #b", nil); truncated || len(got) != 2 {
+		t.Errorf("small note: %v %v", got, truncated)
+	}
+}
+
+// A tag repeated costs nothing: five thousand copies of one tag do not hide a
+// tag that comes after them, which rename_tag would rename.
+func TestNoteTagsRepeatsAreFree(t *testing.T) {
+	got, truncated := NoteTags(strings.Repeat("#x ", 5000)+" #late2", nil)
+	if truncated || !reflect.DeepEqual(got, []string{"x", "late2"}) {
+		t.Errorf("tags = %q truncated = %v", got, truncated)
+	}
+	if !renamesTag(t, strings.Repeat("#x ", 5000)+" #late2", "late2") {
+		t.Error("rename_tag does not rename late2: the test is wrong")
+	}
+}
+
+func TestNoteTagsIgnoresNonTagTokens(t *testing.T) {
+	got, _ := NoteTags("", map[string]any{"tags": []any{"ok", "bad\x1b[31m", "a.b", "x#y", "a/b.c", "good/sub"}})
+	if want := []string{"ok", "good/sub"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("tags = %q, want %q", got, want)
+	}
+	// rename_tag agrees: a token that is not a tag name is never renamed.
+	r := NewTagRenamer("a", "z")
+	if out, changed, _, err := r.RenameNoteSkipping("---\ntags: [a/b.c, a.b]\n---\nx"); err != nil || changed {
+		t.Errorf("renamed a non-tag token: %q %v %v", out, changed, err)
 	}
 }
 
@@ -144,7 +171,8 @@ func TestNoteTagsMatchRenamer(t *testing.T) {
 		if fm != nil {
 			data = fm.Data
 		}
-		for _, tag := range NoteTags(body, data) {
+		tags, _ := NoteTags(body, data)
+		for _, tag := range tags {
 			total++
 			if !renamesTag(t, content, tag) {
 				t.Errorf("%s: NoteTags returned %q but RenameNote does not rename it", name, tag)
@@ -172,16 +200,9 @@ func TestScanInlineTagsMatchesTagToken(t *testing.T) {
 			want = append(want, text[m[4]:m[5]])
 		}
 		var got []string
-		scanInlineTags(text, 1<<20, func(s string) { got = append(got, s) })
+		scanInlineTags(text, func(s string) { got = append(got, s) })
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("text %q: scanner %q, regexp %q", text, got, want)
 		}
-	}
-}
-
-func TestScanInlineTagsLimit(t *testing.T) {
-	n := scanInlineTags("#a #b #c #d", 2, func(string) {})
-	if n != 2 {
-		t.Errorf("found %d, want the limit 2", n)
 	}
 }

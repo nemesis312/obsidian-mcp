@@ -8,11 +8,11 @@ const (
 	maxOverviewTop     = 25
 )
 
-// OverviewOptions configures Overview. The filter scopes the note counts and
+// OverviewOptions configures Overview. The scope limits the note counts and
 // the lists; degrees are always measured on the whole graph.
 type OverviewOptions struct {
-	Filter Filter
-	Top    int
+	Scope Scope
+	Top   int
 }
 
 // Hub is a note with many neighbors.
@@ -55,7 +55,7 @@ type Overview struct {
 // read lock. It does not refresh.
 func (ix *Index) Overview(o OverviewOptions) Overview {
 	top := clampOpt(o.Top, defaultOverviewTop, maxOverviewTop)
-	m := newMatcher(o.Filter)
+	m := newMatcher(o.Scope)
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()

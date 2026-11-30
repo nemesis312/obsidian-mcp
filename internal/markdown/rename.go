@@ -1,10 +1,12 @@
 package markdown
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 )
@@ -106,24 +108,45 @@ func (r *TagRenamer) renameText(text string) string {
 // RenameNote renames the tag in a whole note: frontmatter "tags"/"tag" keys
 // (only if present and non-null, keeping which key was used) and inline tags in
 // the body. It returns the new content and whether anything changed. Text that
-// is not modified is preserved byte for byte.
+// is not modified is preserved byte for byte. A note whose frontmatter
+// ParseFrontmatter refuses (invalid, repeated key, too large, too complex,
+// unclosed) is not touched at all and is an error; RenameNoteSkipping renames
+// its body instead.
 func (r *TagRenamer) RenameNote(content string) (string, bool, error) {
+	out, changed, skipped, err := r.RenameNoteSkipping(content)
+	if err == nil && skipped != "" {
+		return content, false, errors.New(skipped)
+	}
+	if err != nil {
+		return content, false, err
+	}
+	return out, changed, nil
+}
+
+// RenameNoteSkipping is RenameNote for a note whose frontmatter may be
+// refused. The frontmatter is edited only when markdown.ParseFrontmatter
+// accepts it, so the notes this renames are exactly the ones NoteTags lists the
+// tag for. When ParseFrontmatter refuses it, the frontmatter is left as it
+// is, the inline tags of the body are still renamed, and skipped holds the
+// reason (at most 200 bytes). err is only for failures that leave the note
+// untouched.
+func (r *TagRenamer) RenameNoteSkipping(content string) (out string, changed bool, skipped string, err error) {
 	// One leading BOM is not part of the first line, as in ParseFrontmatter;
 	// it is kept as it is.
 	rest := stripBOM(content)
-	out, changed, err := r.renameNote(rest)
-	if err != nil || !changed {
-		return content, false, err
+	o, ch, skipped, err := r.renameNote(rest)
+	if err != nil || !ch {
+		return content, false, skipped, err
 	}
-	return content[:len(content)-len(rest)] + out, true, nil
+	return content[:len(content)-len(rest)] + o, true, skipped, nil
 }
 
-func (r *TagRenamer) renameNote(content string) (string, bool, error) {
+func (r *TagRenamer) renameNote(content string) (string, bool, string, error) {
 	lines := strings.Split(content, "\n")
 
 	if strings.TrimSpace(lines[0]) != frontmatterDelimiter {
 		out := r.RenameInline(content)
-		return out, out != content, nil
+		return out, out != content, "", nil
 	}
 
 	end := -1
@@ -134,23 +157,33 @@ func (r *TagRenamer) renameNote(content string) (string, bool, error) {
 		}
 	}
 	if end == -1 {
-		return content, false, fmt.Errorf("unclosed frontmatter delimiter")
+		// Not frontmatter: the whole text is body, as the index reads it.
+		out := r.RenameInline(content)
+		return out, out != content, skipReason(fmt.Errorf("unclosed frontmatter delimiter")), nil
 	}
 
 	fmLines := lines[1:end]
 	fmRaw := strings.Join(fmLines, "\n")
-	if err := checkFrontmatterSize(len(fmRaw)); err != nil {
-		return content, false, err
-	}
-	newFM, fmChanged, err := r.renameFrontmatter(fmRaw)
-	if err != nil {
-		return content, false, err
+	body := strings.Join(lines[end+1:], "\n")
+
+	var newFM string
+	var fmChanged bool
+	var skipped string
+	if len(lines) < 3 || strings.TrimSpace(fmRaw) == "" {
+		// Nothing to parse.
+	} else if _, _, perr := parseFrontmatter(content); perr != nil {
+		skipped = skipReason(perr)
+	} else {
+		var err error
+		newFM, fmChanged, err = r.renameFrontmatter(fmRaw)
+		if err != nil {
+			return content, false, "", err
+		}
 	}
 
-	body := strings.Join(lines[end+1:], "\n")
 	newBody := r.RenameInline(body)
 	if !fmChanged && newBody == body {
-		return content, false, nil
+		return content, false, skipped, nil
 	}
 
 	var b strings.Builder
@@ -169,7 +202,20 @@ func (r *TagRenamer) renameNote(content string) (string, bool, error) {
 		b.WriteString("\n")
 		b.WriteString(newBody)
 	}
-	return b.String(), true, nil
+	return b.String(), true, skipped, nil
+}
+
+// skipReason is the text that says why a frontmatter was not edited.
+func skipReason(err error) string {
+	s := err.Error()
+	if len(s) > 200 {
+		n := 200
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
+		}
+		s = s[:n]
+	}
+	return s
 }
 
 // renameFrontmatter edits only the tags/tag values inside the YAML node tree so
@@ -220,6 +266,9 @@ func (r *TagRenamer) renameValueNode(n *yaml.Node) bool {
 		nv := listToken.ReplaceAllStringFunc(n.Value, func(tok string) string {
 			hash := strings.HasPrefix(tok, "#")
 			name := strings.TrimPrefix(tok, "#")
+			if !isTagName(name) {
+				return tok // not a tag: NoteTags does not list it either
+			}
 			if nt, ok := r.rename(name); ok {
 				if hash {
 					return "#" + nt

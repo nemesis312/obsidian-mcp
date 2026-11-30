@@ -6,7 +6,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
+
+	"github.com/nemesis312/obsidian-mcp/internal/index"
 )
 
 func TestReadNoteHead(t *testing.T) {
@@ -68,5 +71,65 @@ func TestStatWalkHookCountsWalks(t *testing.T) {
 	}
 	if n.Load() != 2 {
 		t.Errorf("hook ran %d times, want 2", n.Load())
+	}
+}
+
+func TestReadNoteHeadNeedsAPositiveMax(t *testing.T) {
+	v := newTestVault(t)
+	if err := os.WriteFile(filepath.Join(v.root, "a.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, max := range []int{0, -1} {
+		if got, _, err := v.ReadNoteHead("a.md", max); err == nil || got != "" {
+			t.Errorf("ReadNoteHead(max=%d) = %q, %v; want an error, not the whole file", max, got, err)
+		}
+	}
+}
+
+func TestStatNote(t *testing.T) {
+	v := newTestVault(t)
+	if err := os.WriteFile(filepath.Join(v.root, "a.md"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := os.Chtimes(filepath.Join(v.root, "a.md"), want, want); err != nil {
+		t.Fatal(err)
+	}
+	st, err := v.StatNote("a.md")
+	if err != nil || st.Path != "a.md" || st.Size != 5 || !st.ModTime.Equal(want) {
+		t.Errorf("StatNote = %+v, %v", st, err)
+	}
+	// It is what the stat walk reports for the same note.
+	all, err := v.StatNotes()
+	if err != nil || len(all) != 1 || all[0] != st {
+		t.Errorf("StatNotes = %+v, %v; StatNote = %+v", all, err, st)
+	}
+	for _, p := range []string{"missing.md", "../outside.md", "a.txt"} {
+		if _, err := v.StatNote(p); err == nil {
+			t.Errorf("StatNote(%q): want an error", p)
+		}
+	}
+}
+
+// A note written through the vault is dated at once: the index stats it in
+// Update, so a date filter right after the write finds it.
+func TestWrittenNoteIsDatedAtOnce(t *testing.T) {
+	v := newTestVault(t)
+	if err := v.writeNote("fresh.md", "word"); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := index.Build(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := v.writeNote("later.md", "word"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ix.Update("later.md"); err != nil {
+		t.Fatal(err)
+	}
+	_, d, ok := ix.NoteMeta("later.md")
+	if !ok || d.IsZero() || time.Since(d) > time.Hour {
+		t.Errorf("date of a note just written = %v", d)
 	}
 }

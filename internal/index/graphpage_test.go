@@ -10,7 +10,7 @@ import (
 )
 
 // allPages follows Next until it is empty and fails if that takes too long.
-func allPages(t *testing.T, ix *index.Index, f index.Filter, limit, maxEdges int) []index.GraphPage {
+func allPages(t *testing.T, ix *index.Index, f index.Scope, limit, maxEdges int) []index.GraphPage {
 	t.Helper()
 	var pages []index.GraphPage
 	after := ""
@@ -33,7 +33,7 @@ func TestGraphPageConcatenationEqualsGraph(t *testing.T) {
 			var gotNotes []string
 			var gotEdges []index.Edge
 			gotNodes := map[index.GraphNode]bool{}
-			for _, p := range allPages(t, ix, index.Filter{}, limit, 0) {
+			for _, p := range allPages(t, ix, index.Scope{}, limit, 0) {
 				if p.TotalNotes != len(ix.NotePaths()) {
 					t.Errorf("%s: TotalNotes = %d", name, p.TotalNotes)
 				}
@@ -79,7 +79,7 @@ func TestGraphPageEdgeCap(t *testing.T) {
 	}
 	notes["big.md"] = wl(names...) + wl("g1", "g2")
 	ix := graphOf(t, notes)
-	p := ix.GraphPage(index.Filter{}, "", 500, 10)
+	p := ix.GraphPage(index.Scope{}, "", 500, 10)
 	var big index.PageNote
 	for _, n := range p.Notes {
 		if n.Path == "big.md" {
@@ -105,17 +105,17 @@ func TestGraphPageEdgeCap(t *testing.T) {
 		}
 	}
 	// Defaults and ceilings.
-	if p := ix.GraphPage(index.Filter{}, "", 0, 0); len(p.Notes) != 32 {
+	if p := ix.GraphPage(index.Scope{}, "", 0, 0); len(p.Notes) != 32 {
 		t.Errorf("default limit: %d notes", len(p.Notes))
 	}
-	if p := ix.GraphPage(index.Filter{}, "", 10_000, 10_000); p.Next != "" {
+	if p := ix.GraphPage(index.Scope{}, "", 10_000, 10_000); p.Next != "" {
 		t.Errorf("Next = %q", p.Next)
 	}
 	big500 := map[string]string{}
 	for i := 0; i < 600; i++ {
 		big500[fmt.Sprintf("n%03d.md", i)] = ""
 	}
-	if p := graphOf(t, big500).GraphPage(index.Filter{}, "", 10_000, 0); len(p.Notes) != 500 || p.Next != "n499.md" || p.TotalNotes != 600 {
+	if p := graphOf(t, big500).GraphPage(index.Scope{}, "", 10_000, 0); len(p.Notes) != 500 || p.Next != "n499.md" || p.TotalNotes != 600 {
 		t.Errorf("ceiling: %d notes, next %q, total %d", len(p.Notes), p.Next, p.TotalNotes)
 	}
 }
@@ -128,7 +128,7 @@ func TestGraphPageStableUnderInsertion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p1 := ix.GraphPage(index.Filter{}, "", 2, 0)
+	p1 := ix.GraphPage(index.Scope{}, "", 2, 0)
 	if got := pageNotes(p1); !reflect.DeepEqual(got, []string{"a.md", "c.md"}) || p1.Next != "c.md" {
 		t.Fatalf("page 1 = %v next %q", got, p1.Next)
 	}
@@ -143,7 +143,7 @@ func TestGraphPageStableUnderInsertion(t *testing.T) {
 	var rest []string
 	after := p1.Next
 	for {
-		p := ix.GraphPage(index.Filter{}, after, 2, 0)
+		p := ix.GraphPage(index.Scope{}, after, 2, 0)
 		rest = append(rest, pageNotes(p)...)
 		if p.Next == "" {
 			break
@@ -169,7 +169,7 @@ func TestGraphPageNodesHaveProjectAndType(t *testing.T) {
 		"p/b.md": "plain",
 		"q/c.md": "---\nproject: beta\n---\n" + wl("p/a"),
 	}, "i.png")
-	p := ix.GraphPage(index.Filter{Folder: "p"}, "", 10, 0)
+	p := ix.GraphPage(sc(t, index.Filter{Folder: "p"}), "", 10, 0)
 	if p.TotalNotes != 2 || len(p.Notes) != 2 {
 		t.Fatalf("page = %+v", p)
 	}

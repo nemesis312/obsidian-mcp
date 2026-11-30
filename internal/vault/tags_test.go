@@ -82,24 +82,34 @@ func TestRenameTag_CollectsPerFileErrors(t *testing.T) {
 	put(t, v, "good.md", "#a")
 	put(t, v, "badyaml.md", "---\ntags: [a\n---\n#a")
 	put(t, v, "unclosed.md", "---\ntags: [a]\n#a")
+	put(t, v, "dup.md", "---\ntags: [a, b/c]\ntags: a,,b\n---\n#a")
 
 	res, err := v.RenameTag("a", "b")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Renamed) != 1 || res.Renamed[0] != "good.md" {
-		t.Errorf("renamed = %v", res.Renamed)
+	// A refused frontmatter is never edited, but the inline tags of the body
+	// are renamed and the note is reported as skipped, with the reason.
+	if len(res.Renamed) != 4 {
+		t.Errorf("renamed = %v, want all four bodies", res.Renamed)
 	}
-	if len(res.Failed) != 2 {
-		t.Fatalf("failed = %+v", res.Failed)
+	if len(res.Failed) != 3 {
+		t.Fatalf("failed = %+v, want one entry for each refused frontmatter", res.Failed)
 	}
 	for _, f := range res.Failed {
-		if f.Path == "" || f.Error == "" {
-			t.Errorf("incomplete failure entry: %+v", f)
+		if f.Path == "" || !strings.HasPrefix(f.Error, "frontmatter skipped: ") {
+			t.Errorf("unexpected failure entry: %+v", f)
 		}
 	}
-	if got := get(t, v, "badyaml.md"); got != "---\ntags: [a\n---\n#a" {
-		t.Errorf("failed file was modified: %q", got)
+	want := map[string]string{
+		"badyaml.md":  "---\ntags: [a\n---\n#b",
+		"unclosed.md": "---\ntags: [a]\n#b",
+		"dup.md":      "---\ntags: [a, b/c]\ntags: a,,b\n---\n#b",
+	}
+	for p, w := range want {
+		if got := get(t, v, p); got != w {
+			t.Errorf("%s = %q, want %q", p, got, w)
+		}
 	}
 }
 

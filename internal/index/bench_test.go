@@ -129,12 +129,12 @@ func BenchmarkOrphans10k(b *testing.B)         { benchOrphans(b, bigNotes, bigFo
 // BenchmarkOrphansIn10k times the orphan listing without the stat walk.
 func BenchmarkOrphansIn10k(b *testing.B) {
 	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
-	if got := len(ix.OrphansIn(index.Filter{})); got != st.Orphans || got == 0 {
+	if got := len(ix.OrphansIn(index.Scope{})); got != st.Orphans || got == 0 {
 		b.Fatalf("OrphansIn = %d notes, generator isolated %d", got, st.Orphans)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = ix.OrphansIn(index.Filter{})
+		_ = ix.OrphansIn(index.Scope{})
 	}
 }
 
@@ -199,13 +199,13 @@ func BenchmarkOverview10k(b *testing.B) {
 
 func BenchmarkUnresolved10k(b *testing.B) {
 	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
-	got := ix.UnresolvedTargets(index.Filter{})
+	got := ix.UnresolvedTargets(index.Scope{})
 	if st.Ghosts == 0 || len(got) == 0 || len(got) > st.Ghosts {
 		b.Fatalf("%d unresolved targets, generator linked %d ghosts", len(got), st.Ghosts)
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_ = ix.UnresolvedTargets(index.Filter{})
+		_ = ix.UnresolvedTargets(index.Scope{})
 	}
 }
 
@@ -215,7 +215,7 @@ func BenchmarkGraphPage10k(b *testing.B) {
 	walk := func() (notes, edges int) {
 		after := ""
 		for {
-			p := ix.GraphPage(index.Filter{}, after, 500, 100)
+			p := ix.GraphPage(index.Scope{}, after, 500, 100)
 			notes += len(p.Notes)
 			edges += len(p.Edges)
 			if p.Next == "" {

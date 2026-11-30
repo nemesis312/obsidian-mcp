@@ -685,11 +685,11 @@ func (ix *Index) tagHopsLocked(p string, reached map[string]int, score func(stri
 	sort.Strings(tags)
 	found := map[string]*cand{}
 	for _, t := range tags {
-		set := ix.tagIdx[t]
-		if len(set) == 0 || len(set) > TagHopMaxHolders {
+		ts := ix.tagIdx[t]
+		if ts == nil || len(ts.paths) == 0 || len(ts.paths) > TagHopMaxHolders {
 			continue
 		}
-		for q := range set {
+		for q := range ts.paths {
 			if q == p {
 				continue
 			}

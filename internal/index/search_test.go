@@ -31,15 +31,6 @@ func sorted(s []string) []string {
 	return out
 }
 
-func mustFilter(t *testing.T, f index.Filter) index.Filter {
-	t.Helper()
-	n, err := f.Normalize()
-	if err != nil {
-		t.Fatalf("Normalize(%+v): %v", f, err)
-	}
-	return n
-}
-
 func TestSearchFoldsAccents(t *testing.T) {
 	src := newFake(map[string]string{
 		"a.md": "El apagón duró horas.\n",
@@ -172,22 +163,26 @@ func TestSearchFilters(t *testing.T) {
 		{"project case", index.Filter{Project: "ALPHA"}, []string{"docs/c.md", "memory/api/a.md", "memory/api/sub/f.md"}},
 		{"type", index.Filter{Type: "note"}, []string{"docs/c.md", "memory/api2/b.md"}},
 		{"status", index.Filter{Status: "Active"}, []string{"docs/c.md", "memory/api/a.md"}},
-		{"tag case-insensitive", index.Filter{Tags: []string{"AUTH"}}, []string{"memory/api/a.md", "memory/api2/b.md"}},
-		{"tag hash prefix", index.Filter{Tags: []string{"#auth"}}, []string{"memory/api/a.md", "memory/api2/b.md"}},
+		{"tag case matters, as in rename_tag", index.Filter{Tags: []string{"AUTH"}}, nil},
+		{"tag exact case", index.Filter{Tags: []string{"Auth"}}, []string{"memory/api/a.md"}},
+		{"tag hash prefix", index.Filter{Tags: []string{"#auth"}}, []string{"memory/api2/b.md"}},
+		{"tag trailing slash", index.Filter{Tags: []string{"jwt/"}}, []string{"docs/c.md", "memory/api/a.md", "memory/api/sub/f.md"}},
 		{"tag hierarchical", index.Filter{Tags: []string{"jwt"}}, []string{"docs/c.md", "memory/api/a.md", "memory/api/sub/f.md"}},
 		{"tag child only", index.Filter{Tags: []string{"jwt/refresh"}}, []string{"memory/api/a.md", "memory/api/sub/f.md"}},
 		{"tag is not a string prefix", index.Filter{Tags: []string{"jw"}}, nil},
-		{"two tags are an AND", index.Filter{Tags: []string{"auth", "jwt"}}, []string{"memory/api/a.md"}},
+		{"two tags are an AND", index.Filter{Tags: []string{"Auth", "jwt"}}, []string{"memory/api/a.md"}},
 		{"since", index.Filter{Since: date("2026-02-01", false)}, []string{"docs/c.md", "memory/api2/b.md"}},
 		{"until covers the whole day", index.Filter{Until: date("2026-01-10", true)}, []string{"d.md", "memory/api/a.md", "mémoire/e.md"}},
 		{"since and until", index.Filter{Since: date("2026-01-10", false), Until: date("2026-01-20", true)}, []string{"memory/api/a.md", "memory/api/sub/f.md"}},
 		{"mod time fallback", index.Filter{Until: date("2026-01-02", true), Since: date("2025-12-31", false)}, []string{"d.md", "mémoire/e.md"}},
 		{"combined", index.Filter{Project: "alpha", Tags: []string{"jwt"}, Since: date("2026-01-15", false)}, []string{"docs/c.md", "memory/api/sub/f.md"}},
-		{"invalid filter matches nothing", index.Filter{Folder: "../x"}, nil},
+		{"folder with a colon is a name", index.Filter{Folder: "a:b"}, nil},
+		{"folder segments are trimmed", index.Filter{Folder: " memory / api "}, []string{"memory/api/a.md", "memory/api/sub/f.md"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res := ix.Search(index.SearchOptions{Query: "token", Filter: tt.f, Limit: 100})
+			scope := sc(t, tt.f)
+			res := ix.Search(index.SearchOptions{Query: "token", Scope: scope, Limit: 100})
 			if got := sorted(paths(res)); !reflect.DeepEqual(got, sorted(tt.want)) && !(len(got) == 0 && len(tt.want) == 0) {
 				t.Errorf("query: got %v, want %v", got, tt.want)
 			}
@@ -195,17 +190,17 @@ func TestSearchFilters(t *testing.T) {
 				t.Errorf("query: total = %d, want %d", res.Total, len(tt.want))
 			}
 			// The same filter with an empty query lists the same notes by date.
-			if tt.f.IsZero() {
+			if scope.IsZero() {
 				return
 			}
-			res = ix.Search(index.SearchOptions{Filter: tt.f, Limit: 100})
+			res = ix.Search(index.SearchOptions{Scope: scope, Limit: 100})
 			if got := sorted(paths(res)); !reflect.DeepEqual(got, sorted(tt.want)) && !(len(got) == 0 && len(tt.want) == 0) {
 				t.Errorf("empty query: got %v, want %v", got, tt.want)
 			}
 			if res.Order != index.OrderDate {
 				t.Errorf("empty query: order = %q, want date", res.Order)
 			}
-			list, total := ix.ListNotes(tt.f, false, 0, 100)
+			list, total := ix.ListNotes(scope, false, 0, 100)
 			if !reflect.DeepEqual(list, sorted(tt.want)) && !(len(list) == 0 && len(tt.want) == 0) || total != len(tt.want) {
 				t.Errorf("ListNotes = %v (%d), want %v", list, total, tt.want)
 			}
@@ -222,22 +217,22 @@ func TestSearchFilterOnlyIsNewestFirst(t *testing.T) {
 		"e.md": "---\nproject: q\n---\nx\n",
 	})
 	ix := build(t, src)
-	res := ix.Search(index.SearchOptions{Filter: index.Filter{Project: "p"}})
+	res := ix.Search(index.SearchOptions{Scope: sc(t, index.Filter{Project: "p"})})
 	if got, want := paths(res), []string{"b.md", "c.md", "a.md", "d.md"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
 	}
 	if res.Hits[0].Date.Format("2006-01-02") != "2026-03-01" || res.Hits[3].Date.Format("2006-01-02") != "2026-01-01" {
 		t.Errorf("dates = %v ... %v", res.Hits[0].Date, res.Hits[3].Date)
 	}
-	paged := ix.Search(index.SearchOptions{Filter: index.Filter{Project: "p"}, Limit: 2, Offset: 1})
+	paged := ix.Search(index.SearchOptions{Scope: sc(t, index.Filter{Project: "p"}), Limit: 2, Offset: 1})
 	if got, want := paths(paged), []string{"c.md", "a.md"}; !reflect.DeepEqual(got, want) || paged.Total != 4 {
 		t.Errorf("page = %v total %d", got, paged.Total)
 	}
-	newest, total := ix.ListNotes(index.Filter{Project: "p"}, true, 0, 2)
+	newest, total := ix.ListNotes(sc(t, index.Filter{Project: "p"}), true, 0, 2)
 	if !reflect.DeepEqual(newest, []string{"b.md", "c.md"}) || total != 4 {
 		t.Errorf("ListNotes newest = %v (%d)", newest, total)
 	}
-	if none, total := ix.ListNotes(index.Filter{Project: "p"}, true, 0, 0); none != nil || total != 4 {
+	if none, total := ix.ListNotes(sc(t, index.Filter{Project: "p"}), true, 0, 0); none != nil || total != 4 {
 		t.Errorf("ListNotes limit 0 = %v (%d), want only the total", none, total)
 	}
 }
@@ -271,21 +266,23 @@ func randomNote(r *rand.Rand, i int) string {
 	return b.String()
 }
 
-func randomQuery(r *rand.Rand) index.SearchOptions {
+func randomQuery(t testing.TB, r *rand.Rand) index.SearchOptions {
+	var f index.Filter
 	o := index.SearchOptions{All: r.Intn(3) == 0, Limit: 100}
 	for j, n := 0, r.Intn(4); j < n; j++ {
 		o.Query += searchWords[r.Intn(len(searchWords))] + " "
 	}
 	switch r.Intn(5) {
 	case 0:
-		o.Filter.Project = fmt.Sprintf("p%d", r.Intn(3))
+		f.Project = fmt.Sprintf("p%d", r.Intn(3))
 	case 1:
-		o.Filter.Tags = []string{searchWords[r.Intn(len(searchWords))]}
+		f.Tags = []string{searchWords[r.Intn(len(searchWords))]}
 	case 2:
-		o.Filter.Folder = fmt.Sprintf("d%d", r.Intn(3))
+		f.Folder = fmt.Sprintf("d%d", r.Intn(3))
 	case 3:
-		o.Filter.Since = time.Date(2026, time.Month(1+r.Intn(5)), 1, 0, 0, 0, 0, time.UTC)
+		f.Since = time.Date(2026, time.Month(1+r.Intn(5)), 1, 0, 0, 0, 0, time.UTC)
 	}
+	o.Scope = sc(t, f)
 	return o
 }
 
@@ -327,7 +324,7 @@ func TestSearchIncrementalEqualsRebuild(t *testing.T) {
 		}
 		fresh := build(t, src)
 		for q := 0; q < 30; q++ {
-			o := randomQuery(r)
+			o := randomQuery(t, r)
 			got, want := ix.Search(o), fresh.Search(o)
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("seq %d query %+v:\nincremental %+v\nrebuild     %+v", seq, o, got, want)
@@ -341,7 +338,7 @@ func TestSearchIncrementalEqualsRebuild(t *testing.T) {
 				t.Fatalf("seq %d NotesByTag(%q): %v vs %v", seq, tag, got, want)
 			}
 		}
-		if got, want := ix.TagCounts(index.Filter{}), fresh.TagCounts(index.Filter{}); !reflect.DeepEqual(got, want) {
+		if got, want := allTagCounts(ix), allTagCounts(fresh); !reflect.DeepEqual(got, want) {
 			t.Fatalf("seq %d TagCounts: %v vs %v", seq, got, want)
 		}
 		if got, want := ix.SearchStats().Docs, len(ix.NotePaths()); got != want {
@@ -384,8 +381,8 @@ func TestSearchAfterMoveAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	res := ix.Search(index.SearchOptions{Query: "sentinel"})
-	if res.Total != 0 || len(ix.NotesByTag("moving")) != 0 || len(ix.TagCounts(index.Filter{})) != 0 {
-		t.Errorf("after delete: %+v, tags %v", res, ix.TagCounts(index.Filter{}))
+	if res.Total != 0 || len(ix.NotesByTag("moving")) != 0 || len(allTagCounts(ix)) != 0 {
+		t.Errorf("after delete: %+v, tags %v", res, allTagCounts(ix))
 	}
 }
 
@@ -428,7 +425,7 @@ func TestMetaTitleOrder(t *testing.T) {
 	ix := build(t, src)
 	want := map[string]string{
 		"fm.md": "From Frontmatter", "h1.md": "Real Title", "fenced.md": "After Fences",
-		"none.md": "none", "empty.md": "empty", "num.md": "H", "blank.md": "Next", "hash.md": "hash", "deep/ab.MD": "ab",
+		"none.md": "none", "empty.md": "empty", "num.md": "42", "blank.md": "Next", "hash.md": "hash", "deep/ab.MD": "ab",
 	}
 	for p, title := range want {
 		m, _, ok := ix.NoteMeta(p)
@@ -481,7 +478,7 @@ func TestMetaFrontmatterFields(t *testing.T) {
 	})
 	ix := build(t, src)
 	m, _, _ := ix.NoteMeta("a.md")
-	if m.Project != "alpha" || m.Type != "decision" || m.Status != "" || !reflect.DeepEqual(m.Tags, []string{"x"}) || m.Partial {
+	if m.Project != "alpha" || m.Type != "decision" || m.Status != "7" || !reflect.DeepEqual(m.Tags, []string{"x"}) || m.Partial {
 		t.Errorf("a.md meta = %+v", m)
 	}
 	if got := paths(ix.Search(index.SearchOptions{Query: "other name"})); !reflect.DeepEqual(got, []string{"a.md"}) {
@@ -570,22 +567,50 @@ func TestFilterNormalizeRejects(t *testing.T) {
 			t.Errorf("%s: Normalize accepted %+v", name, f)
 		}
 	}
-	good, err := index.Filter{
+	goodScope, err := index.Filter{
 		Folder: " ./a//b/ ", Project: " p ", Type: " t ", Status: " s ",
-		Tags: []string{" #x ", "", "#", "y"},
+		Tags: []string{" #x ", "", "#", "y", "z/"},
 	}.Normalize()
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := index.Filter{Folder: "a/b", Project: "p", Type: "t", Status: "s", Tags: []string{"x", "y"}}
-	if !reflect.DeepEqual(good, want) {
-		t.Errorf("Normalize = %+v, want %+v", good, want)
+	want := index.Filter{Folder: "a/b", Project: "p", Type: "t", Status: "s", Tags: []string{"x", "y", "z"}}
+	if got := goodScope.Filter(); !reflect.DeepEqual(got, want) {
+		t.Errorf("Normalize = %+v, want %+v", got, want)
 	}
 	if ten := strings.Split("a b c d e f g h i j", " "); func() bool { _, err := (index.Filter{Tags: ten}).Normalize(); return err != nil }() {
 		t.Error("ten tags should be accepted")
 	}
-	if z, err := (index.Filter{Folder: "/"}).Normalize(); err == nil && !z.IsZero() {
+	for _, ok := range []string{"a:b", "ab:", "x:y/z", "1:/x", "memory"} {
+		if _, err := (index.Filter{Folder: ok}).Normalize(); err != nil {
+			t.Errorf("folder %q should be accepted: %v", ok, err)
+		}
+	}
+	for _, drive := range []string{"C:", "c:/x", `D:\x`} {
+		if _, err := (index.Filter{Folder: drive}).Normalize(); err == nil {
+			t.Errorf("drive form %q should be rejected", drive)
+		}
+	}
+	if !(index.Scope{}).IsZero() {
+		t.Error("the zero Scope selects every note")
+	}
+	if z, err := (index.Filter{Folder: " / "}).Normalize(); err == nil {
 		t.Errorf("a lone slash is absolute-looking, got %+v", z)
+	}
+	if z, err := (index.Filter{Folder: " . "}).Normalize(); err != nil || !z.IsZero() {
+		t.Errorf("a dot folder is the whole vault: %+v %v", z, err)
+	}
+}
+
+// allTagCounts pages TagCounts to the end.
+func allTagCounts(ix *index.Index) []index.TagCount {
+	var out []index.TagCount
+	for {
+		page, total := ix.TagCounts(index.Scope{}, len(out), 7)
+		out = append(out, page...)
+		if len(page) == 0 || len(out) >= total {
+			return out
+		}
 	}
 }
 
@@ -596,12 +621,15 @@ func TestTagCountsAndNotesByTag(t *testing.T) {
 		"b/3.md": "Only #inline here, #123 too\n",
 	})
 	ix := build(t, src)
-	counts := ix.TagCounts(index.Filter{})
+	counts := allTagCounts(ix)
 	want := []index.TagCount{{"123", 1}, {"Auth", 1}, {"acción", 1}, {"auth", 1}, {"inline", 3}, {"jwt", 1}}
 	if !reflect.DeepEqual(counts, want) {
 		t.Errorf("TagCounts = %v, want %v", counts, want)
 	}
-	scoped := ix.TagCounts(mustFilter(t, index.Filter{Folder: "a"}))
+	scoped, scopedTotal := ix.TagCounts(sc(t, index.Filter{Folder: "a"}), 0, 100)
+	if scopedTotal != len(scoped) {
+		t.Errorf("scoped total = %d for %d tags", scopedTotal, len(scoped))
+	}
 	wantScoped := []index.TagCount{{"Auth", 1}, {"acción", 1}, {"auth", 1}, {"inline", 2}, {"jwt", 1}}
 	if !reflect.DeepEqual(scoped, wantScoped) {
 		t.Errorf("TagCounts(a) = %v, want %v", scoped, wantScoped)
@@ -706,6 +734,7 @@ func TestParseOutsideLock(t *testing.T) {
 		src.set(fmt.Sprintf("new%d/n%d.md", i%20, i), fmt.Sprintf("---\ntags: [x%d, y]\n---\n# New %d\nword%d another%d text body [[base%d]] %s\n", i%9, i, i%50, i, i%300, strings.Repeat("filler ", 80)))
 	}
 
+	d1 := sc(t, index.Filter{Folder: "d1"})
 	var done atomic.Bool
 	var worst atomic.Int64
 	var wg sync.WaitGroup
@@ -721,7 +750,7 @@ func TestParseOutsideLock(t *testing.T) {
 				case 1:
 					ix.NoteMeta("d1/base1.md")
 				default:
-					ix.ListNotes(index.Filter{Folder: "d1"}, true, 0, 5)
+					ix.ListNotes(d1, true, 0, 5)
 				}
 				d := time.Since(start).Nanoseconds()
 				for {

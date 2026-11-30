@@ -17,6 +17,7 @@ import (
 var (
 	_ index.Source        = (*Vault)(nil)
 	_ index.BoundedSource = (*Vault)(nil)
+	_ index.NoteStatter   = (*Vault)(nil)
 )
 
 // walkVault walks the vault without following symlinks (info is from Lstat),
@@ -60,6 +61,26 @@ func (v *Vault) walkVault(fn func(rel string, info os.FileInfo)) error {
 		fn(filepath.ToSlash(rel), info)
 		return nil
 	})
+}
+
+// StatNote implements index.NoteStatter: the stat data StatNotes would give
+// for one note, from Lstat, after the same path validation as a read.
+func (v *Vault) StatNote(path string) (index.FileStat, error) {
+	if _, err := v.security.ValidatePath(path); err != nil {
+		return index.FileStat{}, err
+	}
+	rel, ok := v.noteRel(path) // lexical, so a symlinked note keeps its own path, as the walk lists it
+	if !ok || !isNotePath(rel) {
+		return index.FileStat{}, errOutside
+	}
+	info, err := os.Lstat(filepath.Join(v.root, filepath.FromSlash(rel)))
+	if err != nil {
+		return index.FileStat{}, v.fsError("stat note", path, err)
+	}
+	if m := info.Mode(); !m.IsRegular() && m&fs.ModeSymlink == 0 {
+		return index.FileStat{}, fmt.Errorf("stat note %s: not a regular file", rel)
+	}
+	return index.FileStat{Path: rel, Size: info.Size(), ModTime: info.ModTime()}, nil
 }
 
 // walkError reports a walk failure with a vault-relative path only.
@@ -168,6 +189,9 @@ func (v *Vault) ReadNote(path string) (string, error) {
 // note through the same validated, root-scoped open as ReadNote. When the
 // note is longer, the content is cut on a rune boundary and partial is true.
 func (v *Vault) ReadNoteHead(path string, max int) (content string, partial bool, err error) {
+	if max <= 0 {
+		return "", false, errors.New("read note: max must be positive")
+	}
 	safePath, err := v.security.ValidatePath(path)
 	if err != nil {
 		return "", false, err

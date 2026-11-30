@@ -8,9 +8,9 @@ const MaxUnresolvedSources = 5
 // OrphansIn returns, sorted, the notes that pass f and have no outgoing edge
 // of any kind and no edge from another note. The filter scopes only the
 // listing: a note inside the folder that is linked from outside it is not an
-// orphan. OrphansIn(Filter{}) is what Orphans returns. It does not refresh.
-func (ix *Index) OrphansIn(f Filter) []string {
-	m := newMatcher(f)
+// orphan. OrphansIn(Scope{}) is what Orphans returns. It does not refresh.
+func (ix *Index) OrphansIn(s Scope) []string {
+	m := newMatcher(s)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	out := []string{}
@@ -43,8 +43,8 @@ type Unresolved struct {
 // typed links included. Sorted by Links, most first, then Target, so a page is
 // a prefix of the list and a cursor can be (Links, Target). The filter applies
 // to the source notes. It does not refresh.
-func (ix *Index) UnresolvedTargets(f Filter) []Unresolved {
-	m := newMatcher(f)
+func (ix *Index) UnresolvedTargets(s Scope) []Unresolved {
+	m := newMatcher(s)
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	paths := make([]string, 0, len(ix.notes))

@@ -38,6 +38,13 @@ type Source interface {
 	ReadNote(path string) (string, error)
 }
 
+// NoteStatter is a Source that can stat one note. Update uses it, when the
+// source has it, so a note written by this server has its modification time
+// (its date) right away, without waiting for the next stat walk.
+type NoteStatter interface {
+	StatNote(path string) (FileStat, error)
+}
+
 // NodeKind is the kind of a graph node or edge target.
 type NodeKind int
 
@@ -91,9 +98,12 @@ type ref struct {
 type entry struct {
 	Note
 	refs []ref
-	stat FileStat // zero after Update: re-verified by the next stat walk
-	meta Meta
-	keys metaKeys
+	stat FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
+	// mtime is the file modification time seen when the note was read, even for
+	// an unreadable note. It is the note's date when its frontmatter has none.
+	mtime time.Time
+	meta  Meta
+	keys  metaKeys
 	// prep is the analyzed search document. prepare fills it outside the
 	// lock; setLocked hands it to the corpus and clears it.
 	prep search.Prepared
@@ -126,7 +136,22 @@ type Index struct {
 	// tagIdx change only under ix.mu, in setLocked and dropLocked, so they
 	// always describe exactly the notes in ix.notes.
 	corpus *search.Corpus
-	tagIdx map[string]map[string]struct{} // exact tag -> note paths
+	tagIdx map[string]*tagSet // exact tag -> note paths
+}
+
+// MaxIndexedTags is the most distinct tags the index keeps vault-wide. Once
+// the tag index holds that many, a tag it does not know yet is dropped from the
+// note that brought it and the note is flagged Partial (the overview counts
+// it), as the corpus does for terms past its cap. A tag dropped stays dropped
+// for that note until the note is read again. Real vaults have hundreds of
+// tags; 20,000 is far above that and bounds the tag index to a few MB.
+const MaxIndexedTags = 20_000
+
+// tagSet is the notes that hold one tag. name is the one string the index
+// shares among every note's Meta.Tags.
+type tagSet struct {
+	name  string
+	paths map[string]struct{}
 }
 
 // Build stats and reads the whole vault. It fails only when the stat walk
@@ -140,7 +165,7 @@ func Build(src Source) (*Index, error) {
 		in:       map[string][]Edge{},
 		written:  map[string]uint64{},
 		corpus:   search.NewCorpus(search.Limits{}),
-		tagIdx:   map[string]map[string]struct{}{},
+		tagIdx:   map[string]*tagSet{},
 	}
 	if err := ix.Refresh(); err != nil {
 		return nil, err
@@ -265,6 +290,16 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 	defer ix.mu.Unlock()
 	pathsChanged := false
 	var changed []*entry
+	// Deletions first: they free tag slots the new notes may need.
+	for _, p := range deleted {
+		if ix.written[p] > snap {
+			continue
+		}
+		if _, ok := ix.notes[p]; ok {
+			ix.dropLocked(p)
+			pathsChanged = true
+		}
+	}
 	for _, r := range toRead {
 		if ix.written[r.path] > snap {
 			continue // Update or Remove ran meanwhile; it wins
@@ -284,18 +319,10 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 			stat = FileStat{}
 		}
 		e.stat = stat
+		e.mtime = r.stat.ModTime
 		ix.setLocked(r.path, e)
 		changed = append(changed, e)
 		if !existed {
-			pathsChanged = true
-		}
-	}
-	for _, p := range deleted {
-		if ix.written[p] > snap {
-			continue
-		}
-		if _, ok := ix.notes[p]; ok {
-			ix.dropLocked(p)
 			pathsChanged = true
 		}
 	}
@@ -323,13 +350,26 @@ func (ix *Index) markWrittenLocked(path string) {
 func (ix *Index) Update(path string) error {
 	path = slash(path)
 	ix.mu.RLock()
-	if _, ok := ix.notes[path]; !ok {
+	_, known := ix.notes[path]
+	if !known {
 		if c, ok := ix.canonicalLocked(path); ok {
-			path = c
+			path, known = c, true
 		}
 	}
 	ix.mu.RUnlock()
+	if !known && !cleanNotePath(path) {
+		return errors.New("index: update: not a clean vault-relative note path")
+	}
 
+	// The stat comes before the read: if the file changes in between, the
+	// stat is older than the content and the next walk re-reads the note.
+	var st FileStat
+	var haveStat bool
+	if ss, ok := ix.src.(NoteStatter); ok {
+		if s, serr := ss.StatNote(path); serr == nil {
+			st, haveStat = s, true
+		}
+	}
 	e, err := ix.readPrepared(path)
 
 	ix.mu.Lock()
@@ -342,6 +382,12 @@ func (ix *Index) Update(path string) error {
 			ix.reindex(true, nil)
 		}
 		return fmt.Errorf("index: update %s: %w", path, err)
+	}
+	if haveStat {
+		e.mtime = st.ModTime
+		if err == nil {
+			e.stat = st
+		}
 	}
 	ix.setLocked(path, e)
 	ix.reindex(!existed, []*entry{e})
@@ -369,20 +415,28 @@ func (ix *Index) Remove(path string) {
 }
 
 // setLocked stores e as the note at p, replacing any earlier entry, and keeps
-// the tag index and the search corpus in step. ix.mu must be held for writing.
+// the tag index and the search corpus in step. A tag the vault-wide cap has no
+// room for is dropped from e. ix.mu must be held for writing.
 func (ix *Index) setLocked(p string, e *entry) {
 	if old, ok := ix.notes[p]; ok {
 		ix.untagLocked(p, old)
 	}
 	ix.notes[p] = e
+	kept := e.meta.Tags[:0]
 	for _, t := range e.meta.Tags {
-		set := ix.tagIdx[t]
-		if set == nil {
-			set = map[string]struct{}{}
-			ix.tagIdx[t] = set
+		ts := ix.tagIdx[t]
+		if ts == nil {
+			if len(ix.tagIdx) >= MaxIndexedTags {
+				e.meta.Partial, e.prep.Partial = true, true
+				continue
+			}
+			ts = &tagSet{name: t, paths: map[string]struct{}{}}
+			ix.tagIdx[t] = ts
 		}
-		set[p] = struct{}{}
+		ts.paths[p] = struct{}{}
+		kept = append(kept, ts.name)
 	}
+	e.meta.Tags = kept
 	ix.corpus.Put(p, e.prep)
 	e.prep = search.Prepared{}
 }
@@ -399,14 +453,31 @@ func (ix *Index) dropLocked(p string) {
 
 func (ix *Index) untagLocked(p string, old *entry) {
 	for _, t := range old.meta.Tags {
-		if set := ix.tagIdx[t]; set != nil {
-			delete(set, p)
-			if len(set) == 0 {
+		if ts := ix.tagIdx[t]; ts != nil {
+			delete(ts.paths, p)
+			if len(ts.paths) == 0 {
 				delete(ix.tagIdx, t)
 			}
 		}
 	}
 }
+
+// cleanNotePath reports whether p is a vault-relative note path the vault
+// could list: "/" separated, no empty, "." or ".." segment, no hidden segment,
+// not absolute or a drive form, a ".md" extension of any case.
+func cleanNotePath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || isDriveForm(p) || strings.ContainsRune(p, 0) || !hasMDExt(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg[0] == '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasMDExt(p string) bool { return len(p) > 3 && strings.EqualFold(p[len(p)-3:], ".md") }
 
 // Canonical returns the indexed note path matching path, ignoring case, NFC
 // form and an optional ".md". It accepts "\" or "/" and never returns
@@ -477,7 +548,7 @@ func (ix *Index) backlinksLocked(path string) ([]Edge, error) {
 // good state.
 func (ix *Index) Orphans() []string {
 	_ = ix.Refresh()
-	return ix.OrphansIn(Filter{})
+	return ix.OrphansIn(Scope{})
 }
 
 // Graph returns every note, every ghost target and every linked attachment,
@@ -703,7 +774,7 @@ func parse(path, content string) *entry {
 			continue
 		}
 		plain[k] = len(refs)
-		refs = append(refs, ref{Ref: r, fmOnly: inFM})
+		refs = append(refs, ref{Ref: cloneRef(r), fmOnly: inFM})
 	}
 	e := &entry{Note: Note{Path: path}}
 	// Relations are read only from a frontmatter ParseFrontmatter accepts: one
@@ -722,13 +793,20 @@ func parse(path, content string) *entry {
 						continue
 					}
 					typed[k] = true
-					refs = append(refs, ref{Ref: r, rel: rel.Name})
+					refs = append(refs, ref{Ref: cloneRef(r), rel: rel.Name})
 				}
 			}
 		}
 	}
 	e.refs = refs
 	return e
+}
+
+// cloneRef copies the strings of r, which are sub-strings of the note's text
+// (or of a masked copy of it), so a kept link does not keep the note alive.
+func cloneRef(r links.Ref) links.Ref {
+	r.Raw, r.Target, r.Heading, r.Block, r.Alias = strings.Clone(r.Raw), strings.Clone(r.Target), strings.Clone(r.Heading), strings.Clone(r.Block), strings.Clone(r.Alias)
+	return r
 }
 
 // typedKey identifies typed refs that always resolve alike from one note.

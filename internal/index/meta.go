@@ -2,8 +2,10 @@ package index
 
 import (
 	"path"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
@@ -12,6 +14,8 @@ import (
 
 const (
 	summaryBytes  = 200
+	maxTitleBytes = 256 // Meta.Title
+	maxKeyBytes   = 128 // Meta.Project, Type and Status
 	maxAliases    = 100
 	maxAliasBytes = 256
 	// MaxReadBytes is the most the index reads of one note when its source is
@@ -24,28 +28,41 @@ const (
 // is not kept: callers that need text read the file.
 type Meta struct {
 	// Title is the frontmatter title, else the first H1 outside code, else the
-	// file name without ".md".
+	// file name without ".md", cleaned (see below) and cut to 256 bytes.
 	Title string
 	// Summary is the start of the body: the first 200 bytes of the text left
-	// once the frontmatter, the headings and the blank lines are skipped, with
-	// each run of whitespace collapsed to one space.
+	// once the frontmatter, the headings and the blank lines are skipped, cleaned.
 	Summary string
-	// Project, Type and Status are the frontmatter's string values, trimmed.
+	// Project, Type and Status are the frontmatter's values, cleaned and cut
+	// to 128 bytes. A string is trimmed; an integer, a float or a boolean is
+	// its text; a list, a map and null are empty.
 	Project, Type, Status string
-	// Tags are the note's distinct tags, frontmatter first (markdown.NoteTags).
+	// Tags are the note's distinct tags, frontmatter first (markdown.NoteTags),
+	// at most markdown.MaxNoteTags of them and only those the vault-wide tag
+	// cap (MaxIndexedTags) still had room for. The slice is the caller's copy.
 	Tags []string
-	// Updated is the frontmatter "updated" value, zero when it is missing or
-	// not a date.
+	// Updated is the frontmatter "updated" value: the time YAML makes of a
+	// timestamp, or a string in RFC 3339, in "2006-01-02T15:04[:05]" or
+	// "2006-01-02 15:04[:05]" without a zone (taken as UTC), or in
+	// "2006-01-02" (UTC). Anything else, or no value, is the zero time and the
+	// note's date is its file modification time.
 	Updated time.Time
 	// Partial is true when the note is indexed in part: it was longer than
 	// MaxReadBytes, or a cap cut its text, its terms or its tags.
 	Partial bool
+	//
+	// "Cleaned" text (Title, Summary, Project, Type, Status) has every run of
+	// Unicode white space, including NBSP, U+0085, U+2028 and U+2029, turned
+	// into one space, and every control character (C0, DEL, C1, so the ESC
+	// byte of a terminal sequence), zero-width and bidi control (U+200B to
+	// U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, U+FEFF)
+	// and invalid UTF-8 removed, so a note cannot put escapes or hidden text
+	// in a result.
 }
 
 // metaKeys holds the folded forms the filters compare, computed once.
 type metaKeys struct {
 	path, project, typ, status string
-	tags                       []string
 }
 
 // BoundedSource is a Source that can read the start of a note. The index uses
@@ -56,9 +73,16 @@ type BoundedSource interface {
 	ReadNoteHead(path string, max int) (content string, partial bool, err error)
 }
 
+// prepareHook, when set by a test, runs at the start of every prepare, so a
+// test can park a Refresh inside it and look at the index.
+var prepareHook func()
+
 // prepare parses a note outside the index lock: its links (parse), its
 // metadata and its search document. readPartial says the source cut content.
 func prepare(p, content string, readPartial bool) *entry {
+	if prepareHook != nil {
+		prepareHook()
+	}
 	e := parse(p, content)
 	body := search.StripFrontmatter(content)
 	scan := body
@@ -72,24 +96,25 @@ func prepare(p, content string, readPartial bool) *entry {
 		scan = scan[:n]
 	}
 	fm := e.Frontmatter
-	name := fileTitle(p)
+	name := cleanText(fileTitle(p), maxTitleBytes)
 
 	m := Meta{
-		Project: fmString(fm, "project"),
-		Type:    fmString(fm, "type"),
-		Status:  fmString(fm, "status"),
+		Project: fmString(fm, "project", maxKeyBytes),
+		Type:    fmString(fm, "type", maxKeyBytes),
+		Status:  fmString(fm, "status", maxKeyBytes),
 		Updated: parseUpdated(fm["updated"]),
 	}
-	m.Title = fmString(fm, "title")
+	m.Title = fmString(fm, "title", maxTitleBytes)
 	if m.Title == "" {
-		m.Title = firstH1(scan)
+		m.Title = cleanText(firstH1(scan), maxTitleBytes)
 	}
 	if m.Title == "" {
 		m.Title = name
 	}
 	m.Summary = summaryOf(scan)
-	m.Tags = markdown.NoteTags(scan, fm)
-	if len(m.Tags) >= markdown.MaxNoteTags {
+	tags, tagsCut := markdown.NoteTags(scan, fm)
+	m.Tags = tags
+	if tagsCut {
 		partial = true
 	}
 
@@ -115,14 +140,7 @@ func prepare(p, content string, readPartial bool) *entry {
 }
 
 func newMetaKeys(p string, m Meta) metaKeys {
-	k := metaKeys{path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status)}
-	if len(m.Tags) > 0 {
-		k.tags = make([]string, len(m.Tags))
-		for i, t := range m.Tags {
-			k.tags[i] = markdown.Key(t)
-		}
-	}
-	return k
+	return metaKeys{path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status)}
 }
 
 // fileTitle is the file name of p without a ".md" extension of any case.
@@ -134,10 +152,70 @@ func fileTitle(p string) string {
 	return b
 }
 
-// fmString returns the trimmed string value of key, or "" for any other type.
-func fmString(fm map[string]any, key string) string {
-	s, _ := fm[key].(string)
-	return strings.Clone(strings.TrimSpace(s))
+// fmString returns the cleaned text of key's value, at most max bytes: a
+// string, or the text of an integer, a float or a boolean. Any other value is "".
+func fmString(fm map[string]any, key string, max int) string {
+	var s string
+	switch v := fm[key].(type) {
+	case string:
+		s = v
+	case int:
+		s = strconv.Itoa(v)
+	case int64:
+		s = strconv.FormatInt(v, 10)
+	case uint64:
+		s = strconv.FormatUint(v, 10)
+	case float64:
+		s = strconv.FormatFloat(v, 'g', -1, 64)
+	case bool:
+		s = strconv.FormatBool(v)
+	}
+	return cleanText(s, max)
+}
+
+// cleanText returns s with every run of white space turned into one space,
+// control, zero-width and bidi characters and invalid UTF-8 dropped, and the
+// ends trimmed, cut to at most max bytes on a rune boundary. It always returns
+// a new string, so a note's text is never retained.
+func cleanText(s string, max int) string {
+	var b strings.Builder
+	pending := false
+	for _, r := range s {
+		switch {
+		case r == utf8.RuneError || dropRune(r):
+			continue
+		case unicode.IsSpace(r):
+			pending = b.Len() > 0
+			continue
+		}
+		need := utf8.RuneLen(r)
+		if pending {
+			need++
+		}
+		if b.Len()+need > max {
+			break
+		}
+		if pending {
+			b.WriteByte(' ')
+			pending = false
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// dropRune reports whether r is a control, zero-width or bidi control character.
+func dropRune(r rune) bool {
+	switch {
+	case unicode.IsSpace(r):
+		return false
+	case unicode.IsControl(r):
+		return true
+	case r >= 0x200B && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2060 && r <= 0x2064,
+		r >= 0x2066 && r <= 0x2069, r == 0xFEFF, r == 0x061C, r == 0x180E:
+		return true
+	}
+	return false
 }
 
 // aliasesOf returns the note's frontmatter aliases ("aliases" or "alias", a
@@ -189,12 +267,22 @@ func parseUpdated(v any) time.Time {
 	return time.Time{}
 }
 
+// timeLayouts are the forms of an "updated" string, tried in order. The ones
+// without a zone are UTC.
+var timeLayouts = []string{
+	time.RFC3339,
+	"2006-01-02T15:04:05",
+	"2006-01-02T15:04",
+	"2006-01-02 15:04:05",
+	"2006-01-02 15:04",
+	dateOnly,
+}
+
 func parseTime(s string) time.Time {
-	if t, err := time.Parse(time.RFC3339, s); err == nil {
-		return t
-	}
-	if t, err := time.Parse(dateOnly, s); err == nil {
-		return t
+	for _, l := range timeLayouts {
+		if t, err := time.Parse(l, s); err == nil {
+			return t
+		}
 	}
 	return time.Time{}
 }
@@ -230,7 +318,7 @@ func firstH1(body string) string {
 			continue
 		}
 		if t, ok := h1Text(stripped); ok {
-			return strings.Clone(t)
+			return t
 		}
 	}
 	return ""
@@ -262,12 +350,11 @@ func h1Text(s string) (string, bool) {
 	return t, t != ""
 }
 
-// summaryOf returns the first summaryBytes bytes of the text of body once its
-// heading and blank lines are skipped, whitespace collapsed, cut on a rune
-// boundary. body has no frontmatter.
+// summaryOf returns the cleaned first summaryBytes bytes of the text of body
+// once its heading and blank lines are skipped. body has no frontmatter.
 func summaryOf(body string) string {
-	var b strings.Builder
-	for pos := 0; pos < len(body) && b.Len() < summaryBytes; {
+	var raw strings.Builder
+	for pos := 0; pos < len(body) && raw.Len() < 4*summaryBytes; {
 		end := strings.IndexByte(body[pos:], '\n')
 		if end < 0 {
 			end = len(body)
@@ -279,34 +366,10 @@ func summaryOf(body string) string {
 		if line == "" || line[0] == '#' && isHeadingLine(line) {
 			continue
 		}
-		if b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		space := false
-		for _, r := range line {
-			if r == ' ' || r == '\t' || r == '\r' || r == '\v' || r == '\f' {
-				space = true
-				continue
-			}
-			if space {
-				b.WriteByte(' ')
-				space = false
-			}
-			b.WriteRune(r)
-			if b.Len() >= summaryBytes+utf8.UTFMax {
-				break
-			}
-		}
+		raw.WriteString(line[:min(len(line), 4*summaryBytes)]) // a cut inside a rune is dropped by cleanText
+		raw.WriteByte(' ')
 	}
-	s := b.String()
-	if len(s) > summaryBytes {
-		n := summaryBytes
-		for n > 0 && !utf8.RuneStart(s[n]) {
-			n--
-		}
-		s = s[:n]
-	}
-	return strings.TrimSpace(s)
+	return cleanText(raw.String(), summaryBytes)
 }
 
 // isHeadingLine reports whether a trimmed line starting with '#' is an ATX
