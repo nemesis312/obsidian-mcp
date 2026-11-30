@@ -103,6 +103,9 @@ func TestPagedToolsMakeProgress(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/max=%v", name, atMax), func(t *testing.T) {
 				e := newEnv(t)
 				seedHostileVault(t, e, 60)
+				if cfg.Seed != nil {
+					cfg.Seed(t, e)
+				}
 				args := map[string]any{}
 				for k, v := range cfg.ChainArgs {
 					args[k] = v
@@ -157,6 +160,9 @@ func TestCursorIsBoundToEveryParameter(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t)
 			seedHostileVault(t, e, 30)
+			if cfg.Seed != nil {
+				cfg.Seed(t, e)
+			}
 			schema := toolSchema(e.s.GetTool(name).Tool)
 			base := map[string]any{}
 			for k, v := range cfg.ChainArgs {

@@ -38,6 +38,10 @@ type sweepConfig struct {
 	ItemsKey  string
 	// CursorFree names parameters a cursor stays valid across (notInCursor).
 	CursorFree []string
+	// Seed adds to the hostile vault the notes this tool's chain needs (an
+	// orphan, a note with many links) without changing the vault of the tools
+	// that do not need them. Optional.
+	Seed func(t *testing.T, e *env)
 }
 
 // toolKind says what a tool may do, for the annotation hints.
@@ -68,10 +72,7 @@ func declareSweep(name string, c sweepConfig) {
 }
 
 func init() {
-	for _, name := range []string{
-		"get_backlinks", "get_link_graph", "get_linked_mentions",
-		"get_orphaned_notes", "get_outgoing_links",
-	} {
+	for _, name := range []string{} {
 		declareSweep(name, sweepConfig{})
 	}
 	// The tag, canvas and write tools declare themselves in tag_tools_test.go

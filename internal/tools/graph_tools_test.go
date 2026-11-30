@@ -2,9 +2,59 @@ package tools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func init() {
+	// The chains run on seedHostileVault: hub.md has a backlink from every
+	// note, fan.md many links, widget.md is said in running text by every
+	// note, and orphan notes and missing targets are added by seedGraphHostile.
+	declareSweep("get_backlinks", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "hub.md", "limit": 10}, ItemsKey: "backlinks",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_outgoing_links", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "fan.md", "limit": 10}, ItemsKey: "links",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_orphaned_notes", sweepConfig{
+		Echoed: []string{"folder"}, ChainArgs: map[string]any{"limit": 10}, ItemsKey: "orphans",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_link_graph", sweepConfig{
+		ChainArgs: map[string]any{"limit": 10}, ItemsKey: "nodes",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_linked_mentions", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "widget.md", "limit": 10}, ItemsKey: "mentions",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("list_unresolved_links", sweepConfig{
+		Echoed: []string{"folder"}, ChainArgs: map[string]any{"limit": 10}, ItemsKey: "unresolved",
+		Seed: seedGraphHostile,
+	})
+}
+
+// seedGraphHostile adds what the graph tools need to return several pages on
+// the hostile vault: 60 notes nothing links (orphans), a note with 130 links,
+// and a note named widget that every other note says in running text.
+func seedGraphHostile(t *testing.T, e *env) {
+	t.Helper()
+	for i := 0; i < 60; i++ {
+		e.write(fmt.Sprintf("lonely/orphan%03d.md", i), fmt.Sprintf("alone %d\n", i))
+	}
+	var sb strings.Builder
+	for i := 0; i < 130; i++ {
+		fmt.Fprintf(&sb, "[[fan target %d]] ", i)
+	}
+	e.write("fan.md", sb.String()+"\n")
+	e.write("widget.md", "the widget note\n")
+}
 
 func TestGraphToolsJSON(t *testing.T) {
 	e := newEnv(t)
@@ -157,7 +207,7 @@ func TestGraphToolsJSON(t *testing.T) {
 	if !amb {
 		t.Errorf("get_link_graph has no ambiguous edge Amb.md -> x/Dup.md: %s", text)
 	}
-	if desc := e.s.GetTool("get_link_graph").Tool.Description; !strings.Contains(desc, "Full graph; can be large on big vaults.") {
+	if desc := e.s.GetTool("get_link_graph").Tool.Description; strings.Contains(desc, "Full graph") || !strings.Contains(desc, "obsidian-mcp-graph/1") {
 		t.Errorf("get_link_graph description = %q", desc)
 	}
 }
