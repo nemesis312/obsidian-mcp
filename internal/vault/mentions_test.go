@@ -241,8 +241,8 @@ func TestMentionsSkipsLinkersWithoutReading(t *testing.T) {
 	if err != nil || strings.Join(mentionPaths(p), ",") != "free.md" {
 		t.Fatalf("%+v, %v", p, err)
 	}
-	if reads.Load() != 1 {
-		t.Errorf("%d reads, want 1: the 60 linkers and the note itself are never read", reads.Load())
+	if reads.Load() != 2 {
+		t.Errorf("%d reads, want 2: the target's head (for its aliases) and free.md; the 60 linkers are never read", reads.Load())
 	}
 }
 

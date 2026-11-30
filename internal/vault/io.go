@@ -13,6 +13,7 @@ import (
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
 var (
@@ -406,21 +407,57 @@ func (v *Vault) ReadCanvas(path string) (*markdown.Canvas, error) {
 	return markdown.ParseCanvas(content)
 }
 
-// SearchVault returns the paths of the notes that match query, best first,
-// from the ranked engine (see Search): whole folded words, any of them, at
-// most MaxSearchVaultResults. It reads no file. It is the form search_vault
-// keeps (phase 4, Q1); a caller that needs the total, snippets or paging uses
-// Search, because this one cannot say that more results exist.
-func (v *Vault) SearchVault(query string) ([]string, error) {
-	page, err := v.Search(context.Background(), SearchRequest{Query: query, Limit: MaxSearchVaultResults, NoSnippets: true})
+// SearchVaultResult is the answer of SearchVaultPage. Total is how many notes
+// matched; Truncated is true when Paths holds fewer (the cap is
+// MaxSearchVaultResults, and index.MaxSearchDepth bounds what can be ranked:
+// PagingLimited says Total went past it). Terms are the folded words used;
+// DroppedTerms and QueryTruncated say the query was cut (16 words, 512
+// bytes). PartialDocs counts the notes indexed in part, whose text may not be
+// fully searchable.
+type SearchVaultResult struct {
+	Paths          []string `json:"matches"`
+	Total          int      `json:"total"`
+	Truncated      bool     `json:"truncated"`
+	Terms          []string `json:"terms"`
+	DroppedTerms   int      `json:"dropped_terms,omitempty"`
+	QueryTruncated bool     `json:"query_truncated,omitempty"`
+	PagingLimited  bool     `json:"paging_limited,omitempty"`
+	PartialDocs    int      `json:"partial_docs,omitempty"`
+}
+
+// SearchVaultPage is the form search_vault keeps (phase 4, Q1): the ranked
+// engine with match-all, so a path is returned only when it holds every word
+// of the query as a whole folded word (the nearest to the old phrase search;
+// there is no stemming, "authen" does not find "authentication"). Best first,
+// at most MaxSearchVaultResults paths, no file read. Its errors speak to a
+// caller that has only a query string.
+func (v *Vault) SearchVaultPage(query string) (SearchVaultResult, error) {
+	if strings.TrimSpace(query) == "" {
+		return SearchVaultResult{}, argErrorf("the query must not be empty")
+	}
+	if q, _ := search.ParseQuery(query, true); len(q.Terms) == 0 {
+		return SearchVaultResult{}, argErrorf("the query has no searchable words: search matches whole words of at least 2 letters or digits, and ignores symbols such as \"C++\"")
+	}
+	page, err := v.Search(context.Background(), SearchRequest{Query: query, All: true, Limit: MaxSearchVaultResults, NoSnippets: true})
 	if err != nil {
-		return nil, err
+		return SearchVaultResult{}, err
 	}
-	paths := make([]string, 0, len(page.Hits))
+	out := SearchVaultResult{
+		Paths: make([]string, 0, len(page.Hits)), Total: page.Total, Terms: page.Terms,
+		DroppedTerms: page.DroppedTerms, QueryTruncated: page.QueryTruncated, PagingLimited: page.PagingLimited, PartialDocs: page.PartialDocs,
+	}
 	for _, h := range page.Hits {
-		paths = append(paths, h.Path)
+		out.Paths = append(out.Paths, h.Path)
 	}
-	return paths, nil
+	out.Truncated = page.Total > len(out.Paths)
+	return out, nil
+}
+
+// SearchVault returns the paths SearchVaultPage returns and nothing else: it
+// cannot say that more notes matched. Use SearchVaultPage.
+func (v *Vault) SearchVault(query string) ([]string, error) {
+	r, err := v.SearchVaultPage(query)
+	return r.Paths, err
 }
 
 // GetFrontmatter extracts frontmatter from the note arg addresses (see

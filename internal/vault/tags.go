@@ -123,6 +123,13 @@ func (v *Vault) RenameTag(oldTag, newTag string) (RenameResult, error) {
 func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (RenameResult, error) {
 	res := RenameResult{Renamed: []string{}, Failed: []RenameFailure{}}
 
+	// Tag names are echoed by the validation errors below: bound them first.
+	if len(oldTag) > maxTagArgBytes {
+		return res, fmt.Errorf("invalid old_tag: longer than %d bytes", maxTagArgBytes)
+	}
+	if len(newTag) > maxTagArgBytes {
+		return res, fmt.Errorf("invalid new_tag: longer than %d bytes", maxTagArgBytes)
+	}
 	if err := v.rejectAbsoluteTag(oldTag); err != nil {
 		return res, fmt.Errorf("invalid old_tag: %w", err)
 	}
@@ -254,6 +261,9 @@ func (v *Vault) BuildTagIndex() (TagIndex, error) {
 
 // rejectAbsoluteTag refuses a tag that is really an absolute path into the
 // vault, so error messages and results never echo the vault location.
+// maxTagArgBytes is the longest tag argument rename_tag accepts.
+const maxTagArgBytes = 256
+
 func (v *Vault) rejectAbsoluteTag(tag string) error {
 	if _, err := v.relArg(tag); errors.Is(err, ErrAbsolutePath) {
 		return ErrAbsolutePath

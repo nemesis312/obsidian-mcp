@@ -68,6 +68,9 @@ func (v *Vault) GetBacklinks(arg string) ([]index.Edge, error) {
 // NoteBacklinks is GetBacklinks that also returns the path arg addressed,
 // the note the edges belong to, for labelling the result. One stat walk.
 func (v *Vault) NoteBacklinks(arg string) (string, []index.Edge, error) {
+	if _, err := v.relArg(arg); err != nil {
+		return "", nil, err
+	}
 	ix, err := v.freshIndex()
 	if err != nil {
 		return "", nil, err
@@ -94,6 +97,9 @@ func (v *Vault) GetOutgoingLinks(arg string) ([]index.Edge, error) {
 // addressed, the note the edges belong to, for labelling the result. One stat
 // walk.
 func (v *Vault) NoteOutgoingLinks(arg string) (string, []index.Edge, error) {
+	if _, err := v.relArg(arg); err != nil {
+		return "", nil, err
+	}
 	ix, err := v.freshIndex()
 	if err != nil {
 		return "", nil, err
@@ -135,10 +141,18 @@ func (v *Vault) BuildLinkGraph() ([]index.GraphNode, []index.Edge, error) {
 // page of Mentions at its largest limit.
 const MaxLinkedMentions = MaxMentionsLimit
 
+// NoteLinkedMentionsPage returns the first page (MaxLinkedMentions) of
+// Mentions for the note arg addresses, with everything that says it is
+// incomplete: HasMore, ScanCapped, PagingLimited, Stopped, Candidates. A tool
+// that keeps the old one-shot shape uses this one and reports those fields.
+func (v *Vault) NoteLinkedMentionsPage(arg string) (MentionsPage, error) {
+	return v.Mentions(context.Background(), arg, 0, MaxLinkedMentions)
+}
+
 // GetLinkedMentions returns the notes that mention the name of the note arg
 // addresses without linking it (see Mentions), best first, at most
-// MaxLinkedMentions. Use Mentions for paging and for the flags that say the
-// scan was cut.
+// MaxLinkedMentions. It cannot say the list is incomplete: use
+// NoteLinkedMentionsPage or Mentions.
 func (v *Vault) GetLinkedMentions(arg string) ([]string, error) {
 	_, mentions, err := v.NoteLinkedMentions(arg)
 	return mentions, err
@@ -147,7 +161,7 @@ func (v *Vault) GetLinkedMentions(arg string) ([]string, error) {
 // NoteLinkedMentions is GetLinkedMentions that also returns the path arg
 // addressed, for labelling the result.
 func (v *Vault) NoteLinkedMentions(arg string) (string, []string, error) {
-	page, err := v.Mentions(context.Background(), arg, 0, MaxLinkedMentions)
+	page, err := v.NoteLinkedMentionsPage(arg)
 	if err != nil {
 		return "", nil, err
 	}

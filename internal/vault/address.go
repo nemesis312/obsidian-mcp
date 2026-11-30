@@ -35,7 +35,7 @@ func (e *AmbiguousNoteError) Error() string {
 		more = fmt.Sprintf(", … (%d more)", len(shown)-maxListedCandidates)
 		shown = shown[:maxListedCandidates]
 	}
-	return fmt.Sprintf("ambiguous note name %q: matches %s%s; pass one of these paths", e.Arg, strings.Join(shown, ", "), more)
+	return fmt.Sprintf("ambiguous note name %s: matches %s%s; pass one of these paths", quoted(e.Arg), strings.Join(errTexts(shown), ", "), more)
 }
 
 const (

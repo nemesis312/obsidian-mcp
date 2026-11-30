@@ -1,9 +1,12 @@
 package vault
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
@@ -33,9 +36,6 @@ const (
 	queryVisit = 2000
 	// queryScoreDepth is how many search hits score the neighbors.
 	queryScoreDepth = 200
-	// queryEnvelopeTokens is the allowance, in EstimatedTokens, for the
-	// fields around the nodes and edges (flags, counts, notes).
-	queryEnvelopeTokens = 40
 	// maxSeedBytes bounds one caller seed.
 	maxSeedBytes = 512
 	// maxProblemCandidates bounds the candidates listed for an ambiguous seed.
@@ -45,10 +45,10 @@ const (
 
 // GraphQueryRequest is one query_graph call. Seeds are names or paths of
 // notes; with no Seeds the top QuerySearchSeeds notes of a search for Query
-// are the seeds, and Filter applies to that search. With both, Seeds win and
-// Query only scores the neighbors and picks the seeds' snippets. Zero Depth,
-// FanOut and MaxTokens take their defaults. Relation limits the walk to one
-// relation ("links_to" for plain links).
+// are the seeds, and Filter applies to that search. With both, Seeds win:
+// Query then scores the neighbors and gives each seed its matching passage as
+// snippet. Zero Depth, FanOut and MaxTokens take their defaults. Relation
+// limits the walk to one relation ("links_to" for plain links).
 type GraphQueryRequest struct {
 	Query       string
 	Seeds       []string
@@ -60,13 +60,17 @@ type GraphQueryRequest struct {
 	IncludeTags bool
 }
 
-// SeedProblem says why a caller's seed was not used. Reason is "not_found",
-// "ambiguous" (Candidates lists up to a few of its matches), "empty" or
-// "too_long". There are no spelling suggestions: a list of thousands of bad
-// names must not cost thousands of searches.
+// SeedProblem says why a caller's seed was not used. Reason is one of
+// "not_found", "unresolved_link_target" (the name is a link target no note
+// satisfies), "attachment", "ambiguous" (Candidates lists up to a few of its
+// matches), "duplicate" (Candidates holds the note it repeats), "empty",
+// "too_long" or "invalid" (Message says why, e.g. an absolute path, which is
+// not echoed). There are no spelling suggestions: a list of thousands of bad
+// names must not cost thousands of searches. Seed is cut and escaped.
 type SeedProblem struct {
 	Seed       string   `json:"seed"`
 	Reason     string   `json:"reason"`
+	Message    string   `json:"message,omitempty"`
 	Candidates []string `json:"candidates,omitempty"`
 }
 
@@ -80,18 +84,19 @@ func (e *NoSeedsError) Error() string {
 			parts = append(parts, fmt.Sprintf("… (%d more)", len(e.Problems)-3))
 			break
 		}
-		parts = append(parts, fmt.Sprintf("%q is %s", p.Seed, strings.ReplaceAll(p.Reason, "_", " ")))
+		parts = append(parts, fmt.Sprintf("%s is %s", quoted(p.Seed), strings.ReplaceAll(p.Reason, "_", " ")))
 	}
 	return "none of the seeds names a note: " + strings.Join(parts, "; ") + "; pass note paths or exact names"
 }
 
-// QueryNode is a note of the answer. Why is one plain sentence. Depth is the
-// hops from a seed (0 for a seed), Via the note it was reached from and
-// Relation the relation of that link (links_to for a plain one; empty for a
-// seed and for a shared-tag hop). Snippet holds text from the note: for a seed
-// that was searched for, the matching passage; for others, the summary. More
-// counts the neighbors left out by the fan-out cap. Partial says the note is
-// indexed in part.
+// QueryNode is a note of the answer. Why is one plain sentence with an
+// explicit subject (see whyReached). Depth is the hops from a seed (0 for a
+// seed), Via the note it was reached from and Relation the relation of that
+// link (links_to for a plain one; empty for a seed and for a shared-tag hop).
+// Snippet holds text from the note: for a seed and a query, the matching
+// passage; for others, the summary. More counts the neighbors left out by the
+// fan-out cap. Partial says the note is indexed in part. Score has two
+// decimals.
 type QueryNode struct {
 	Path     string   `json:"path"`
 	Title    string   `json:"title,omitempty"`
@@ -113,22 +118,30 @@ type QueryEdge struct {
 	Relation string `json:"relation"`
 }
 
-// GraphQueryResult is the answer. Nodes are ordered seeds first (by score),
-// then by depth, score and path; Edges join returned nodes only.
+// GraphQueryResult is the answer. Seeds are the seeds among the returned
+// Nodes (a seed the budget cut counts in OmittedNodes). Nodes are ordered seeds first (the caller's
+// seeds in the caller's order, or the search seeds by score), then by depth,
+// score and path. Edges join returned notes that the expansion followed; a
+// link between two notes of the last depth is not listed (the index does not
+// examine the links of the notes at the last depth).
 //
 // What was left out is never silent:
 //   - OmittedNodes: reached notes the token budget cut (Truncated).
-//   - Nodes' More: neighbors left out by FanOut (Truncated).
+//   - Nodes' More: neighbors of returned notes left out by FanOut (Truncated).
 //   - VisitCapped / ScanCapped: the expansion hit its node or edge-scan
 //     ceiling (Truncated).
 //   - SeedsIgnored: caller seeds past MaxQuerySeeds.
-//   - SeedProblems: seeds that named no note.
+//   - SeedProblems: seeds that named no note, or repeated one.
 //   - DroppedTerms / QueryTruncated: the query was cut (see SearchPage).
 //   - PartialDocs: notes of the vault indexed in part, and Partial on nodes.
 //
-// EstimatedTokens is search.EstimateTokens of the nodes' and edges' JSON plus
-// a small allowance for the rest; it is at most MaxTokens, except when the
-// first seed alone does not fit (a Note says so).
+// The budget is honest. EstimatedTokens is search.EstimateTokens of
+// CompactJSON(), the canonical encoding of the whole result, and it is at most
+// MaxTokens, with one exception: when the first seed alone does not fit (a
+// Note says so) it is returned anyway, without its snippet and tags. A tool
+// that serialises the result with CompactJSON sends exactly what was budgeted;
+// any other encoding (indented, other key names, extra fields) costs more.
+// The keys of zero counts and false flags are omitted.
 type GraphQueryResult struct {
 	Seeds        []string      `json:"seeds"`
 	SeedProblems []SeedProblem `json:"seed_problems,omitempty"`
@@ -141,28 +154,56 @@ type GraphQueryResult struct {
 	Truncated       bool `json:"truncated"`
 
 	// Depth, FanOut and MaxTokens are the values used after defaults and caps.
-	Depth, FanOut, MaxTokens int
+	Depth     int `json:"depth"`
+	FanOut    int `json:"fanout"`
+	MaxTokens int `json:"max_tokens"`
 
-	VisitCapped, ScanCapped bool
-	Scanned                 int
-	SeedsIgnored            int
+	VisitCapped  bool `json:"visit_capped,omitempty"`
+	ScanCapped   bool `json:"scan_capped,omitempty"`
+	Scanned      int  `json:"scanned,omitempty"`
+	SeedsIgnored int  `json:"seeds_ignored,omitempty"`
 
 	// QueryTotal is how many notes the query matched (0 with no query).
-	QueryTotal     int
-	DroppedTerms   int
-	QueryTruncated bool
-	PartialDocs    int
+	QueryTotal     int  `json:"query_total,omitempty"`
+	DroppedTerms   int  `json:"dropped_terms,omitempty"`
+	QueryTruncated bool `json:"query_truncated,omitempty"`
+	PartialDocs    int  `json:"partial_docs,omitempty"`
 
 	// Notes are sentences for the agent: clamps and hints for the next call.
 	Notes []string `json:"notes,omitempty"`
 }
 
+// CompactJSON is the canonical encoding of the result: compact, with no HTML
+// escaping, no trailing newline. The token budget is measured on it.
+func (r GraphQueryResult) CompactJSON() ([]byte, error) { return compactJSON(r) }
+
+func compactJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(b.Bytes(), "\n"), nil
+}
+
+// tokensOf is the estimated cost of v's canonical encoding.
+func tokensOf(v any) int {
+	b, err := compactJSON(v)
+	if err != nil {
+		return 0
+	}
+	return search.EstimateTokens(string(b))
+}
+
 // QueryGraph answers a question with a connected, budgeted set of notes: it
 // seeds, expands over links both ways (and over shared tags when asked),
 // and fills the token budget in order, saying why each note is there. It
-// refreshes once. It reads a note head only for a seed that was searched for
-// and that still fits the budget (at most MaxQuerySeeds reads of
-// SnippetHeadBytes); every other note costs no read.
+// refreshes once. It reads a note head only for a seed, when there is a query
+// and the seed still fits the budget (at most MaxQuerySeeds reads of
+// SnippetHeadBytes, MaxSnippetBytes in all); every other note costs no read.
+// The "first seed always returned" rule means the caller's first valid seed
+// (or the best search hit).
 func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQueryResult, error) {
 	if err := ctx.Err(); err != nil {
 		return GraphQueryResult{}, err
@@ -216,6 +257,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	}
 	info := map[string]seedInfo{}
 	var seeds []index.Seed
+	var callerOrder []string
 	var scores map[string]float64
 	explicit := len(r.Seeds) > 0
 	if len(q.Terms) > 0 {
@@ -233,8 +275,11 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 				info[h.Path] = seedInfo{score: h.Score, fields: h.Fields, search: true}
 			}
 		}
-		if !explicit && len(sr.Hits) == 0 {
+		switch {
+		case !explicit && len(sr.Hits) == 0:
 			res.Notes = append(res.Notes, "no note matches the query; try other word forms (there is no stemming), fewer words or another filter")
+		case explicit && sr.Total == 0:
+			res.Notes = append(res.Notes, "the query matched no note, so it scored none of the neighbors: they are ranked by links only")
 		}
 		if sr.PagingLimited {
 			res.Notes = append(res.Notes, "the query matches more notes than can be ranked; narrow it")
@@ -252,22 +297,31 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 			t := strings.TrimSpace(s)
 			switch {
 			case t == "":
-				res.SeedProblems = append(res.SeedProblems, SeedProblem{Seed: "", Reason: "empty"})
+				res.SeedProblems = append(res.SeedProblems, SeedProblem{Reason: "empty"})
 				continue
 			case len(t) > maxSeedBytes:
-				res.SeedProblems = append(res.SeedProblems, SeedProblem{Seed: clip(t), Reason: "too_long"})
+				res.SeedProblems = append(res.SeedProblems, SeedProblem{Seed: errText(t), Reason: "too_long"})
 				continue
 			}
-			ar := ix.Address(t)
-			p, ok, prob := seedOf(ar, t)
+			if _, err := v.relArg(t); err != nil {
+				p := SeedProblem{Seed: errText(t), Reason: "invalid", Message: err.Error()}
+				if errors.Is(err, ErrAbsolutePath) {
+					p.Seed = "" // never echo an absolute path
+				}
+				res.SeedProblems = append(res.SeedProblems, p)
+				continue
+			}
+			p, ok, prob := seedOf(ix, ix.Address(t), t)
 			if !ok {
 				res.SeedProblems = append(res.SeedProblems, prob)
 				continue
 			}
 			if seen[p] {
+				res.SeedProblems = append(res.SeedProblems, SeedProblem{Seed: errText(t), Reason: "duplicate", Candidates: []string{p}})
 				continue
 			}
 			seen[p] = true
+			callerOrder = append(callerOrder, p)
 			seeds = append(seeds, index.Seed{Path: p, Score: 1})
 			info[p] = seedInfo{score: 1}
 		}
@@ -279,7 +333,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	if len(seeds) == 0 {
 		// A query that matched nothing: an empty, explained answer.
 		res.Seeds, res.Nodes, res.Edges = []string{}, []QueryNode{}, []QueryEdge{}
-		res.EstimatedTokens = queryEnvelopeTokens
+		finishQuery(&res, nil, nil, nil)
 		return res, nil
 	}
 
@@ -289,46 +343,66 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	})
 	res.Visited, res.VisitCapped, res.ScanCapped, res.Scanned = len(ex.Nodes), ex.VisitCapped, ex.ScanCapped, ex.Scanned
 
-	// Fill the budget in the order Expand gives: seeds, then depth, score, path.
-	pos := make(map[string]int, len(ex.Nodes))
-	for i, n := range ex.Nodes {
-		pos[n.Path] = i
-	}
-	edgesAt := make([][]QueryEdge, len(ex.Nodes)) // an edge is due when its later endpoint is added
-	for _, e := range ex.Edges {
-		a, okA := pos[e.From]
-		b, okB := pos[e.To]
-		if !okA || !okB {
-			continue
-		}
-		edgesAt[max(a, b)] = append(edgesAt[max(a, b)], QueryEdge{From: e.From, To: e.To, Relation: relationOfEdge(e.Rel)})
-	}
+	// Order: the seeds (the caller's order, or by score), then Expand's order.
+	byPath := make(map[string]index.Reached, len(ex.Nodes))
 	for _, n := range ex.Nodes {
-		if n.Depth == 0 {
-			res.Seeds = append(res.Seeds, n.Path)
+		byPath[n.Path] = n
+	}
+	var ordered []index.Reached
+	if explicit {
+		for _, p := range callerOrder {
+			if n, ok := byPath[p]; ok && n.Depth == 0 {
+				ordered = append(ordered, n)
+			}
+		}
+	} else {
+		for _, n := range ex.Nodes {
+			if n.Depth == 0 {
+				ordered = append(ordered, n)
+			}
 		}
 	}
 
-	problemsJSON, _ := json.Marshal(res.SeedProblems)
-	seedsJSON, _ := json.Marshal(res.Seeds)
-	used := queryEnvelopeTokens + search.EstimateTokens(string(problemsJSON)) + search.EstimateTokens(string(seedsJSON))
-	res.Nodes, res.Edges = []QueryNode{}, []QueryEdge{}
-	reads, readBytes := 0, 0
-	fanCut := 0
 	for _, n := range ex.Nodes {
-		fanCut += n.More
+		if n.Depth > 0 {
+			ordered = append(ordered, n)
+		}
 	}
-	for i, n := range ex.Nodes {
+	pos := make(map[string]int, len(ordered))
+	for i, n := range ordered {
+		pos[n.Path] = i
+	}
+	edgesAt := make([][]QueryEdge, len(ordered)) // an edge is due when its later endpoint is added
+	for _, e := range ex.Edges {
+		a, okA := pos[e.From]
+		b, okB := pos[e.To]
+		if okA && okB {
+			edgesAt[max(a, b)] = append(edgesAt[max(a, b)], QueryEdge{From: e.From, To: e.To, Relation: relationOfEdge(e.Rel)})
+		}
+	}
+	res.Nodes, res.Edges = []QueryNode{}, []QueryEdge{}
+
+	// Fill the budget greedily with the cost of each piece in the canonical
+	// encoding, leaving room for the envelope; finishQuery then measures the
+	// real encoding and drops trailing nodes until it fits.
+	probe := res
+	probe.Notes = append([]string(nil), res.Notes...)
+	used := tokensOf(probe) + 8
+	var included []QueryNode
+	var edgeCounts []int
+	reads, readBytes := 0, 0
+	for i, n := range ordered {
 		meta, _, _ := ix.NoteMeta(n.Path)
+		si := info[n.Path]
 		node := QueryNode{
-			Path: n.Path, Title: meta.Title, Why: whyReached(n, info[n.Path].search, info[n.Path].score, info[n.Path].fields),
-			Via: n.Via, Relation: n.Relation, Snippet: meta.Summary, Depth: n.Depth, Score: n.Score, More: n.More,
+			Path: n.Path, Title: meta.Title, Why: whyReached(n, si.search, si.score, si.fields),
+			Via: n.Via, Relation: n.Relation, Snippet: meta.Summary, Depth: n.Depth, Score: round2(n.Score), More: n.More,
 			Tags: capTags(meta.Tags), Partial: meta.Partial,
 		}
 		cost := func(nd QueryNode) int {
-			t := search.EstimateTokens(jsonString(nd)) + 1
+			t := tokensOf(nd) + 1
 			for _, e := range edgesAt[i] {
-				t += search.EstimateTokens(jsonString(e)) + 1
+				t += tokensOf(e) + 1
 			}
 			return t
 		}
@@ -339,13 +413,11 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 		if i == 0 && used+c > res.MaxTokens {
 			node.Snippet, node.Tags = "", nil
 			c = cost(node)
-			res.Notes = append(res.Notes, "max_tokens is too small for even the first seed; raise it")
 		}
-		// A seed that was searched for gets the passage that matched, if it
-		// still fits: the only file reads of the call.
-		if si := info[n.Path]; si.search && len(q.Terms) > 0 && n.Depth == 0 && node.Snippet != "" &&
-			reads < MaxQuerySeeds && readBytes < MaxSnippetBytes && ctx.Err() == nil {
-			head, _, rerr := v.ReadNoteHead(n.Path, SnippetHeadBytes)
+		// A seed gets the passage that matched the query, if it still fits:
+		// the only file reads of the call.
+		if n.Depth == 0 && len(q.Terms) > 0 && node.Snippet != "" && reads < MaxQuerySeeds && readBytes < MaxSnippetBytes && ctx.Err() == nil {
+			head, _, rerr := v.ReadNoteHead(n.Path, min(SnippetHeadBytes, MaxSnippetBytes-readBytes))
 			reads++
 			readBytes += len(head)
 			if rerr == nil {
@@ -361,37 +433,108 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 			}
 		}
 		used += c
-		res.Nodes = append(res.Nodes, node)
-		res.Edges = append(res.Edges, edgesAt[i]...)
+		included = append(included, node)
+		edgeCounts = append(edgeCounts, len(edgesAt[i]))
 	}
 	if err := ctx.Err(); err != nil {
 		return GraphQueryResult{}, err
 	}
-	res.EstimatedTokens = used
-	res.OmittedNodes = len(ex.Nodes) - len(res.Nodes)
-	res.Truncated = res.OmittedNodes > 0 || fanCut > 0 || res.VisitCapped || res.ScanCapped
-
-	if res.OmittedNodes > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d: raise max_tokens (at most %d), lower depth, pass narrower seeds, or call get_neighbors on one path", res.OmittedNodes, res.MaxTokens, MaxQueryTokens))
+	var flat []QueryEdge
+	for i := range included {
+		flat = append(flat, edgesAt[i]...)
 	}
-	if fanCut > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("%d neighbors were left out by fanout %d (see more on each note): raise fanout (at most %d) or call get_neighbors on a path", fanCut, res.FanOut, MaxQueryFanOut))
-	}
-	if res.VisitCapped {
-		res.Notes = append(res.Notes, fmt.Sprintf("the walk stopped at %d notes: pass narrower seeds, lower depth or use a relation", queryVisit))
-	}
-	if res.ScanCapped {
-		res.Notes = append(res.Notes, "the walk examined its limit of links and stopped: the result is incomplete; use a relation, lower depth or pass narrower seeds")
-	}
-	if res.PartialDocs > 0 {
-		res.Notes = append(res.Notes, fmt.Sprintf("%d notes in the vault are indexed in part (too large or too many terms); their text may not be searchable", res.PartialDocs))
-	}
+	finishQuery(&res, included, edgeCounts, flat)
 	return res, nil
 }
 
+// finishQuery puts the included nodes and their edges in res, derives the
+// flags and notes from what was left out, and measures the canonical
+// encoding. While it is over the budget it drops the last node and measures
+// again, so EstimatedTokens <= MaxTokens holds whatever the envelope costs;
+// the one exception is a lone first seed that does not fit.
+func finishQuery(res *GraphQueryResult, included []QueryNode, edgeCounts []int, edges []QueryEdge) {
+	baseNotes := append([]string(nil), res.Notes...)
+	total := res.Visited
+	k := len(included)
+	for {
+		nodes, nedges := included[:k], 0
+		for _, c := range edgeCounts[:k] {
+			nedges += c
+		}
+		res.Nodes = append([]QueryNode{}, nodes...)
+		res.Seeds = []string{}
+		for _, n := range nodes {
+			if n.Depth == 0 {
+				res.Seeds = append(res.Seeds, n.Path)
+			}
+		}
+		res.Edges = append([]QueryEdge{}, edges[:nedges]...)
+		res.OmittedNodes = max(0, total-k)
+		fanCut := 0
+		for _, n := range nodes {
+			fanCut += n.More
+		}
+		res.Truncated = res.OmittedNodes > 0 || fanCut > 0 || res.VisitCapped || res.ScanCapped
+		res.Notes = append([]string(nil), baseNotes...)
+		if res.OmittedNodes > 0 {
+			if res.MaxTokens < MaxQueryTokens {
+				res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d: raise max_tokens (at most %d), lower depth, pass narrower seeds, or call get_neighbors on one path", res.OmittedNodes, res.MaxTokens, MaxQueryTokens))
+			} else {
+				res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d, its maximum: lower depth, pass narrower seeds, or call get_neighbors on one path", res.OmittedNodes, res.MaxTokens))
+			}
+		}
+		if fanCut > 0 {
+			hint := fmt.Sprintf("raise fanout (at most %d) or call get_neighbors on a path", MaxQueryFanOut)
+			if res.FanOut >= MaxQueryFanOut {
+				hint = "call get_neighbors on a path"
+			}
+			res.Notes = append(res.Notes, fmt.Sprintf("%d neighbors of the returned notes were left out by fanout %d (see more on each note): %s", fanCut, res.FanOut, hint))
+		}
+		if res.VisitCapped {
+			res.Notes = append(res.Notes, fmt.Sprintf("the walk stopped at %d notes: pass narrower seeds, lower depth or use a relation", queryVisit))
+		}
+		if res.ScanCapped {
+			res.Notes = append(res.Notes, "the walk examined its limit of links and stopped: the result is incomplete; use a relation, lower depth or pass narrower seeds")
+		}
+		if res.PartialDocs > 0 {
+			res.Notes = append(res.Notes, fmt.Sprintf("%d notes in the vault are indexed in part (too large or too many terms); their text may not be searchable", res.PartialDocs))
+		}
+		t := measureQuery(res)
+		if t <= res.MaxTokens || k <= 1 {
+			if t > res.MaxTokens && k == 1 {
+				// The first seed alone does not fit: send it bare, with one
+				// short note instead of the hints.
+				res.Nodes[0].Snippet, res.Nodes[0].Tags = "", nil
+				res.Notes = append(append([]string(nil), baseNotes...), "max_tokens is too small for even the first seed; raise it")
+				measureQuery(res)
+			}
+			return
+		}
+		k--
+	}
+}
+
+// measureQuery sets EstimatedTokens to the cost of the canonical encoding of
+// res (a fixed point: the number is part of the encoding) and returns it.
+func measureQuery(res *GraphQueryResult) int {
+	t := 0
+	for i := 0; i < 5; i++ {
+		t = tokensOf(*res)
+		if res.EstimatedTokens == t {
+			break
+		}
+		res.EstimatedTokens = t
+	}
+	return t
+}
+
+func round2(f float64) float64 { return math.Round(f*100) / 100 }
+
 // seedOf turns the resolution of a caller's seed into a note path, or the
-// problem to report. An ambiguous seed lists a few of its candidates.
-func seedOf(ar links.Resolution, text string) (string, bool, SeedProblem) {
+// problem to report. An ambiguous seed lists a few of its candidates; a name
+// that is not a note is classified like every other method does (an
+// unresolved link target, an attachment, or not found).
+func seedOf(ix *index.Index, ar links.Resolution, text string) (string, bool, SeedProblem) {
 	switch ar.Status {
 	case links.Resolved:
 		return ar.Path, true, SeedProblem{}
@@ -400,9 +543,16 @@ func seedOf(ar links.Resolution, text string) (string, bool, SeedProblem) {
 		if len(c) > maxProblemCandidates {
 			c = c[:maxProblemCandidates]
 		}
-		return "", false, SeedProblem{Seed: clip(text), Reason: "ambiguous", Candidates: append([]string(nil), c...)}
+		return "", false, SeedProblem{Seed: errText(text), Reason: "ambiguous", Candidates: errTexts(c)}
 	}
-	return "", false, SeedProblem{Seed: clip(text), Reason: "not_found"}
+	reason := "not_found"
+	switch ix.ShortestPath(text, text, index.PathOptions{MaxDepth: 1}).FromKind {
+	case index.EndpointGhost:
+		reason = "unresolved_link_target"
+	case index.EndpointAttachment:
+		reason = "attachment"
+	}
+	return "", false, SeedProblem{Seed: errText(text), Reason: reason}
 }
 
 // capArg applies a default and a cap to a positive integer argument.
@@ -433,62 +583,38 @@ func capTags(tags []string) []string {
 	return append([]string(nil), tags...)
 }
 
-func jsonString(v any) string {
-	b, err := json.Marshal(v)
-	if err != nil {
-		return ""
-	}
-	return string(b)
-}
-
-// clip cleans and cuts a caller's text before it is echoed back.
-func clip(s string) string {
-	const max = 120
-	s = cleanSnippet(s)
-	if len(s) > max {
-		n := max
-		for n > 0 && !isRuneStart(s[n]) {
-			n--
-		}
-		s = s[:n] + "…"
-	}
-	return s
-}
-
-// whyReached is the one-sentence reason a note is in the answer.
+// whyReached is the one-sentence reason a note is in the answer. Every
+// sentence has an explicit subject and, for a typed link, an arrow with the
+// relation name, so it reads the same for "supersedes" and for "related":
+//
+//	seed: matched the query in title, body (score 8.41)
+//	seed: given by the caller
+//	<via> links to this note              (a plain link into this note)
+//	this note links to <via>              (a plain link out of this note)
+//	<via> --supersedes--> this note
+//	this note --supersedes--> <via>
+//	shares tag #x with <via>
 func whyReached(n index.Reached, searched bool, score float64, fields []string) string {
-	via := clip(n.Via)
+	via := errText(n.Via)
 	switch {
 	case n.Depth == 0 && searched:
 		in := ""
 		if len(fields) > 0 {
-			in = ", in " + joinAnd(fields)
+			in = " in " + strings.Join(fields, ", ")
 		}
-		return fmt.Sprintf("seed: text match (score %.2f%s)", score, in)
+		return fmt.Sprintf("seed: matched the query%s (score %.2f)", in, score)
 	case n.Depth == 0:
 		return "seed: given by the caller"
 	case n.ViaTag != "":
-		return fmt.Sprintf("shares tag #%s with %s", clip(n.ViaTag), via)
+		return fmt.Sprintf("shares tag #%s with %s", errText(n.ViaTag), via)
 	}
-	rel := strings.ReplaceAll(n.Relation, "_", " ")
 	switch {
 	case n.Relation == index.RelLinksTo && n.Forward:
-		return "linked from " + via
+		return via + " links to this note"
 	case n.Relation == index.RelLinksTo:
-		return "links to " + via
+		return "this note links to " + via
 	case n.Forward:
-		return fmt.Sprintf("%s %s it", via, rel)
+		return fmt.Sprintf("%s --%s--> this note", via, errText(n.Relation))
 	}
-	return fmt.Sprintf("%s %s", rel, via)
-}
-
-// joinAnd joins words as "a", "a and b", "a, b and c".
-func joinAnd(w []string) string {
-	switch len(w) {
-	case 0:
-		return ""
-	case 1:
-		return w[0]
-	}
-	return strings.Join(w[:len(w)-1], ", ") + " and " + w[len(w)-1]
+	return fmt.Sprintf("this note --%s--> %s", errText(n.Relation), via)
 }

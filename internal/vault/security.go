@@ -76,10 +76,10 @@ func (s *SecurityLayer) ValidatePath(targetPath string) (string, error) {
 	// 4. Reject protected segments, on both the lexical and the resolved path
 	// (so a symlink pointing into .obsidian is caught too).
 	if lex, err := filepath.Rel(s.root, absPath); err == nil && hasProtectedSegment(lex) {
-		return "", fmt.Errorf("path_violation: protected directory: %s", lex)
+		return "", fmt.Errorf("path_violation: protected directory: %s", errText(lex))
 	}
 	if hasProtectedSegment(relPath) {
-		return "", fmt.Errorf("path_violation: protected directory: %s", relPath)
+		return "", fmt.Errorf("path_violation: protected directory: %s", errText(relPath))
 	}
 
 	return resolved, nil
@@ -194,7 +194,7 @@ func resolveExisting(p string) (string, error) {
 		return "", err
 	}
 	if _, lerr := os.Lstat(p); lerr == nil {
-		return "", fmt.Errorf("dangling symlink: %s", p)
+		return "", fmt.Errorf("dangling symlink: %s", errText(p))
 	}
 	parent := filepath.Dir(p)
 	if parent == p {

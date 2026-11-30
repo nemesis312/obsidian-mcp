@@ -2,10 +2,12 @@ package vault
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -80,7 +82,8 @@ type SearchRequest struct {
 
 // SearchHitOut is a hit with its snippet. Snippet marks the matches with
 // "**…**" when SnippetFrom is "body"; when it is "summary" the snippet is the
-// note's summary and SnippetReason says why.
+// note's summary and SnippetReason says why. It encodes to JSON with
+// snake_case keys (see MarshalJSON).
 type SearchHitOut struct {
 	index.SearchHit
 	Snippet       string
@@ -88,35 +91,64 @@ type SearchHitOut struct {
 	SnippetReason string
 }
 
+// MarshalJSON encodes the hit with snake_case keys: path, score, fields,
+// title, summary, project, type, status, tags, updated, date, partial,
+// snippet, snippet_from and snippet_reason.
+func (h SearchHitOut) MarshalJSON() ([]byte, error) {
+	type wire struct {
+		Path          string    `json:"path"`
+		Score         float64   `json:"score"`
+		Fields        []string  `json:"fields,omitempty"`
+		Title         string    `json:"title"`
+		Summary       string    `json:"summary,omitempty"`
+		Project       string    `json:"project,omitempty"`
+		Type          string    `json:"type,omitempty"`
+		Status        string    `json:"status,omitempty"`
+		Tags          []string  `json:"tags,omitempty"`
+		Updated       time.Time `json:"updated,omitzero"`
+		Date          time.Time `json:"date,omitzero"`
+		Partial       bool      `json:"partial,omitempty"`
+		Snippet       string    `json:"snippet"`
+		SnippetFrom   string    `json:"snippet_from"`
+		SnippetReason string    `json:"snippet_reason,omitempty"`
+	}
+	m := h.Meta
+	return json.Marshal(wire{h.Path, round2(h.Score), h.Fields, m.Title, m.Summary, m.Project, m.Type, m.Status, m.Tags,
+		m.Updated, h.Date, m.Partial, h.Snippet, h.SnippetFrom, h.SnippetReason})
+}
+
 // SearchPage is one page of results with every flag that says something was
 // left out.
 type SearchPage struct {
-	Hits  []SearchHitOut
-	Total int // every note that matched and passed the filter
+	Hits  []SearchHitOut `json:"hits"`
+	Total int            `json:"total"` // every note that matched and passed the filter
 	// Terms are the folded terms used. DroppedTerms counts the distinct terms
 	// past search.MaxQueryTerms and QueryTruncated says the query was cut at
 	// search.MaxQueryBytes.
-	Terms          []string
-	DroppedTerms   int
-	QueryTruncated bool
-	Order          string // index.OrderRelevance or index.OrderDate
+	Terms          []string `json:"terms"`
+	DroppedTerms   int      `json:"dropped_terms,omitempty"`
+	QueryTruncated bool     `json:"query_truncated,omitempty"`
+	Order          string   `json:"order"` // index.OrderRelevance or index.OrderDate
 	// PagingLimited: more than index.MaxSearchDepth notes matched and this page
 	// reached that depth; narrow the query or the filter.
-	PagingLimited bool
+	PagingLimited bool `json:"paging_limited,omitempty"`
 	// Offset and Limit are the ones used (Limit after clamping to
 	// MaxSearchPage; LimitClamped says it was). NextOffset is where the next
 	// page starts and HasMore is true when there is one.
-	Offset, Limit int
-	LimitClamped  bool
-	NextOffset    int
-	HasMore       bool
+	Offset       int  `json:"offset"`
+	Limit        int  `json:"limit"`
+	LimitClamped bool `json:"limit_clamped,omitempty"`
+	NextOffset   int  `json:"next_offset,omitempty"`
+	HasMore      bool `json:"has_more,omitempty"`
 	// SnippetReads and SnippetBytes are the note heads read for this page.
-	// SnippetsCapped is true when MaxSnippetBytes stopped the reads.
-	SnippetReads, SnippetBytes int
-	SnippetsCapped             bool
+	// SnippetsCapped is true when MaxSnippetBytes cut the reads: some hits got
+	// their summary (reason read_budget) or a shortened head.
+	SnippetReads   int  `json:"snippet_reads"`
+	SnippetBytes   int  `json:"snippet_bytes"`
+	SnippetsCapped bool `json:"snippets_capped,omitempty"`
 	// PartialDocs counts the notes of the whole vault that are indexed in part
 	// (a size or term cap cut them): a search can miss text in them.
-	PartialDocs int
+	PartialDocs int `json:"partial_docs,omitempty"`
 }
 
 // ArgError is a user mistake in an argument (a filter, a relation, a seed
@@ -137,9 +169,9 @@ type UnknownRelationError struct {
 
 func (e *UnknownRelationError) Error() string {
 	if len(e.Known) == 0 {
-		return fmt.Sprintf("no such relation %q; this vault has no links yet", e.Name)
+		return fmt.Sprintf("no such relation %s; this vault has no links yet", quoted(e.Name))
 	}
-	return fmt.Sprintf("no such relation %q; this vault uses: %s", e.Name, strings.Join(e.Known, ", "))
+	return fmt.Sprintf("no such relation %s; this vault uses: %s", quoted(e.Name), strings.Join(errTexts(e.Known), ", "))
 }
 
 // scopeOf validates a filter. The error is the user-facing message.
@@ -249,7 +281,8 @@ func (v *Vault) Search(ctx context.Context, r SearchRequest) (SearchPage, error)
 			if err := ctx.Err(); err != nil {
 				return SearchPage{}, err
 			}
-			head, partial, err := v.ReadNoteHead(h.Path, SnippetHeadBytes)
+			room := min(SnippetHeadBytes, MaxSnippetBytes-page.SnippetBytes)
+			head, partial, err := v.ReadNoteHead(h.Path, room)
 			page.SnippetReads++
 			page.SnippetBytes += len(head)
 			if err != nil {
@@ -265,6 +298,10 @@ func (v *Vault) Search(ctx context.Context, r SearchRequest) (SearchPage, error)
 			out.SnippetReason = ReasonNoTextMatch
 			if partial {
 				out.SnippetReason = ReasonBeyondWindow
+				if room < SnippetHeadBytes {
+					out.SnippetReason = ReasonReadBudget // the head was cut short by the call's byte budget
+					page.SnippetsCapped = true
+				}
 			}
 		}
 		page.Hits = append(page.Hits, out)
@@ -312,7 +349,20 @@ func dropSnippetRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x061C || r == 0x180E
 }
 
-// NeighborsPage is the answer of Neighbors.
+// kindName is the wire name of a graph node kind.
+func kindName(k index.NodeKind) string {
+	switch k {
+	case index.NodeAttachment:
+		return "attachment"
+	case index.NodeGhost:
+		return "unresolved"
+	}
+	return "note"
+}
+
+// NeighborsPage is the answer of Neighbors. It encodes to JSON with snake_case
+// keys (path, items, visit_capped, scan_capped, scanned; an item has path,
+// kind, depth, via, relations, forward).
 type NeighborsPage struct {
 	// Path is the note the walk started from, as the index spells it.
 	Path  string
@@ -322,6 +372,29 @@ type NeighborsPage struct {
 	// the relations of the last ones may be incomplete.
 	VisitCapped, ScanCapped bool
 	Scanned                 int
+}
+
+// MarshalJSON encodes the page with snake_case keys.
+func (p NeighborsPage) MarshalJSON() ([]byte, error) {
+	type item struct {
+		Path      string   `json:"path"`
+		Kind      string   `json:"kind"`
+		Depth     int      `json:"depth"`
+		Via       string   `json:"via"`
+		Relations []string `json:"relations"`
+		Forward   bool     `json:"forward"`
+	}
+	items := make([]item, len(p.Items))
+	for i, n := range p.Items {
+		items[i] = item{n.Path, kindName(n.Kind), n.Depth, n.Via, n.Relations, n.Forward}
+	}
+	return json.Marshal(struct {
+		Path        string `json:"path"`
+		Items       []item `json:"items"`
+		VisitCapped bool   `json:"visit_capped,omitempty"`
+		ScanCapped  bool   `json:"scan_capped,omitempty"`
+		Scanned     int    `json:"scanned"`
+	}{p.Path, items, p.VisitCapped, p.ScanCapped, p.Scanned})
 }
 
 // Truncated reports whether a limit made the result incomplete.
@@ -354,7 +427,7 @@ func (v *Vault) addressEndpoint(ix *index.Index, arg string) (string, error) {
 }
 
 // shorten quotes a caller's text for an error message.
-func shorten(s string) string { return fmt.Sprintf("%q", clip(s)) }
+func shorten(s string) string { return quoted(s) }
 
 func isRuneStart(b byte) bool { return utf8.RuneStart(b) }
 
@@ -362,6 +435,9 @@ func isRuneStart(b byte) bool { return utf8.RuneStart(b) }
 // An unknown relation is an error that lists the vault's relations; a name
 // that is a ghost or an attachment says so. One stat walk.
 func (v *Vault) Neighbors(arg string, o index.NeighborOptions) (NeighborsPage, error) {
+	if _, err := v.relArg(arg); err != nil {
+		return NeighborsPage{}, err
+	}
 	ix, err := v.freshIndex()
 	if err != nil {
 		return NeighborsPage{}, err
@@ -384,11 +460,41 @@ type PathPage struct {
 	index.PathResult
 }
 
+// MarshalJSON encodes the page with snake_case keys: from, to, found, steps
+// (from, to, relation, forward), reason, visited, scanned.
+func (p PathPage) MarshalJSON() ([]byte, error) {
+	type step struct {
+		From     string `json:"from"`
+		To       string `json:"to"`
+		Relation string `json:"relation"`
+		Forward  bool   `json:"forward"`
+	}
+	steps := make([]step, len(p.Steps))
+	for i, st := range p.Steps {
+		steps[i] = step{st.From, st.To, st.Relation, st.Forward}
+	}
+	return json.Marshal(struct {
+		From    string `json:"from"`
+		To      string `json:"to"`
+		Found   bool   `json:"found"`
+		Steps   []step `json:"steps"`
+		Reason  string `json:"reason,omitempty"`
+		Visited int    `json:"visited"`
+		Scanned int    `json:"scanned"`
+	}{p.From, p.To, p.Found, steps, p.Reason, p.Visited, p.Scanned})
+}
+
 // ShortestPath finds a shortest path between two notes (names or paths). An
 // endpoint that is a ghost or an attachment, or unknown, is an error that
 // says which (a missing note suggests close names, an ambiguous one lists its
 // candidates), so "unknown_note" never reaches the caller. One stat walk.
 func (v *Vault) ShortestPath(from, to string, o index.PathOptions) (PathPage, error) {
+	if _, err := v.relArg(from); err != nil {
+		return PathPage{}, fmt.Errorf("from: %w", err)
+	}
+	if _, err := v.relArg(to); err != nil {
+		return PathPage{}, fmt.Errorf("to: %w", err)
+	}
 	ix, err := v.freshIndex()
 	if err != nil {
 		return PathPage{}, err
@@ -468,9 +574,9 @@ func listLimit(limit int) (int, error) {
 // neither repeats nor skips another. Next is the After of the next page, empty
 // on the last one. Total counts every orphan in scope.
 type OrphansPage struct {
-	Paths []string
-	Total int
-	Next  string
+	Paths []string `json:"paths"`
+	Total int      `json:"total"`
+	Next  string   `json:"next,omitempty"`
 }
 
 // OrphansPage returns up to limit orphan notes (default 100, at most
@@ -497,9 +603,9 @@ func (v *Vault) OrphansPage(f index.Filter, after string, limit int) (OrphansPag
 // UnresolvedCursor is the keyset of UnresolvedPage: the last entry of the
 // previous page. The zero value starts at the first entry.
 type UnresolvedCursor struct {
-	Links  int
-	Target string
-	Set    bool
+	Links  int    `json:"links"`
+	Target string `json:"target"`
+	Set    bool   `json:"set"`
 }
 
 // UnresolvedPage is one page of the unresolved-target list, in the order
@@ -510,6 +616,29 @@ type UnresolvedPage struct {
 	Total   int
 	Next    UnresolvedCursor
 	HasMore bool
+}
+
+// MarshalJSON encodes the page with snake_case keys; an item has target,
+// example, raw, links, sources and sources_total.
+func (p UnresolvedPage) MarshalJSON() ([]byte, error) {
+	type item struct {
+		Target       string   `json:"target"`
+		Example      string   `json:"example"`
+		Raw          string   `json:"raw"`
+		Links        int      `json:"links"`
+		Sources      []string `json:"sources"`
+		SourcesTotal int      `json:"sources_total"`
+	}
+	items := make([]item, len(p.Items))
+	for i, u := range p.Items {
+		items[i] = item{u.Target, cleanSnippet(u.Example), cleanSnippet(u.Raw), u.Links, u.Sources, u.SourcesTotal}
+	}
+	return json.Marshal(struct {
+		Items   []item           `json:"items"`
+		Total   int              `json:"total"`
+		Next    UnresolvedCursor `json:"next"`
+		HasMore bool             `json:"has_more"`
+	}{items, p.Total, p.Next, p.HasMore})
 }
 
 // UnresolvedPage returns up to limit entries (default 100, at most

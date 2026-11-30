@@ -43,7 +43,7 @@ func TestQueryGraphSeedsFromQuery(t *testing.T) {
 		t.Fatalf("seeds = %v", r.Seeds)
 	}
 	seed := nodeByPath(t, r, "auth/Auth Design.md")
-	if seed.Depth != 0 || !strings.HasPrefix(seed.Why, "seed: text match (score ") || !strings.Contains(seed.Why, "in ") {
+	if seed.Depth != 0 || !strings.HasPrefix(seed.Why, "seed: matched the query in ") || !strings.Contains(seed.Why, "(score ") {
 		t.Errorf("seed = %+v", seed)
 	}
 	if !strings.Contains(seed.Snippet, "**rotation**") {
@@ -97,7 +97,7 @@ func TestQueryGraphExplicitSeeds(t *testing.T) {
 	reasons := map[string]SeedProblem{}
 	for _, p := range r.SeedProblems {
 		reasons[p.Reason+":"+p.Seed] = p
-		if len(p.Seed) > 130 {
+		if len(p.Seed) > MaxErrText+4 {
 			t.Errorf("problem echoes %d bytes", len(p.Seed))
 		}
 	}
@@ -110,7 +110,7 @@ func TestQueryGraphExplicitSeeds(t *testing.T) {
 	if _, ok := reasons["empty:"]; !ok {
 		t.Errorf("empty seed: %+v", r.SeedProblems)
 	}
-	if _, ok := reasons["not_found:Img.png"]; !ok {
+	if _, ok := reasons["attachment:Img.png"]; !ok {
 		t.Errorf("an attachment is not a seed: %+v", r.SeedProblems)
 	}
 	for _, p := range r.SeedProblems {
@@ -151,9 +151,9 @@ func TestQueryGraphWhy(t *testing.T) {
 		t.Fatal(err)
 	}
 	for p, want := range map[string]string{
-		"Session Store.md":    "linked from auth/Auth Design.md",
-		"notes/Linker.md":     "links to auth/Auth Design.md",
-		"auth/Old Auth.md":    "auth/Auth Design.md supersedes it",
+		"Session Store.md":    "auth/Auth Design.md links to this note",
+		"notes/Linker.md":     "this note links to auth/Auth Design.md",
+		"auth/Old Auth.md":    "auth/Auth Design.md --supersedes--> this note",
 		"auth/Auth Design.md": "seed: given by the caller",
 	} {
 		n := nodeByPath(t, r, p)
@@ -169,7 +169,7 @@ func TestQueryGraphWhy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := nodeByPath(t, r, "auth/Auth Design.md"); n.Why != "supersedes auth/Old Auth.md" || n.Relation != "supersedes" {
+	if n := nodeByPath(t, r, "auth/Auth Design.md"); n.Why != "this note --supersedes--> auth/Old Auth.md" || n.Relation != "supersedes" {
 		t.Errorf("reverse typed node = %+v", n)
 	}
 	// Tags hops are off by default and say so when on.
@@ -189,7 +189,7 @@ func TestQueryGraphWhy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := nodeByPath(t, r, "auth/Auth Design.md"); !strings.HasPrefix(n.Why, "seed: text match (score ") || !strings.Contains(n.Why, "body") {
+	if n := nodeByPath(t, r, "auth/Auth Design.md"); !strings.HasPrefix(n.Why, "seed: matched the query in ") || !strings.Contains(n.Why, "body") {
 		t.Errorf("seed why = %q", n.Why)
 	}
 }
@@ -264,7 +264,7 @@ func TestQueryGraphHubFanOut(t *testing.T) {
 		t.Errorf("visited %d truncated %v; want the hub and its 20 best, truncated", r.Visited, r.Truncated)
 	}
 	joined := strings.Join(r.Notes, " ")
-	if !strings.Contains(joined, "4980 neighbors were left out by fanout 20") {
+	if !strings.Contains(joined, "4980 neighbors of the returned notes were left out by fanout 20") {
 		t.Errorf("notes = %v", r.Notes)
 	}
 	// A query that scores the spokes picks the best ones (by score), not the first.
@@ -309,7 +309,7 @@ func TestQueryGraphBudget(t *testing.T) {
 		if got := search.EstimateTokens(string(body)); got > r.EstimatedTokens {
 			t.Errorf("budget %d: the nodes and edges cost %d tokens, more than the estimate %d", budget, got, r.EstimatedTokens)
 		}
-		if len(r.Nodes) == 0 || len(r.Seeds) != 2 || r.Nodes[0].Depth != 0 {
+		if len(r.Nodes) == 0 || len(r.Seeds) == 0 || r.Nodes[0].Depth != 0 {
 			t.Fatalf("budget %d: nodes %v", budget, nodePaths(r))
 		}
 		seedsFirst := true
