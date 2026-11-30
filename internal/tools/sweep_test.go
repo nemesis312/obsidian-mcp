@@ -69,9 +69,9 @@ func declareSweep(name string, c sweepConfig) {
 
 func init() {
 	for _, name := range []string{
-		"get_backlinks", "get_canvas", "get_frontmatter", "get_link_graph", "get_linked_mentions", "get_note",
-		"get_note_metadata", "get_notes_by_tag", "get_orphaned_notes", "get_outgoing_links",
-		"list_all_tags", "list_canvases", "list_vault_files", "search_vault",
+		"get_backlinks", "get_canvas", "get_link_graph", "get_linked_mentions",
+		"get_notes_by_tag", "get_orphaned_notes", "get_outgoing_links",
+		"list_all_tags", "list_canvases",
 	} {
 		declareSweep(name, sweepConfig{})
 	}

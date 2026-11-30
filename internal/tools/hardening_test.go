@@ -167,15 +167,17 @@ func TestErrorsCarryArgumentNotes(t *testing.T) {
 }
 
 // The guard names the tool, and a tool with no size parameter gets a hint
-// that points to what to call instead.
+// that points to what to call instead. (get_note used to be the subject: it
+// now pages, so a stand-in registered under the name of a tool that still has
+// a hint takes its place.)
 func TestGuardNamesToolAndHint(t *testing.T) {
 	e := newEnv(t)
-	e.write("Big.md", strings.Repeat("word ", 40000)) // 200 KB
-	text, isErr := e.call("get_note", map[string]any{"path": "Big"})
+	tools.AddToolForTest(e.s, "get_backlinks", func() string { return strings.Repeat("word ", 40000) }) // 200 KB
+	text, isErr := e.call("get_backlinks", map[string]any{})
 	if !isErr {
-		t.Fatal("a 200 KB note must be refused by the guard until get_note pages")
+		t.Fatal("a 200 KB result must be refused by the guard")
 	}
-	for _, want := range []string{"The response of get_note would be", "has no parameter that limits", "search_notes"} {
+	for _, want := range []string{"The response of get_backlinks would be", "has no parameter that limits", "search_notes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q does not contain %q", text, want)
 		}

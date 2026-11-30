@@ -2,6 +2,8 @@ package vault
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -252,28 +254,11 @@ func (v *Vault) readValidated(op, arg, safePath string) ([]byte, error) {
 // rune boundary and partial is true. The file is never read past limit+1
 // bytes.
 func (v *Vault) readValidatedLimit(op, arg, safePath string, limit int) (content []byte, partial bool, err error) {
-	rel, err := filepath.Rel(v.security.root, safePath)
-	if err != nil || !relInside(rel) {
-		return nil, false, errOutside
-	}
-
-	root, err := os.OpenRoot(v.security.root)
+	f, _, closeAll, err := v.openRegular(op, arg, safePath)
 	if err != nil {
-		return nil, false, v.fsError(op, arg, err)
+		return nil, false, err
 	}
-	defer root.Close()
-	f, err := root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
-	if err != nil {
-		return nil, false, v.fsError(op, arg, err)
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return nil, false, v.fsError(op, arg, err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, false, fmt.Errorf("%s %s: not a regular file", op, filepath.ToSlash(rel))
-	}
+	defer closeAll()
 	var r io.Reader = f
 	if limit > 0 {
 		r = io.LimitReader(f, int64(limit)+1)
@@ -290,6 +275,203 @@ func (v *Vault) readValidatedLimit(op, arg, safePath string, limit int) (content
 		content, partial = content[:n], true
 	}
 	return content, partial, nil
+}
+
+// openRegular opens safePath, a path ValidatePath returned for arg, through an
+// os.Root on the vault (so a symlink swapped in after the check cannot lead
+// outside it) and refuses anything but a regular file (a FIFO is rejected
+// without blocking). It returns the file, its vault-relative path and a
+// function that closes the file and the root. Errors name arg or a
+// vault-relative path, prefixed with op.
+func (v *Vault) openRegular(op, arg, safePath string) (f *os.File, rel string, closeAll func(), err error) {
+	rel, err = filepath.Rel(v.security.root, safePath)
+	if err != nil || !relInside(rel) {
+		return nil, "", nil, errOutside
+	}
+	root, err := os.OpenRoot(v.security.root)
+	if err != nil {
+		return nil, "", nil, v.fsError(op, arg, err)
+	}
+	f, err = root.OpenFile(rel, os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		root.Close()
+		return nil, "", nil, v.fsError(op, arg, err)
+	}
+	closeAll = func() { f.Close(); root.Close() }
+	info, err := f.Stat()
+	if err != nil {
+		closeAll()
+		return nil, "", nil, v.fsError(op, arg, err)
+	}
+	if !info.Mode().IsRegular() {
+		closeAll()
+		return nil, "", nil, fmt.Errorf("%s %s: not a regular file", op, filepath.ToSlash(rel))
+	}
+	return f, rel, closeAll, nil
+}
+
+// MaxRangeBytes is the largest window ReadNoteRange returns.
+const MaxRangeBytes = 1 << 20
+
+// ReadNoteRange reads the window of the note arg addresses (see AddressNote)
+// that starts at byte offset and holds at most max bytes, through the same
+// validated, root-scoped open as ReadNote. It returns:
+//
+//   - snap: the canonical path, the version of the WHOLE note (the token
+//     VersionOf gives for all its bytes, so expected_version of a write tool
+//     accepts it) and Content, the window;
+//   - size: the length of the whole note in bytes;
+//   - truncated: true when bytes remain after the window.
+//
+// The window is cut on a rune boundary (it may be a few bytes shorter than
+// max); the bytes of invalid UTF-8 are cut one by one. Reading the
+// window from successive offsets, each the previous offset plus the window
+// length, reproduces the note byte for byte. An offset past the end, at the
+// end of a non-empty note, or inside a multi-byte character is an *ArgError
+// that says which offset to use.
+//
+// The file is streamed once: every byte goes through the hash of the version,
+// and only the window (at most max+4 bytes) is kept, so the cost is one read of
+// the file and no allocation proportional to it. The size and the version are
+// those of the bytes actually read, so they agree with each other even when the
+// file changes while it is read.
+func (v *Vault) ReadNoteRange(ctx context.Context, arg string, offset, max int) (snap NoteSnapshot, size int, truncated bool, err error) {
+	if offset < 0 {
+		return snap, 0, false, argErrorf("offset must not be negative")
+	}
+	if max < utf8.UTFMax || max > MaxRangeBytes {
+		return snap, 0, false, argErrorf("max must be between %d and %d bytes", utf8.UTFMax, MaxRangeBytes)
+	}
+	rel, err := v.AddressNote(arg)
+	if err != nil {
+		return snap, 0, false, err
+	}
+	safePath, err := v.security.ValidatePath(rel)
+	if err != nil {
+		return snap, 0, false, err
+	}
+	readNoteHook.run()
+	f, _, closeAll, err := v.openRegular("read note", rel, safePath)
+	if err != nil {
+		return snap, 0, false, notFoundAs(arg, err)
+	}
+	defer closeAll()
+
+	// Keep [lo, hi): up to 3 bytes before the window (to tell whether offset
+	// falls inside a character) and one byte after it (to tell whether the
+	// cut falls inside one).
+	lo := max0(offset - (utf8.UTFMax - 1))
+	hi := offset + max + 1
+	win := make([]byte, 0, hi-lo)
+	h := sha256.New()
+	buf := make([]byte, 64<<10)
+	var pos int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return snap, 0, false, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			a, b := int64(lo), int64(hi)
+			if pos > a {
+				a = pos
+			}
+			if end := pos + int64(n); end < b {
+				b = end
+			}
+			if a < b {
+				win = append(win, buf[a-pos:b-pos]...)
+			}
+			pos += int64(n)
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return snap, 0, false, v.fsError("read note", rel, rerr)
+		}
+	}
+	size = int(pos)
+	version := "sha256:" + hex.EncodeToString(h.Sum(nil)[:8])
+
+	if offset > size || offset == size && size > 0 {
+		if offset == size {
+			return snap, size, false, argErrorf("offset %d is at the end of the note (size %d bytes): there is nothing left to read. Use an offset below %d", offset, size, size)
+		}
+		return snap, size, false, argErrorf("offset %d is past the end of the note (size %d bytes). Use an offset between 0 and %d", offset, size, max0(size-1))
+	}
+	ws := offset - lo // where the window starts in win
+	if start, inside := insideRune(win, ws); inside {
+		return snap, size, false, argErrorf("offset %d is inside a multi-byte character that starts at byte %d. Use offset %d", offset, offset-(ws-start), offset-(ws-start))
+	}
+	avail := win[ws:]
+	cut := len(avail)
+	if len(avail) > max { // more than the window: cut it on a rune boundary
+		cut = max
+		n := max
+		for steps := 0; steps < utf8.UTFMax-1 && n > 0 && !utf8.RuneStart(avail[n]); steps++ {
+			n--
+		}
+		if n > 0 && utf8.RuneStart(avail[n]) {
+			cut = n
+		}
+		truncated = true
+	}
+	return NoteSnapshot{Path: rel, Content: string(avail[:cut]), Version: version}, size, truncated, nil
+}
+
+func max0(n int) int {
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// insideRune reports whether index ws of win, which is preceded by up to three
+// bytes of the file, falls strictly inside a valid multi-byte character, and
+// the index where that character starts.
+func insideRune(win []byte, ws int) (start int, inside bool) {
+	if ws == 0 || ws >= len(win) || utf8.RuneStart(win[ws]) {
+		return 0, false
+	}
+	for k := 1; k < utf8.UTFMax && ws-k >= 0; k++ {
+		s := ws - k
+		if !utf8.RuneStart(win[s]) {
+			continue
+		}
+		r, w := utf8.DecodeRune(win[s:])
+		if r == utf8.RuneError && w <= 1 {
+			return 0, false // not a valid character: the byte at ws is on its own
+		}
+		return s, s+w > ws
+	}
+	return 0, false
+}
+
+// NoteLinkEdges returns the canonical path of the note arg addresses and its
+// deduped outgoing edges (in source order) and its backlink edges (sorted by
+// source note), with one stat walk for both (GetOutgoingLinks and GetBacklinks
+// together would walk twice).
+func (v *Vault) NoteLinkEdges(arg string) (rel string, out, back []index.Edge, err error) {
+	if _, err := v.relArg(arg); err != nil {
+		return "", nil, nil, err
+	}
+	ix, err := v.freshIndex()
+	if err != nil {
+		return "", nil, nil, err
+	}
+	rel, err = v.addressNote(arg, false)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	if out, err = ix.OutgoingNoRefresh(rel); err != nil {
+		return "", nil, nil, graphErr(ix, arg, rel, err)
+	}
+	if back, err = ix.BacklinksNoRefresh(rel); err != nil {
+		return "", nil, nil, graphErr(ix, arg, rel, err)
+	}
+	return rel, out, back, nil
 }
 
 // NormalizeNotePath enforces that write operations only target markdown notes.
