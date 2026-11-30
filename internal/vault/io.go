@@ -169,6 +169,17 @@ func (v *Vault) ListCanvases() ([]string, error) {
 // a test can count the stat walks a call makes.
 var statWalkHook func()
 
+// SetStatWalkHook installs f to run at the start of every stat walk of the
+// vault (nil removes it) and returns a function that puts the previous hook
+// back. It exists so a test of a caller (the tools package) can count the walks
+// one call makes; it is not safe to call while another goroutine queries the
+// same process's vault.
+func SetStatWalkHook(f func()) (restore func()) {
+	prev := statWalkHook
+	statWalkHook = f
+	return func() { statWalkHook = prev }
+}
+
 // readNoteHook, when set by a test, runs between validation and open.
 var readNoteHook func()
 

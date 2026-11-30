@@ -26,14 +26,14 @@ func RegisterReadTools(s *server.MCPServer, v *vault.Vault) {
 
 // list_vault_files - List all markdown files in the vault
 func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "list_vault_files",
 		Description: "List all markdown files in the Obsidian vault",
 		InputSchema: mcp.ToolInputSchema{
 			Type:       "object",
 			Properties: map[string]interface{}{},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		files, err := v.ListFiles()
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("failed to list files: %v", err)), nil
@@ -50,7 +50,7 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 
 // get_note - Read a note's content
 func registerGetNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_note",
 		Description: "Read a note by path or name. Returns its canonical path, its content and its version (pass it as expected_version when replacing or deleting the note).",
 		InputSchema: mcp.ToolInputSchema{
@@ -63,7 +63,7 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -84,7 +84,7 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 
 // search_vault - Search for notes containing a query
 func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "search_vault",
 		Description: "Search for notes containing a query string (case-insensitive)",
 		InputSchema: mcp.ToolInputSchema{
@@ -97,7 +97,7 @@ func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"query"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		query, err := request.RequireString("query")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid query: %v", err)), nil
@@ -119,7 +119,7 @@ func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 
 // get_frontmatter - Get frontmatter from a note
 func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_frontmatter",
 		Description: "Extract YAML frontmatter from a note",
 		InputSchema: mcp.ToolInputSchema{
@@ -132,7 +132,7 @@ func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -150,7 +150,7 @@ func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 
 // get_note_metadata - Get comprehensive metadata about a note
 func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_note_metadata",
 		Description: "Get metadata about a note (frontmatter, tags, links, backlinks)",
 		InputSchema: mcp.ToolInputSchema{
@@ -163,7 +163,7 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil

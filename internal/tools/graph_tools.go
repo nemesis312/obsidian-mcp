@@ -73,18 +73,9 @@ type edgeJSON struct {
 	Relation  string `json:"relation,omitempty"`
 }
 
-// jsonResult marshals v compactly as the tool's text result.
-func jsonResult(v any) *mcp.CallToolResult {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return mcp.NewToolResultError("failed to encode result")
-	}
-	return mcp.NewToolResultText(string(data))
-}
-
 // get_backlinks - Get all notes linking to a note
 func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_backlinks",
 		Description: "Get all notes that link to the specified note",
 		InputSchema: mcp.ToolInputSchema{
@@ -97,7 +88,7 @@ func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -122,7 +113,7 @@ func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
 
 // get_outgoing_links - Get all links from a note
 func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_outgoing_links",
 		Description: "Get all links (wikilinks, embeds, markdown links) from the specified note, resolved to notes, attachments or ghost targets",
 		InputSchema: mcp.ToolInputSchema{
@@ -135,7 +126,7 @@ func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -160,14 +151,14 @@ func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
 
 // get_orphaned_notes - Get notes with no links
 func registerGetOrphanedNotes(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_orphaned_notes",
 		Description: "Get all notes with no incoming or outgoing links",
 		InputSchema: mcp.ToolInputSchema{
 			Type:       "object",
 			Properties: map[string]interface{}{},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		orphans, err := v.GetOrphanedNotes()
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
@@ -182,7 +173,7 @@ func registerGetOrphanedNotes(s *server.MCPServer, v *vault.Vault) {
 
 // get_linked_mentions - Get notes mentioning a note's name
 func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_linked_mentions",
 		Description: "Get notes that mention the target note's name in text (not as wikilink)",
 		InputSchema: mcp.ToolInputSchema{
@@ -195,7 +186,7 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -218,14 +209,14 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 
 // get_link_graph - Build the full link graph
 func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, readOnly(mcp.Tool{
 		Name:        "get_link_graph",
 		Description: "Get the link graph of the vault: notes, linked attachments and ghost targets as nodes, links as edges. Full graph; can be large on big vaults.",
 		InputSchema: mcp.ToolInputSchema{
 			Type:       "object",
 			Properties: map[string]interface{}{},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		gnodes, gedges, err := v.BuildLinkGraph()
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil

@@ -45,7 +45,7 @@ func writeResult(snap vault.NoteSnapshot) *mcp.CallToolResult {
 
 // create_note - Create a new note
 func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "create_note",
 		Description: "Create a new note with optional frontmatter",
 		InputSchema: mcp.ToolInputSchema{
@@ -66,7 +66,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "content"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, false), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -93,7 +93,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 
 // append_to_note - Append content to an existing note
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "append_to_note",
 		Description: "Append content to the end of an existing note. expected_version is optional.",
 		InputSchema: mcp.ToolInputSchema{
@@ -114,7 +114,7 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "content"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, false), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -140,7 +140,7 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 
 // patch_note - Replace content in a note
 func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "patch_note",
 		Description: "Replace a note's whole content. Requires expected_version (the \"version\" from get_note); refused with the current version if the note changed.",
 		InputSchema: mcp.ToolInputSchema{
@@ -161,7 +161,7 @@ func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "content", "expected_version"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, true), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -187,7 +187,7 @@ func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
 
 // update_frontmatter - Update frontmatter fields
 func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "update_frontmatter",
 		Description: "Update frontmatter fields in a note (preserves body). expected_version is optional.",
 		InputSchema: mcp.ToolInputSchema{
@@ -208,7 +208,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "updates"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, true), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -235,7 +235,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 
 // delete_note - Delete a note
 func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "delete_note",
 		Description: "Delete a note from the vault. Requires expected_version (the \"version\" from get_note); refused with the current version if the note changed.",
 		InputSchema: mcp.ToolInputSchema{
@@ -252,7 +252,7 @@ func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "expected_version"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, true), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -276,7 +276,7 @@ func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
 
 // edit_section - Replace, append to or prepend to one section of a note
 func registerEditSection(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name:        "edit_section",
 		Description: "Edit one section of a note, the part under a heading, leaving every other byte as it was. A section includes its subsections. Use \"Parent > Child\" to pick between headings with the same text. mode=replace needs expected_version (the \"version\" from get_note); append and prepend do not require it.",
 		InputSchema: mcp.ToolInputSchema{
@@ -306,7 +306,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "heading", "mode", "content"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, true), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
@@ -338,7 +338,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 
 // move_note - Move or rename a note and rewrite the links the move changes
 func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
+	addTool(s, writes(mcp.Tool{
 		Name: "move_note",
 		Description: "Move or rename a single .md note and keep the vault's links working. " +
 			"Rewrites every link form the move affects, in other notes and in the moved note itself: wikilinks, embeds, markdown links, and links with an alias, a #heading or a ^block fragment keep their alias, fragment and form. " +
@@ -370,7 +370,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 			},
 			Required: []string{"path", "new_path"},
 		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}, true), func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		path, err := request.RequireString("path")
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil

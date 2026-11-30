@@ -1,0 +1,634 @@
+package tools
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/nemesis312/obsidian-mcp/internal/index"
+
+	"github.com/mark3labs/mcp-go/mcp"
+)
+
+// Argument rules. Clients and models send what they can: a number as a string,
+// a boolean as "true", an array as one comma-separated string, a parameter
+// name in another case, an extra parameter nobody declared. The tools accept
+// every form below, deterministically, and refuse the rest with a sentence
+// that names the parameter and says what to send:
+//
+//   - null, and an empty string, mean "not given" (the default applies).
+//   - integer: a JSON number with no fraction (10 or 10.0) or a string of one
+//     ("10", " 10 ", "10.0"). A value above the maximum or below the minimum
+//     is moved to it and a note says so. 1.5, "ten", true and "NaN" are refused.
+//   - boolean: true/false, the strings true/false/yes/no/1/0 in any case, and
+//     the numbers 1 and 0.
+//   - text: a string; a whole number or a boolean is read as its text
+//     (tags: [2024] means "2024"). Objects and arrays are refused. Text longer
+//     than 8 KiB (one item of a list: 512 bytes) is refused.
+//   - list: an array of text, or a string that holds a JSON array, or one
+//     comma-separated string. Items are trimmed, empty ones dropped, duplicates
+//     removed (the first stays). More than the maximum is refused, or cut with
+//     a note for a truncating list.
+//   - enum: text matched ignoring case and surrounding spaces.
+//   - date: YYYY-MM-DD or RFC 3339 text.
+//   - names: a parameter sent as Limit, MAXTOKENS or max-tokens is read as
+//     limit / max_tokens (case, "_", "-" and spaces ignored) with a note; the
+//     exact name wins if both are sent.
+//   - unknown parameters are ignored and named in a note; one that looks like
+//     a typo of a declared parameter says which. They never fail a call.
+//
+// Error text never repeats the value that was sent.
+
+// args holds the arguments of one call, read and checked against the tool's
+// declaration. Its accessors panic on a parameter the tool did not declare
+// (a programming error that any test of the tool finds).
+type args struct {
+	def   *toolDef
+	vals  map[string]any
+	given map[string]bool
+	notes Notes
+}
+
+// parse reads and checks every declared parameter of req. The first problem is
+// returned as a sentence for the caller.
+func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
+	raw, err := argumentObject(req)
+	if err != nil {
+		return nil, err
+	}
+	a := &args{def: d, vals: map[string]any{}, given: map[string]bool{}}
+
+	// Map each sent name to a declared parameter: exact, then alike.
+	resolved := map[string]any{}
+	var unknown []string
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys) // never depend on map order
+	for _, k := range keys {
+		if _, ok := d.byName[k]; ok {
+			resolved[k] = raw[k]
+		}
+	}
+	for _, k := range keys {
+		if _, ok := d.byName[k]; ok {
+			continue
+		}
+		if p, ok := d.alike(k); ok {
+			if _, taken := resolved[p]; !taken {
+				resolved[p] = raw[k]
+				a.notes.Addf("The parameter %s was read as %s. Use the exact name %s.", quoteName(k), p, p)
+				continue
+			}
+		}
+		unknown = append(unknown, k)
+	}
+	a.noteUnknown(unknown)
+
+	for _, p := range d.params {
+		v, present := resolved[p.name]
+		if present && isAbsent(v) {
+			present = false
+		}
+		if !present {
+			if p.isRequired {
+				return nil, fmt.Errorf("%s is required. %s", p.name, p.acceptedForms())
+			}
+			a.vals[p.name] = p.zero()
+			continue
+		}
+		val, note, err := p.coerce(v)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			a.notes.Add(note)
+		}
+		a.vals[p.name] = val
+		a.given[p.name] = true
+	}
+	return a, nil
+}
+
+// argumentObject returns the arguments as a map; no arguments is an empty one.
+func argumentObject(req mcp.CallToolRequest) (map[string]any, error) {
+	switch m := req.Params.Arguments.(type) {
+	case nil:
+		return map[string]any{}, nil
+	case map[string]any:
+		return m, nil
+	default:
+		return nil, errors.New("The arguments must be a JSON object of named parameters, for example {\"query\": \"auth\"}.")
+	}
+}
+
+func isAbsent(v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	return ok && strings.TrimSpace(s) == ""
+}
+
+// alike finds the declared parameter that k is the same as ignoring case and
+// the separators "_", "-" and " ".
+func (d *toolDef) alike(k string) (string, bool) {
+	nk := looseName(k)
+	if nk == "" {
+		return "", false
+	}
+	for _, p := range d.params {
+		if looseName(p.name) == nk {
+			return p.name, true
+		}
+	}
+	return "", false
+}
+
+func looseName(s string) string {
+	var sb strings.Builder
+	for _, r := range strings.ToLower(s) {
+		if r != '_' && r != '-' && r != ' ' {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
+// quoteName quotes a parameter name for a note. A name that is not a plain
+// identifier (it could be a path or any text) is not repeated.
+func quoteName(k string) string {
+	if k == "" || len(k) > 40 {
+		return "(a name that is not a plain identifier)"
+	}
+	for _, r := range k {
+		if !(r == '_' || r == '-' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return "(a name that is not a plain identifier)"
+		}
+	}
+	return strconv.Quote(k)
+}
+
+const maxUnknownListed = 5
+
+// noteUnknown adds the note for parameters the tool does not declare, in sorted
+// order, with the closest declared name when one is a likely typo.
+func (a *args) noteUnknown(unknown []string) {
+	if len(unknown) == 0 {
+		return
+	}
+	sort.Strings(unknown)
+	for i, k := range unknown {
+		if i == maxUnknownListed {
+			a.notes.Addf("%d more unknown parameters were ignored.", len(unknown)-i)
+			break
+		}
+		name := quoteName(k)
+		if near := a.def.nearest(k); near != "" {
+			a.notes.Addf("Unknown parameter %s was ignored. Did you mean %s? Send it again with that name if you did.", name, near)
+		} else {
+			a.notes.Addf("Unknown parameter %s was ignored. This tool takes: %s.", name, a.def.names())
+		}
+	}
+}
+
+// names lists the declared parameters, sorted.
+func (d *toolDef) names() string {
+	var names []string
+	for _, p := range d.params {
+		names = append(names, p.name)
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
+}
+
+// nearest returns the declared parameter within edit distance 2 of k (1 when
+// the name is 4 letters or shorter), the closest first and then alphabetical,
+// or "".
+func (d *toolDef) nearest(k string) string {
+	if len(k) > 40 {
+		return ""
+	}
+	lk := strings.ToLower(k)
+	best, bestDist := "", 99
+	for _, p := range d.params {
+		limit := 2
+		if len(p.name) <= 4 {
+			limit = 1
+		}
+		dist := editDistance(lk, strings.ToLower(p.name), limit)
+		if dist <= limit && (dist < bestDist || dist == bestDist && p.name < best) {
+			best, bestDist = p.name, dist
+		}
+	}
+	return best
+}
+
+// editDistance is the Levenshtein distance of a and b, or limit+1 as soon as it
+// is known to be larger. It works on bytes; names are ASCII.
+func editDistance(a, b string, limit int) int {
+	if d := len(a) - len(b); d > limit || -d > limit {
+		return limit + 1
+	}
+	prev := make([]int, len(b)+1)
+	cur := make([]int, len(b)+1)
+	for j := range prev {
+		prev[j] = j
+	}
+	for i := 1; i <= len(a); i++ {
+		cur[0] = i
+		rowMin := cur[0]
+		for j := 1; j <= len(b); j++ {
+			cost := 1
+			if a[i-1] == b[j-1] {
+				cost = 0
+			}
+			cur[j] = min(prev[j]+1, cur[j-1]+1, prev[j-1]+cost)
+			rowMin = min(rowMin, cur[j])
+		}
+		if rowMin > limit {
+			return limit + 1
+		}
+		prev, cur = cur, prev
+	}
+	return prev[len(b)]
+}
+
+// zero is the value of p when it was not sent.
+func (p param) zero() any {
+	switch p.kind {
+	case kInt:
+		return p.def
+	case kBool:
+		return p.defBool
+	case kEnum:
+		return p.defEnum
+	case kList:
+		return []string(nil)
+	case kDate:
+		return time.Time{}
+	}
+	return ""
+}
+
+// acceptedForms is the sentence that tells a caller what to send for p.
+func (p param) acceptedForms() string {
+	switch p.kind {
+	case kInt:
+		return fmt.Sprintf("Send a whole number from %d to %d, for example %d.", p.min, p.max, p.def)
+	case kBool:
+		return "Send true or false."
+	case kEnum:
+		return "Send one of: " + strings.Join(p.allowed, ", ") + "."
+	case kList:
+		return "Send an array of strings, or one comma-separated string."
+	case kDate:
+		return "Send a date as YYYY-MM-DD or RFC 3339, for example 2025-03-01 or 2025-03-01T10:00:00Z."
+	}
+	return "Send text."
+}
+
+// coerce reads v as p's kind. The note is non-empty when a number was moved
+// into its range or items were cut.
+func (p param) coerce(v any) (val any, note string, err error) {
+	switch p.kind {
+	case kInt:
+		n, note, err := coerceInt(p.name, v, p.min, p.max)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s: %w", p.name, err)
+		}
+		return n, note, nil
+	case kBool:
+		b, err := coerceBool(v)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s must be true or false (a boolean, or the text true or false)", p.name)
+		}
+		return b, "", nil
+	case kEnum:
+		s, err := coerceText(v, 64)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s must be one of: %s", p.name, strings.Join(p.allowed, ", "))
+		}
+		s = strings.ToLower(strings.TrimSpace(s))
+		for _, a := range p.allowed {
+			if a == s {
+				return a, "", nil
+			}
+		}
+		return nil, "", fmt.Errorf("%s must be one of: %s", p.name, strings.Join(p.allowed, ", "))
+	case kList:
+		items, note, err := coerceList(p.name, v, p.maxItems, p.truncate)
+		if err != nil {
+			return nil, "", err
+		}
+		return items, note, nil
+	case kDate:
+		s, err := coerceText(v, 64)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s must be a date as YYYY-MM-DD or RFC 3339", p.name)
+		}
+		t, err := index.ParseFilterTime(s, p.endOfDay)
+		if err != nil {
+			return nil, "", fmt.Errorf("%s must be a date as YYYY-MM-DD or RFC 3339, for example 2025-03-01 or 2025-03-01T10:00:00Z", p.name)
+		}
+		return t, "", nil
+	}
+	limit := p.maxBytes
+	if limit == 0 {
+		limit = maxStringBytes
+	}
+	s, err := coerceText(v, limit)
+	if err != nil {
+		if errors.Is(err, errTooLong) {
+			return nil, "", fmt.Errorf("%s is too long: send at most %d bytes", p.name, limit)
+		}
+		return nil, "", fmt.Errorf("%s must be text (a string)", p.name)
+	}
+	if !p.raw {
+		s = strings.TrimSpace(s)
+	}
+	return s, "", nil
+}
+
+var errTooLong = errors.New("too long")
+var errBadType = errors.New("wrong type")
+
+// coerceText reads v as text. max < 0 means no length check.
+func coerceText(v any, max int) (string, error) {
+	var s string
+	switch x := v.(type) {
+	case string:
+		s = x
+	case float64:
+		if x != math.Trunc(x) || math.Abs(x) >= 1e15 {
+			return "", errBadType
+		}
+		s = strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		s = strconv.Itoa(x)
+	case int64:
+		s = strconv.FormatInt(x, 10)
+	case json.Number:
+		s = x.String()
+	case bool:
+		s = strconv.FormatBool(x)
+	default:
+		return "", errBadType
+	}
+	if max >= 0 && len(s) > max {
+		return "", errTooLong
+	}
+	return s, nil
+}
+
+// coerceInt reads v as a whole number and moves it into [min, max]. The note
+// says so when it had to. It echoes nothing but a number.
+func coerceInt(name string, v any, min, max int) (n int, note string, err error) {
+	bad := fmt.Errorf("must be a whole number from %d to %d, sent as a number or as a string of digits", min, max)
+	var f float64
+	ok := true
+	switch x := v.(type) {
+	case float64:
+		f = x
+	case int:
+		f = float64(x)
+	case int64:
+		f = float64(x)
+	case json.Number:
+		f, ok = parseNumberText(x.String())
+	case string:
+		f, ok = parseNumberText(strings.TrimSpace(x))
+	default:
+		ok = false
+	}
+	if !ok || math.IsNaN(f) || (!math.IsInf(f, 0) && f != math.Trunc(f)) {
+		return 0, "", bad
+	}
+	shown := "a very large number"
+	if math.Abs(f) < 1e15 {
+		shown = strconv.FormatInt(int64(f), 10)
+	} else if f < 0 {
+		shown = "a very small number"
+	}
+	switch {
+	case f > float64(max):
+		return max, fmt.Sprintf("%s was %s, above the maximum of %d; %d was used.", name, shown, max, max), nil
+	case f < float64(min):
+		return min, fmt.Sprintf("%s was %s, below the minimum of %d; %d was used.", name, shown, min, min), nil
+	}
+	return int(f), "", nil
+}
+
+// parseNumberText reads a decimal number written with digits, a sign, a point
+// and an exponent only ("10", "-3", "10.0", "1e3"). Words such as NaN, Inf and
+// hexadecimal forms are refused. A number too large for a float is infinite.
+func parseNumberText(s string) (float64, bool) {
+	if s == "" || len(s) > 400 {
+		return 0, false
+	}
+	for _, r := range s {
+		if !(r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.' || r == 'e' || r == 'E') {
+			return 0, false
+		}
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
+		return 0, false
+	}
+	return f, true
+}
+
+// coerceBool reads v as a boolean.
+func coerceBool(v any) (bool, error) {
+	switch x := v.(type) {
+	case bool:
+		return x, nil
+	case float64:
+		switch x {
+		case 1:
+			return true, nil
+		case 0:
+			return false, nil
+		}
+	case int:
+		switch x {
+		case 1:
+			return true, nil
+		case 0:
+			return false, nil
+		}
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "yes", "1":
+			return true, nil
+		case "false", "no", "0":
+			return false, nil
+		}
+	}
+	return false, errBadType
+}
+
+// coerceList reads v as a list of text items (see the rules at the top).
+func coerceList(name string, v any, maxItems int, truncate bool) ([]string, string, error) {
+	form := fmt.Errorf("%s must be an array of strings, or one comma-separated string", name)
+	var raw []string
+	switch x := v.(type) {
+	case []string:
+		raw = x
+	case []any:
+		for _, e := range x {
+			s, err := coerceText(e, -1)
+			if err != nil {
+				return nil, "", form
+			}
+			raw = append(raw, s)
+		}
+	case string:
+		if len(x) > maxListInputBytes {
+			return nil, "", fmt.Errorf("%s is too long: send at most %d bytes", name, maxListInputBytes)
+		}
+		t := strings.TrimSpace(x)
+		if strings.HasPrefix(t, "[") {
+			var arr []any
+			if json.Unmarshal([]byte(t), &arr) == nil {
+				return coerceList(name, arr, maxItems, truncate)
+			}
+		}
+		raw = strings.Split(x, ",")
+	default:
+		return nil, "", form
+	}
+	seen := map[string]bool{}
+	var items []string
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		if len(s) > maxListItemBytes {
+			return nil, "", fmt.Errorf("an item of %s is longer than %d bytes", name, maxListItemBytes)
+		}
+		if !utf8.ValidString(s) {
+			s = strings.ToValidUTF8(s, "")
+		}
+		seen[s] = true
+		items = append(items, s)
+	}
+	if len(items) > maxItems {
+		if !truncate {
+			return nil, "", fmt.Errorf("%s accepts at most %d items; %d were sent", name, maxItems, len(items))
+		}
+		note := fmt.Sprintf("%s had %d items; only the first %d were used.", name, len(items), maxItems)
+		return items[:maxItems], note, nil
+	}
+	return items, "", nil
+}
+
+// Accessors. They return the value read by parse (the default when the
+// parameter was not sent).
+
+func (a *args) value(name string) any {
+	v, ok := a.vals[name]
+	if !ok {
+		panic("tools: tool " + a.def.name + " reads the undeclared parameter " + name)
+	}
+	return v
+}
+
+// Str is a text parameter ("" when not sent).
+func (a *args) Str(name string) string { return a.value(name).(string) }
+
+// Int is an integer parameter, already inside its range.
+func (a *args) Int(name string) int { return a.value(name).(int) }
+
+// Bool is a boolean parameter.
+func (a *args) Bool(name string) bool { return a.value(name).(bool) }
+
+// Enum is an enum parameter, one of its allowed values.
+func (a *args) Enum(name string) string { return a.value(name).(string) }
+
+// List is a list parameter (nil when not sent). The slice is the caller's.
+func (a *args) List(name string) []string {
+	return append([]string(nil), a.value(name).([]string)...)
+}
+
+// Time is a date parameter (the zero time when not sent).
+func (a *args) Time(name string) time.Time { return a.value(name).(time.Time) }
+
+// Given reports whether the caller sent a non-empty value for name.
+func (a *args) Given(name string) bool {
+	a.value(name)
+	return a.given[name]
+}
+
+// Notes returns the notes the argument rules made so far (clamped numbers,
+// unknown or renamed parameters), as a copy the handler adds its own to. Every
+// response carries its notes under the key "notes".
+func (a *args) Notes() Notes { return a.notes.Copy() }
+
+// Filter builds the note filter from the standard filter parameters the tool
+// declared (see filterParams). The vault checks it (Normalize) and answers an
+// invalid one with an error that says what is wrong.
+func (a *args) Filter() index.Filter {
+	var f index.Filter
+	has := func(n string) bool { _, ok := a.vals[n]; return ok }
+	if has("folder") {
+		f.Folder = a.Str("folder")
+	}
+	if has("project") {
+		f.Project = a.Str("project")
+	}
+	if has("type") {
+		f.Type = a.Str("type")
+	}
+	if has("status") {
+		f.Status = a.Str("status")
+	}
+	if has("tags") {
+		f.Tags = a.List("tags")
+	}
+	if has("since") {
+		f.Since = a.Time("since")
+	}
+	if has("until") {
+		f.Until = a.Time("until")
+	}
+	return f
+}
+
+// fingerprint identifies the request a cursor was issued for: the tool and
+// the normalized value of every parameter except cursor, limit and those
+// marked notInCursor. Two calls with the same meaning (a number sent as text,
+// a default sent explicitly) have the same fingerprint.
+func (a *args) fingerprint() string {
+	parts := []string{a.def.name}
+	for _, p := range a.def.params {
+		if !p.fingerprinted() {
+			continue
+		}
+		var s string
+		switch v := a.vals[p.name].(type) {
+		case string:
+			s = v
+		case int:
+			s = strconv.Itoa(v)
+		case bool:
+			s = strconv.FormatBool(v)
+		case []string:
+			s = strings.Join(v, "\x1f")
+		case time.Time:
+			if !v.IsZero() {
+				s = v.UTC().Format(time.RFC3339Nano)
+			}
+		}
+		parts = append(parts, p.name+"="+s)
+	}
+	return fingerprint(parts...)
+}

@@ -1,0 +1,316 @@
+package tools
+
+import (
+	"context"
+	"fmt"
+	"math"
+	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/vault"
+
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+)
+
+func init() { register(registerSearchNotes, registerVaultOverview) }
+
+// Limits of search_notes and get_vault_overview. They are the same numbers the
+// schema shows (the parameter declarations below use them).
+const (
+	searchDefaultLimit = 10
+	searchMaxLimit     = 50
+	overviewDefaultTop = 10
+	overviewMaxTop     = 25
+	// searchBodyBudget is how many bytes of results search_notes may put in one
+	// response; the rest of HardCapBytes is left for the envelope and notes.
+	searchBodyBudget = HardCapBytes - 12*1024
+	// maxResultTags is how many tags one search result shows.
+	maxResultTags = 10
+	// maxEchoQueryBytes bounds the query text a response repeats.
+	maxEchoQueryBytes = 512
+)
+
+type searchHit struct {
+	Path          string   `json:"path"`
+	Title         string   `json:"title"`
+	Score         float64  `json:"score"`
+	MatchedIn     []string `json:"matched_in"`
+	Snippet       string   `json:"snippet"`
+	SnippetFrom   string   `json:"snippet_from"`
+	SnippetReason string   `json:"snippet_reason,omitempty"`
+	Tags          []string `json:"tags"`
+	TagsTruncated bool     `json:"tags_truncated,omitempty"`
+	Project       string   `json:"project,omitempty"`
+	Type          string   `json:"type,omitempty"`
+	Status        string   `json:"status,omitempty"`
+	Updated       string   `json:"updated,omitempty"`
+	Partial       bool     `json:"partial,omitempty"`
+}
+
+type searchResponse struct {
+	Query      string      `json:"query"`
+	Terms      []string    `json:"terms"`
+	Order      string      `json:"order"`
+	Total      int         `json:"total"`
+	Returned   int         `json:"returned"`
+	Limit      int         `json:"limit"`
+	Results    []searchHit `json:"results"`
+	Truncated  bool        `json:"truncated"`
+	NextCursor string      `json:"next_cursor,omitempty"`
+	Notes      Notes       `json:"notes"`
+}
+
+// snippetReasons turns the vault's reason codes into plain words.
+var snippetReasons = map[string]string{
+	vault.ReasonMetadataOnly: "the words matched the title, tags or headings, not the text; this is the start of the note",
+	vault.ReasonBeyondWindow: "the match is past the first 256 KiB of a very large note; this is the start of the note",
+	vault.ReasonNoTextMatch:  "the words were not found in the note text (the note changed, or the match is in the frontmatter); this is the start of the note",
+	vault.ReasonUnreadable:   "the note could not be read; this is the start of the note",
+	vault.ReasonReadBudget:   "the limit on how much text one call reads was reached; this is the start of the note",
+	vault.ReasonDateOrder:    "no query words, so there is no passage to show; this is the start of the note",
+}
+
+func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
+	params := []param{
+		strParam("query", "Words to search for. Up to 16 distinct words and 512 bytes are used. Punctuation separates words; there are no operators, quotes or wildcards. Leave empty to list the notes that pass the filters, newest first."),
+		enumParam("match", "any ranks notes that contain at least one word; all keeps only notes that contain every word.", "any", "any", "all"),
+	}
+	params = append(params, filterParams("folder", "project", "type", "status", "tags", "since", "until")...)
+	params = append(params, limitParam(searchDefaultLimit, searchMaxLimit), cursorParam())
+
+	newReadTool("search_notes",
+		"Search notes by keywords and return the best matches first, each with a short snippet. "+
+			"Returns at most 10 results by default and 50 at most (limit). "+
+			"Words are matched whole, ignoring case and accents (apagon finds apagón), and there is no stemming, so try other word forms or fewer words when nothing is found. "+
+			"A match in the title or aliases counts most, then tags, headings and text. "+
+			"Filters, all optional and combined with AND: folder, project, type, status, tags, since, until. "+
+			"Leave query empty and give a filter to list the filtered notes, newest first. "+
+			"Each result has path (pass it to get_note), title, score, matched_in (the fields where the words were found), snippet (matches are wrapped in ** **), snippet_from (body, or summary when the words matched only metadata), tags, project, type, status and updated. "+
+			"The response has total (all matches), returned, truncated and notes. "+
+			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
+			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
+			"For a connected answer about a topic, use query_graph. To list files by folder, use list_vault_files.",
+		params...,
+	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		cur, err := a.Cursor()
+		if err != nil {
+			return errorResult(err.Error())
+		}
+		if cur.Off > index.MaxSearchDepth {
+			return errorResult(fmt.Sprintf("cursor points past the first %d matches, which is as far as results can be paged. Narrow the query or add filters, then call again without cursor.", index.MaxSearchDepth))
+		}
+		f := a.Filter()
+		query := a.Str("query")
+		if query == "" && filterEmpty(f) {
+			return errorResult("Give query (words to search for) or at least one filter: folder, project, type, status, tags, since or until.")
+		}
+		page, err := v.Search(ctx, vault.SearchRequest{
+			Query: query, All: a.Enum("match") == "all", Filter: f,
+			Limit: a.Int("limit"), Offset: cur.Off,
+		})
+		if err != nil {
+			return toolError(v, err)
+		}
+
+		n := a.Notes()
+		hits := make([]searchHit, 0, len(page.Hits))
+		partial := 0
+		for _, h := range page.Hits {
+			hits = append(hits, formatHit(h))
+			if h.Meta.Partial {
+				partial++
+			}
+		}
+		hits, dropped := fitItems(hits, searchBodyBudget)
+		next, hasMore := page.NextOffset, page.HasMore
+		if dropped > 0 {
+			next, hasMore = page.Offset+len(hits), true
+			n.Addf("%d results were left out to keep the response under the size limit. The next page starts with them.", dropped)
+		}
+
+		n.noteIfChanged(cur, page.Total)
+		if page.Order == index.OrderDate {
+			n.Add("No query words were given, so these are the notes that pass the filters, newest first.")
+		}
+		if page.DroppedTerms > 0 {
+			n.Addf("The query has %d more distinct words than the 16 that are used. The extra words were ignored. Use fewer, more specific words.", page.DroppedTerms)
+		}
+		if page.QueryTruncated {
+			n.Add("The query is longer than 512 bytes, so its end was ignored. Shorten it.")
+		}
+		if page.Total == 0 {
+			n.Add("No note matched. Try other word forms (there is no stemming), fewer words, match=any, or fewer filters.")
+		}
+		if page.PagingLimited {
+			n.Addf("More than %d notes match, and only the first %d can be paged to. Narrow the query or add filters such as folder, project, tags or since.", index.MaxSearchDepth, index.MaxSearchDepth)
+		}
+		if page.SnippetsCapped {
+			n.Add("Some snippets show the start of the note because the limit on text read in one call was reached. Lower limit to get full snippets.")
+		}
+		if partial > 0 {
+			n.Addf("%d results are very large notes that are only partly searched; words later in them are not found.", partial)
+		} else if page.PartialDocs > 0 {
+			n.Addf("%d notes in the vault are very large and only partly searched, so a search can miss words in them.", page.PartialDocs)
+		}
+
+		next0 := ""
+		if hasMore {
+			next0 = a.NextCursor(&n, cursor{Off: next, Total: page.Total})
+		}
+		if next0 != "" {
+			n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next results.")
+		}
+		terms := page.Terms
+		if terms == nil {
+			terms = []string{}
+		}
+		return jsonResult(searchResponse{
+			Query: cleanText(query, maxEchoQueryBytes), Terms: terms, Order: page.Order,
+			Total: page.Total, Returned: len(hits), Limit: page.Limit, Results: hits,
+			Truncated: hasMore || page.PagingLimited, NextCursor: next0, Notes: n,
+		})
+	})
+}
+
+func filterEmpty(f index.Filter) bool {
+	return f.Folder == "" && f.Project == "" && f.Type == "" && f.Status == "" &&
+		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero()
+}
+
+func formatHit(h vault.SearchHitOut) searchHit {
+	out := searchHit{
+		Path: h.Path, Title: h.Meta.Title, Score: math.Round(h.Score*100) / 100,
+		MatchedIn: append([]string{}, h.Fields...), Snippet: h.Snippet, SnippetFrom: h.SnippetFrom,
+		Tags: []string{}, Project: h.Meta.Project, Type: h.Meta.Type, Status: h.Meta.Status,
+		Partial: h.Meta.Partial,
+	}
+	if h.SnippetFrom == vault.SnippetFromSummary && h.SnippetReason != vault.ReasonDisabled {
+		out.SnippetReason = snippetReasons[h.SnippetReason]
+	}
+	tags := h.Meta.Tags
+	if len(tags) > maxResultTags {
+		tags, out.TagsTruncated = tags[:maxResultTags], true
+	}
+	out.Tags = append(out.Tags, tags...)
+	if !h.Date.IsZero() {
+		out.Updated = h.Date.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
+type hubJSON struct {
+	Path        string `json:"path"`
+	Degree      int    `json:"degree"`
+	In          int    `json:"in"`
+	Out         int    `json:"out"`
+	Attachments int    `json:"attachments"`
+}
+
+type tagCountJSON struct {
+	Tag   string `json:"tag"`
+	Count int    `json:"count"`
+}
+
+type nameCountJSON struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+type overviewResponse struct {
+	NoteCount             int             `json:"note_count"`
+	AttachmentCount       int             `json:"attachment_count"`
+	LinkCount             int             `json:"link_count"`
+	TypedLinkCount        int             `json:"typed_link_count"`
+	AttachmentLinkCount   int             `json:"attachment_link_count"`
+	UnresolvedLinkCount   int             `json:"unresolved_link_count"`
+	UnresolvedTargetCount int             `json:"unresolved_target_count"`
+	OrphanCount           int             `json:"orphan_count"`
+	PartialNoteCount      int             `json:"partial_note_count"`
+	Top                   int             `json:"top"`
+	Hubs                  []hubJSON       `json:"hubs"`
+	TopTags               []tagCountJSON  `json:"top_tags"`
+	Relations             []nameCountJSON `json:"relations"`
+	Projects              []nameCountJSON `json:"projects"`
+	Types                 []nameCountJSON `json:"types"`
+	Hints                 []string        `json:"hints"`
+	Notes                 Notes           `json:"notes"`
+}
+
+func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
+	params := append(filterParams("folder", "project"),
+		intParam("top", "How many entries each list (hubs, top_tags, relations, projects, types) holds.", overviewDefaultTop, 1, overviewMaxTop))
+
+	newReadTool("get_vault_overview",
+		"Summarize the vault in one small response (about 6 KB at most): counts of notes, attachments, links, typed links (frontmatter relations), unresolved link targets (names that are linked but have no note) and orphans (notes with no links in or out), "+
+			"plus lists of hubs (the notes with the most distinct neighbors), top tags, relations, projects and types. "+
+			"Each list holds 10 entries by default and 25 at most (top). "+
+			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
+			"Call it first to learn what a vault holds and where to look. "+
+			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
+			"It reads no note files.",
+		params...,
+	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		f := a.Filter()
+		ov, err := v.Overview(f, a.Int("top"))
+		if err != nil {
+			return toolError(v, err)
+		}
+		n := a.Notes()
+		scoped := !filterEmpty(f)
+		if scoped {
+			n.Add("Note counts and lists cover only the notes that pass the filter. Hub degrees and the attachment count are for the whole vault.")
+		}
+		if ov.Partial > 0 {
+			n.Addf("%d notes are very large and only partly indexed, so counts that depend on their text may be low.", ov.Partial)
+		}
+		resp := overviewResponse{
+			NoteCount: ov.Notes, AttachmentCount: ov.Attachments, LinkCount: ov.NoteLinks,
+			TypedLinkCount: ov.TypedLinks, AttachmentLinkCount: ov.AttachmentLinks,
+			UnresolvedLinkCount: ov.UnresolvedLinks, UnresolvedTargetCount: ov.UnresolvedTargets,
+			OrphanCount: ov.Orphans, PartialNoteCount: ov.Partial, Top: a.Int("top"),
+			Hubs: []hubJSON{}, TopTags: []tagCountJSON{}, Relations: []nameCountJSON{},
+			Projects: []nameCountJSON{}, Types: []nameCountJSON{},
+			Hints: overviewHints(ov), Notes: n,
+		}
+		for _, h := range ov.Hubs {
+			resp.Hubs = append(resp.Hubs, hubJSON{h.Path, h.Degree, h.In, h.Out, h.Attachments})
+		}
+		for _, t := range ov.TopTags {
+			resp.TopTags = append(resp.TopTags, tagCountJSON{t.Tag, t.Count})
+		}
+		for _, r := range ov.Relations {
+			resp.Relations = append(resp.Relations, nameCountJSON{r.Name, r.Count})
+		}
+		for _, p := range ov.Projects {
+			resp.Projects = append(resp.Projects, nameCountJSON{p.Name, p.Count})
+		}
+		for _, t := range ov.Types {
+			resp.Types = append(resp.Types, nameCountJSON{t.Name, t.Count})
+		}
+		return jsonResult(resp)
+	})
+}
+
+// overviewHints names the next tool to call, in plain sentences, from what the
+// overview found. The order is fixed.
+func overviewHints(ov index.Overview) []string {
+	var h []string
+	if ov.Notes == 0 {
+		return []string{"No notes match. Check the filter, or call list_vault_files to see what the vault holds."}
+	}
+	h = append(h, "Call search_notes with a few keywords to find notes, or query_graph with a keyword query to get a connected answer.")
+	if len(ov.Hubs) > 0 {
+		h = append(h, fmt.Sprintf("Call get_neighbors with a hub path such as %s to see what it links to and what links to it.", ov.Hubs[0].Path))
+	}
+	if ov.Orphans > 0 {
+		h = append(h, fmt.Sprintf("%d notes have no links in or out. Call get_orphaned_notes to list them.", ov.Orphans))
+	}
+	if ov.UnresolvedTargets > 0 {
+		h = append(h, fmt.Sprintf("%d link targets have no note. Call list_unresolved_links to see which names are linked but missing.", ov.UnresolvedTargets))
+	}
+	if len(ov.TopTags) > 0 {
+		h = append(h, "Call get_notes_by_tag with a tag from top_tags to list its notes.")
+	}
+	return h
+}
