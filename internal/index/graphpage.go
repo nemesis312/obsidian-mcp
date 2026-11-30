@@ -36,6 +36,10 @@ type GraphPage struct {
 	// Next is the value of after for the next page, the path of the page's last
 	// note; empty on the last page.
 	Next string
+	// Start is the ordinal (from 0) of the page's first note among the notes
+	// that pass the scope, in path order: the number of in-scope notes before
+	// it. Start+len(Notes) is where an offset cursor for the next page points.
+	Start int
 }
 
 // GraphPage returns the notes that pass s and whose path sorts after `after`
@@ -53,6 +57,17 @@ type GraphPage struct {
 // search; the cost is the page, plus one pass over the notes to count
 // TotalNotes when s is not the zero Scope.
 func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote, maxEdges int) GraphPage {
+	return ix.GraphPageFrom(s, after, 0, limit, maxEdgesPerNote, maxEdges)
+}
+
+// GraphPageFrom is GraphPage with a second way to say where the page starts:
+// when skip is above 0 the page starts at the in-scope note with that ordinal
+// (the first skip in-scope notes are passed over) and after is ignored. It
+// serves a caller whose key (a path) is too long to carry: the ordinal is the
+// fallback, and it can repeat or skip notes if notes were added or removed
+// since it was taken. Finding the start costs one pass over the notes before
+// it when s is not the zero Scope.
+func (ix *Index) GraphPageFrom(s Scope, after string, skip, limit, maxEdgesPerNote, maxEdges int) GraphPage {
 	limit = clampOpt(limit, defaultGraphPageNotes, MaxGraphPageNotes)
 	perNote := clampOpt(maxEdgesPerNote, defaultPageNoteEdges, MaxPageNoteEdges)
 	budget := clampOpt(maxEdges, defaultPageEdges, MaxPageEdges)
@@ -70,7 +85,37 @@ func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote, maxEdg
 			}
 		}
 	}
-	i := sort.Search(len(ix.sorted), func(i int) bool { return ix.sorted[i] > after })
+	var i int
+	if skip > 0 {
+		i = len(ix.sorted)
+		if m.all {
+			i = min(skip, len(ix.sorted))
+			page.Start = i
+		} else {
+			count := 0
+			for j, p := range ix.sorted {
+				if count == skip {
+					i = j
+					break
+				}
+				if e := ix.notes[p]; e != nil && m.match(e) {
+					count++
+				}
+			}
+			page.Start = count
+		}
+	} else {
+		i = sort.Search(len(ix.sorted), func(i int) bool { return ix.sorted[i] > after })
+		if m.all {
+			page.Start = i
+		} else {
+			for _, p := range ix.sorted[:i] {
+				if e := ix.notes[p]; e != nil && m.match(e) {
+					page.Start++
+				}
+			}
+		}
+	}
 	seen := map[GraphNode]bool{}
 	used := 0
 	for ; i < len(ix.sorted); i++ {

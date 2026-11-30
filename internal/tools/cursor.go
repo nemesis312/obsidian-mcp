@@ -245,15 +245,26 @@ func (c cursor) changed(total int, gen uint64) bool {
 }
 
 // noteIfChanged adds the "list changed between pages" note when cur came from
-// an earlier page and the list is no longer the one it was cut from. For an
-// offset-paged (ranked) list that means the page may repeat or skip entries.
+// an earlier page and the list is no longer the one it was cut from. What can
+// go wrong depends on the cursor: an offset one (ranked lists, or a key too
+// long to carry) may repeat or skip entries, while a keyset one continues after
+// the last entry shown, so only entries that changed since may be missed or
+// appear in another place.
 func (n *Notes) noteIfChanged(cur cursor, total int, gen uint64) {
 	if !cur.changed(total, gen) {
 		return
 	}
+	var effect string
+	// A keyset cursor holds only the key; a ranked list's cursor holds an
+	// offset (and may carry the last key as well, only to say if it still exists).
+	if cur.After != "" && cur.Off == 0 {
+		effect = "This page continues after the last note shown, so notes that were added, removed, edited or renamed since may be missing or in a different place."
+	} else {
+		effect = "Results may repeat or skip some notes."
+	}
 	if cur.Total != total {
-		n.Addf("The vault changed since the previous page: there were %d entries then and there are %d now. Results may repeat or skip some notes. Repeat the first call without cursor for a consistent list.", cur.Total, total)
+		n.Addf("The vault changed since the previous page: there were %d entries then and there are %d now. %s Repeat the first call without cursor for a consistent list.", cur.Total, total, effect)
 		return
 	}
-	n.Add("The vault changed since the previous page (a note was added, removed or edited), so results may repeat or skip some notes. Repeat the first call without cursor for a consistent list.")
+	n.Addf("The vault changed since the previous page (a note was added, removed or edited). %s Repeat the first call without cursor for a consistent list.", effect)
 }

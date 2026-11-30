@@ -521,6 +521,9 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			"stopped (why the scan ended: end, limit, read_cap, byte_cap or depth), truncated and notes. "+
 			"Paging: when has_more is true, call again with the same path and cursor set to next_cursor, unchanged; "+
 			"a page can hold few or no mentions and still have a next_cursor when the read limit was reached. "+
+			"truncated is also true, with has_more false and no next_cursor, when paging_limited is true: the unreachable candidates cannot be paged to. "+
+			"A note found under two names (its file name and an alias) can be listed twice across pages. "+
+			"Each page costs one walk of the vault and reads up to 400 notes, so a full export is one walk per page. "+
 			"To see the notes that already link here, use get_backlinks. To find notes by keywords, use search_notes.",
 		reqStrParam("path", notePathDesc),
 		intParam("limit", "Most mentions to return in this call.", mentionsDefault, 1, mentionsMax),
@@ -534,44 +537,46 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			return errorResult(errCursorInvalid.Error())
 		}
 
-		var (
-			page  vault.MentionsPage
-			items []mentionJSON
-			c     clipper
-		)
-		limit := a.Int("limit")
-		for attempt := 0; ; attempt++ {
-			page, err = v.Mentions(ctx, a.Str("path"), cur.Off, limit)
-			if err != nil {
-				// v1 labelled this tool's failures.
-				return errorResult("failed to get mentions: " + text0(toolError(v, err)))
-			}
-			c = clipper{}
-			items = make([]mentionJSON, 0, len(page.Items))
-			for _, m := range page.Items {
-				p, long := c.path(m.Path)
-				snip, _ := clipText(m.Snippet, mentionSnippetBytes)
-				items = append(items, mentionJSON{Path: p, Matched: c.title(m.Matched), Snippet: snip, HeadOnly: m.HeadOnly, PathTooLong: long})
-			}
-			kept, dropped := fitItems(items, listBodyBudget, func(m mentionJSON) mentionJSON { m.Snippet = ""; return m })
-			if dropped == 0 {
-				items = kept
-				break
-			}
-			// The offset of the next page counts ranked candidates, so a
-			// mention cut from the end of this page cannot be resumed from
-			// it. Scan again for exactly the mentions that fit: the scan is
-			// deterministic, so it ends right after the last of them. (This
-			// is the one case that walks the vault twice, and it needs notes
-			// whose paths and snippets are far larger than usual.)
-			if attempt == 3 {
-				return errorResult("The vault changed while the response was built. Try again.")
-			}
-			limit = len(kept)
+		// The offset of the next page counts ranked candidates, so a mention
+		// cannot be cut from the end of a page afterwards: the scan itself stops
+		// before the mention that would not fit, in the one walk of the call.
+		show := func(c *clipper, m vault.Mention) mentionJSON {
+			p, long := c.path(m.Path)
+			snip, _ := clipText(m.Snippet, mentionSnippetBytes)
+			return mentionJSON{Path: p, Matched: c.title(m.Matched), Snippet: snip, HeadOnly: m.HeadOnly, PathTooLong: long}
 		}
+		used := 2 // [ ]
+		fit := func(m vault.Mention, kept int) bool {
+			var tmp clipper
+			sz := wsize(show(&tmp, m))
+			if used+sz > listBodyBudget && kept > 0 {
+				return false
+			}
+			used += sz
+			return true
+		}
+		page, err := v.MentionsFit(ctx, a.Str("path"), cur.Off, a.Int("limit"), fit)
+		if err != nil {
+			// v1 labelled this tool's failures.
+			return errorResult("failed to get mentions: " + text0(toolError(v, err)))
+		}
+		var c clipper
+		items := make([]mentionJSON, 0, len(page.Items))
+		for _, m := range page.Items {
+			items = append(items, show(&c, m))
+		}
+		// The first mention alone can be over the budget: drop its snippet.
+		kept, dropped := fitItems(items, listBodyBudget, func(m mentionJSON) mentionJSON { m.Snippet = ""; return m })
+		if dropped > 0 {
+			return errorResult("The response could not be sized. Try again with a smaller limit.") // unreachable: fit already bounded the page
+		}
+		items = kept
 		gen := v.IndexGeneration()
 
 		n := a.Notes()
+		if page.HasMore && page.Stopped == vault.StoppedLimit && len(items) < page.Limit {
+			n.Addf("The page was shortened to %d mentions to keep the response under the size limit. The next page starts with the next one.", len(items))
+		}
 		shownNote, noteLong := c.path(page.Self)
 		names := make([]string, 0, len(page.Names))
 		for _, nm := range page.Names {
@@ -678,10 +683,12 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			"nodes holds the page's source notes (id is the path; kind is note; project and type when the note has them) "+
 			"and the attachments and missing notes that the page's links reach (kind attachment or ghost; the id of a ghost is its normalized name). "+
 			"An edge can end at a note that is a source note on another page. "+
+			"With folder, an edge can also end at a note outside the folder: that note gets no node, because only the notes in scope are source notes. "+
 			"edges have from, to, to_kind (note, attachment or ghost), kind (wikilink, embed or markdown), ambiguous and relation (typed links only). "+
 			"A note keeps at most 100 edges in a page. When it has more, its node has edges_truncated true and out_total with its real number of links; "+
 			"use get_outgoing_links on that note to page through all of them. "+
-			"Paging: while truncated is true, call again with the same folder and cursor set to next_cursor, unchanged. "+
+			"Paging: while truncated is true, call again with the same folder and cursor set to next_cursor, unchanged; truncated true always comes with a next_cursor, even when the last path is too long to be a key (the cursor then counts notes). "+
+			"Each page costs one walk of the vault, so the whole graph is one walk per page. "+
 			"To rebuild the whole graph, join the edges of every page and merge the nodes by kind and id (a ghost can appear on several pages). "+
 			"For one note use get_backlinks or get_outgoing_links; for counts and hubs use get_vault_overview.",
 		params...,
@@ -690,18 +697,23 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 		if err != nil {
 			return errorResult(err.Error())
 		}
-		after := ""
+		after, skip := "", 0
 		if cur.Set {
-			if cur.After == "" {
-				return errorResult(errCursorInvalid.Error())
+			if cur.After != "" {
+				p, ok := decKey(cur.After, 1)
+				if !ok {
+					return errorResult(errCursorInvalid.Error())
+				}
+				after = p[0]
+			} else {
+				// A path too long for a cursor key: the cursor counts notes.
+				if cur.Off < 1 {
+					return errorResult(errCursorInvalid.Error())
+				}
+				skip = cur.Off
 			}
-			p, ok := decKey(cur.After, 1)
-			if !ok {
-				return errorResult(errCursorInvalid.Error())
-			}
-			after = p[0]
 		}
-		gp, err := v.GraphPage(a.Filter(), after, a.Int("limit"), graphNoteEdges, graphPageEdges)
+		gp, err := v.GraphPageFrom(a.Filter(), after, skip, a.Int("limit"), graphNoteEdges, graphPageEdges)
 		if err != nil {
 			return toolError(v, err)
 		}
@@ -805,6 +817,9 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			n.Addf("%d source notes of this page were left out to keep the response under the size limit. The next page starts with them.", len(gp.Notes)-keep)
 		}
 		n.noteIfChanged(cur, gp.TotalNotes, gen)
+		if skip > 0 {
+			emptyAfterEnd(&n, cur, gp.Start, gp.TotalNotes)
+		}
 		if gp.TotalNotes == 0 {
 			n.Add("No note passes the filter, so the graph is empty. Check the folder name with list_vault_files.")
 		}
@@ -813,11 +828,9 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			if len(notes) == 0 {
 				return errorResult("The graph page could not continue from here. Call again without cursor.") // keep >= 1, so unreachable
 			}
-			enc, err := encodeCursor(a.def.name, a.fingerprint(), cursor{After: encKey(lastPath), Total: gp.TotalNotes, Gen: gen})
-			if err != nil {
-				n.Add("There are more results but no cursor could be made for them: the path of the last note is too long to fit in a cursor. Narrow the request with folder.")
-			}
-			next = enc
+			// The key is the last path; a path too long for a cursor falls back
+			// to the ordinal of the next note among the notes in scope.
+			next = a.listCursor(&n, encKey(lastPath), gp.Start+len(notes), gp.TotalNotes, gen)
 		}
 		return jsonResult(graphResponse{
 			Format: graphFormat, Nodes: nodes, Edges: edges, NodeCount: len(nodes), EdgeCount: len(edges),

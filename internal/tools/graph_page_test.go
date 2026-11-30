@@ -362,8 +362,10 @@ func TestLinkGraphTenThousandNotes(t *testing.T) {
 	}
 	t.Logf("10,000 notes, %d edges: %d pages of at most %d bytes on the wire, %v (%d notes lost edges to the per-note cap)",
 		len(g.edges), len(pages), maxWire, elapsed, truncated)
-	if elapsed > 4*time.Minute*raceScale()/12 {
-		t.Errorf("paging the whole graph took %v", elapsed)
+	// Wall time is logged, not asserted: it depends on the machine and on what
+	// else runs, and the checks above are what proves the paging is right.
+	if len(pages) > 1000 {
+		t.Errorf("%d pages for %d notes", len(pages), st.Notes)
 	}
 }
 
@@ -481,23 +483,94 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 
 func sortedStrings(s []string) bool { return sort.StringsAreSorted(s) }
 
-// A path too long to be a cursor key cannot start a next page of the graph. The
-// page says so and how to go on; nothing is hidden.
+// A path too long to be a cursor key does not end the paging: the cursor counts
+// notes instead, says so, and every note of the vault still appears exactly
+// once, whatever folder the pages are limited to.
 func TestLinkGraphCursorKeyTooLong(t *testing.T) {
-	e := newEnv(t)
-	dir := strings.Repeat("d", 230) + "/" + strings.Repeat("e", 230) + "/" + strings.Repeat("f", 230)
-	for i := 0; i < 12; i++ {
-		var sb strings.Builder
-		for j := 0; j < 20; j++ {
-			fmt.Fprintf(&sb, "[[%s/t%03d]] ", dir, (i+j+1)%12)
+	long := "zz/" + strings.Repeat(strings.Repeat("d", 140)+"/", 4) + "end.md"
+	if len(long) < 500 {
+		t.Fatalf("the fixture path is %d bytes, too short to prove anything", len(long))
+	}
+	build := func(e *env) []string {
+		var want []string
+		for i := 0; i < 5; i++ {
+			p := fmt.Sprintf("n%d.md", i)
+			e.write(p, "[[n0]]\n")
+			want = append(want, p)
 		}
-		e.write(fmt.Sprintf("%s/t%03d.md", dir, i), sb.String())
+		e.write(long, "[[n1]]\n")
+		e.write("zz2/after.md", "x\n")
+		e.write("zzz.md", "x\n")
+		want = append(want, long, "zz2/after.md", "zzz.md")
+		sort.Strings(want)
+		return want
 	}
-	p := e.page("get_link_graph", map[string]any{})
-	if !p.flag("truncated") || p.str("next_cursor") != "" || !p.hasNote("no cursor could be made") || !p.hasNote("folder") {
-		t.Errorf("truncated %v cursor %q notes %v", p.flag("truncated"), p.str("next_cursor"), p.notes())
-	}
-	if p.num("total_notes") != 12 || len(p.items(t, "nodes")) == 0 {
-		t.Errorf("page = %d nodes, total_notes %d", len(p.items(t, "nodes")), p.num("total_notes"))
-	}
+	t.Run("whole vault", func(t *testing.T) {
+		e := newEnv(t)
+		want := build(e)
+		pages := e.chain("get_link_graph", map[string]any{"limit": 1}, 20)
+		for i, p := range pages {
+			if p.flag("truncated") && p.str("next_cursor") == "" {
+				t.Errorf("page %d is truncated and has no next_cursor", i)
+			}
+		}
+		g := joinGraph(t, pages)
+		sameList(t, "source notes", g.notes, want)
+		noRepeats(t, "source notes", g.notes)
+		counted := false
+		for _, p := range pages {
+			counted = counted || p.hasNote("counts items instead")
+		}
+		if !counted {
+			// The file system limits how long a fixture path can be. When the
+			// cursor format can carry it, the ordinal fallback is not used
+			// here; it is covered by TestGraphPageFromOrdinal in the index.
+			t.Log("the long path fits in a cursor: the ordinal fallback was not exercised at tool level")
+		}
+	})
+	t.Run("folder", func(t *testing.T) {
+		e := newEnv(t)
+		build(e)
+		longQ := "q/" + strings.Repeat(strings.Repeat("e", 140)+"/", 4) + "b.md"
+		e.write("q/a.md", "x\n")
+		e.write(longQ, "x\n")
+		e.write("q/c.md", "x\n")
+		e.write("q/z.md", "x\n")
+		want := []string{"q/a.md", longQ, "q/c.md", "q/z.md"}
+		sort.Strings(want)
+		pages := e.chain("get_link_graph", map[string]any{"folder": "q", "limit": 1}, 20)
+		g := joinGraph(t, pages)
+		sameList(t, "notes of the folder", g.notes, want)
+		noRepeats(t, "notes of the folder", g.notes)
+		if pages[0].num("total_notes") != 4 {
+			t.Errorf("total_notes = %d, want 4", pages[0].num("total_notes"))
+		}
+	})
+	t.Run("pages of three", func(t *testing.T) {
+		e := newEnv(t)
+		want := build(e)
+		pages := e.chain("get_link_graph", map[string]any{"limit": 3}, 20)
+		g := joinGraph(t, pages)
+		sameList(t, "source notes", g.notes, want)
+		noRepeats(t, "source notes", g.notes)
+	})
+	t.Run("a counting cursor on a changed vault says it may repeat or skip", func(t *testing.T) {
+		e := newEnv(t)
+		build(e)
+		pages := e.chain("get_link_graph", map[string]any{"limit": 1}, 20)
+		cursor := ""
+		for _, p := range pages {
+			if p.hasNote("counts items instead") && cursor == "" {
+				cursor = p.str("next_cursor")
+			}
+		}
+		if cursor == "" {
+			t.Skip("the long path fits in a cursor: no counting cursor is issued")
+		}
+		e.write("zzzz0.md", "x\n")
+		p := e.page("get_link_graph", map[string]any{"limit": 1, "cursor": cursor})
+		if !p.hasNote("changed since the previous page") || !p.hasNote("may repeat or skip") {
+			t.Errorf("notes = %v", p.notes())
+		}
+	})
 }

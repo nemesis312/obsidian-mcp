@@ -125,6 +125,17 @@ type mentionName struct {
 // is checked between reads. The target's own head is read once for its
 // aliases.
 func (v *Vault) Mentions(ctx context.Context, arg string, offset, limit int) (MentionsPage, error) {
+	return v.MentionsFit(ctx, arg, offset, limit, nil)
+}
+
+// MentionsFit is Mentions with a size guard for the caller's response. When fit
+// is not nil it is asked about each mention found (kept is how many the page
+// holds before it); when it returns false the mention is not added, the page
+// ends there with Stopped "limit", and NextOffset points at that mention, so
+// the next page starts with it. The first mention of a page is always kept
+// whatever fit says, so a page is never empty for want of room. The whole page
+// is built in one stat walk and one pass over the notes.
+func (v *Vault) MentionsFit(ctx context.Context, arg string, offset, limit int, fit func(m Mention, kept int) bool) (MentionsPage, error) {
 	if err := ctx.Err(); err != nil {
 		return MentionsPage{}, err
 	}
@@ -257,7 +268,15 @@ func (v *Vault) Mentions(ctx context.Context, arg string, offset, limit int) (Me
 				if text = cleanSnippet(text); text == "" {
 					text = h.Meta.Summary
 				}
-				page.Items = append(page.Items, Mention{Path: h.Path, Matched: n.text, Snippet: text, HeadOnly: partial})
+				m := Mention{Path: h.Path, Matched: n.text, Snippet: text, HeadOnly: partial}
+				if fit != nil && !fit(m, len(page.Items)) && len(page.Items) > 0 {
+					// No room: the next page starts with this note again.
+					local--
+					rank--
+					page.Stopped, done = StoppedLimit, true
+					break
+				}
+				page.Items = append(page.Items, m)
 				if len(page.Items) == page.Limit {
 					page.Stopped, done = StoppedLimit, true
 					break

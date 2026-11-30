@@ -582,11 +582,50 @@ func TestLinkedMentionsTrimsAnOversizePage(t *testing.T) {
 	if len(got) != 100 {
 		t.Fatalf("%d mentions over %d pages, want 100", len(got), len(pages))
 	}
-	if walks > len(pages)+1 {
-		t.Errorf("%d walks for %d pages: at most one extra walk is expected, for the page that was cut", walks, len(pages))
+	if walks != len(pages) {
+		t.Errorf("%d walks for %d pages: each call must walk the vault once", walks, len(pages))
 	}
 	gotSorted := sortedCopy(got)
 	sameList(t, "the set of mentions", gotSorted, want)
+}
+
+// A page cut for size is built in the one walk of the call, is not empty, says
+// it was shortened, and its cursor continues with the mention that did not fit.
+func TestLinkedMentionsOversizePageIsOneWalk(t *testing.T) {
+	e := newEnv(t)
+	dir := strings.Repeat("d", 190) + "/" + strings.Repeat("e", 190) + "/" + strings.Repeat("f", 190) + "/" + strings.Repeat("g", 190)
+	e.write("Widget Gadget.md", "x\n")
+	var want []string
+	for i := 0; i < 150; i++ {
+		p := fmt.Sprintf("%s/m%03d.md", dir, i)
+		if len(p) < 700 || len(p) > 1024 {
+			t.Fatalf("path is %d bytes", len(p))
+		}
+		want = append(want, p)
+		e.write(p, fmt.Sprintf("note %d says widget gadget %s\n", i, strings.Repeat("and then some more words follow ", 5)))
+	}
+	sort.Strings(want)
+	e.call("get_linked_mentions", map[string]any{"path": "Widget Gadget", "limit": 1}) // build the index
+
+	args := map[string]any{"path": "Widget Gadget", "limit": 100}
+	var first gpage
+	if n := countWalks(func() { first = e.page("get_linked_mentions", args) }); n != 1 {
+		t.Fatalf("the oversize call made %d stat walks, want 1", n)
+	}
+	if first.num("count") == 0 || first.num("count") >= 100 {
+		t.Fatalf("count = %d: the page must be non-empty and shortened", first.num("count"))
+	}
+	if !first.flag("has_more") || first.str("next_cursor") == "" || !first.hasNote("shortened") {
+		t.Errorf("has_more %v cursor %q notes %v", first.flag("has_more"), first.str("next_cursor"), first.notes())
+	}
+	var pages []gpage
+	walks := countWalks(func() { pages = e.chain("get_linked_mentions", args, 20) })
+	if walks != len(pages) {
+		t.Errorf("%d walks for %d pages", walks, len(pages))
+	}
+	got := collect(t, pages, "mentions", "path")
+	noRepeats(t, "mentions", got)
+	sameList(t, "the set of mentions", sortedCopy(got), want)
 }
 
 // ---- common ----

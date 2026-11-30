@@ -680,10 +680,17 @@ func (v *Vault) UnresolvedPage(f index.Filter, after UnresolvedCursor, limit int
 // source note (see index.GraphPage for the limits: limit notes, per-note and
 // total edge budgets, and EdgesTruncated). One stat walk.
 func (v *Vault) GraphPage(f index.Filter, after string, limit, maxEdgesPerNote, maxEdges int) (index.GraphPage, error) {
+	return v.GraphPageFrom(f, after, 0, limit, maxEdgesPerNote, maxEdges)
+}
+
+// GraphPageFrom is GraphPage that can start at the in-scope note with ordinal
+// skip (when skip is above 0; after is then ignored) instead of after a path,
+// for a path too long to be a cursor key. See index.GraphPageFrom.
+func (v *Vault) GraphPageFrom(f index.Filter, after string, skip, limit, maxEdgesPerNote, maxEdges int) (index.GraphPage, error) {
 	for _, a := range []struct {
 		name string
 		n    int
-	}{{"limit", limit}, {"max_edges_per_note", maxEdgesPerNote}, {"max_edges", maxEdges}} {
+	}{{"skip", skip}, {"limit", limit}, {"max_edges_per_note", maxEdgesPerNote}, {"max_edges", maxEdges}} {
 		if err := nonNegative(a.name, a.n); err != nil {
 			return index.GraphPage{}, err
 		}
@@ -696,7 +703,7 @@ func (v *Vault) GraphPage(f index.Filter, after string, limit, maxEdgesPerNote, 
 	if err != nil {
 		return index.GraphPage{}, err
 	}
-	return ix.GraphPage(scope, after, limit, maxEdgesPerNote, maxEdges), nil
+	return ix.GraphPageFrom(scope, after, skip, limit, maxEdgesPerNote, maxEdges), nil
 }
 
 // ListNotesPage returns up to limit note paths in byte order that pass f and
