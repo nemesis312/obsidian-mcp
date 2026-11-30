@@ -90,11 +90,12 @@ func TestDeleteNoteWithoutVersionRefused(t *testing.T) {
 	if isErr {
 		t.Fatal(out)
 	}
-	if out != `{"success":true,"path":"n.md"}` || e.exists("n.md") {
+	if out != `{"success":true,"path":"n.md","notes":[]}` || e.exists("n.md") {
 		t.Errorf("delete = %q", out)
 	}
-	if out, isErr := e.call("delete_note", map[string]any{"path": "n.md", "expected_version": 5}); !isErr || !strings.Contains(out, "expected_version must be a string") {
-		t.Errorf("non-string version: %q", out)
+	// A number is read as its text, which is not a version token: refused.
+	if out, isErr := e.call("delete_note", map[string]any{"path": "n.md", "expected_version": 5}); !isErr {
+		t.Errorf("number as version: %q", out)
 	}
 }
 

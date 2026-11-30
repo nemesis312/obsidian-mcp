@@ -69,23 +69,13 @@ func declareSweep(name string, c sweepConfig) {
 
 func init() {
 	for _, name := range []string{
-		"get_backlinks", "get_canvas", "get_link_graph", "get_linked_mentions",
-		"get_notes_by_tag", "get_orphaned_notes", "get_outgoing_links",
-		"list_all_tags", "list_canvases",
+		"get_backlinks", "get_link_graph", "get_linked_mentions",
+		"get_orphaned_notes", "get_outgoing_links",
 	} {
 		declareSweep(name, sweepConfig{})
 	}
-	for _, name := range []string{"append_to_note", "create_note"} {
-		declareSweep(name, sweepConfig{Kind: kindWrite})
-	}
-	for _, name := range []string{"delete_note", "patch_note", "rename_tag", "update_frontmatter"} {
-		declareSweep(name, sweepConfig{Kind: kindDestructive})
-	}
-	declareSweep("edit_section", sweepConfig{
-		Defaults: map[string]any{"path": "A", "heading": "A", "mode": "append", "content": "x"},
-		Echoed:   []string{"heading"}, Kind: kindDestructive,
-	})
-	declareSweep("move_note", sweepConfig{Defaults: map[string]any{"path": "A", "new_path": "moved", "dry_run": true}, Kind: kindDestructive})
+	// The tag, canvas and write tools declare themselves in tag_tools_test.go
+	// and write_sweep_test.go.
 }
 
 // minSweptTools is the least number of tools the sweep must cover; it only

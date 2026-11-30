@@ -387,7 +387,7 @@ func TestMoveNoteTool(t *testing.T) {
 		t.Fatal("dry run changed the vault")
 	}
 
-	out, isErr = e.call("move_note", map[string]any{"path": "src.md", "new_path": "sub/dst", "dry_run": "yes"})
+	out, isErr = e.call("move_note", map[string]any{"path": "src.md", "new_path": "sub/dst", "dry_run": "maybe"})
 	if !isErr || !strings.Contains(out, "dry_run") {
 		t.Fatalf("bad dry_run type: isErr=%v out=%s", isErr, out)
 	}

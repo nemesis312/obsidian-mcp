@@ -28,9 +28,11 @@ func seedHostileVault(t *testing.T, e *env, notes int) {
 		body := fmt.Sprintf("---\ntitle: %s\nproject: %s\ntags: [%s]\n---\n# %s\nwidget %d [[hub]] [[%s]] [[missing %d]]\n",
 			strings.Repeat("T", 5000), strings.Repeat("p", 3000), strings.Join(tags, ", "),
 			strings.Repeat("H", 5000), i, fmt.Sprintf("n%03d", (i+1)%notes), i)
+		body += hostileTagTail(i) // tag_tools_test.go: short tags, so the tag tools have several pages
 		e.write(fmt.Sprintf("%sn%03d.md", dir, i), body)
 	}
 	e.write("hub.md", "the hub widget\n")
+	seedHostileCanvases(t, e) // tag_tools_test.go: canvases for list_canvases and get_canvas
 }
 
 func pageCall(t *testing.T, e *env, name string, args map[string]any) map[string]json.RawMessage {
