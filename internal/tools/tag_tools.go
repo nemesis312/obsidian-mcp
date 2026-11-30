@@ -184,7 +184,7 @@ func registerGetNotesByTag(s *server.MCPServer, v *vault.Vault) {
 		"List the notes that hold a tag, sorted by path. Returns at most 100 notes by default and 500 at most (limit). "+
 			"tag is the tag name without the # sign. A tag also covers its children: a lists the notes that hold a or a/b. "+
 			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are ignored, and letters of any language are allowed. "+
-			"This is exactly the set of notes rename_tag changes when it renames the same tag. "+
+			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
 			"The response has tag, notes (the vault-relative paths; pass one to get_note), count (paths returned), total (all notes that hold the tag), truncated and messages (anything cut, ignored or out of date, in plain words). "+
 			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more notes exist. "+
 			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags.",
@@ -271,7 +271,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 			"A tag also covers its children: renaming a to b also renames a/x to b/x. "+
 			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are not changed, and #ab is not a. "+
 			"Both names are checked first and nothing is changed when one is invalid (spaces, symbols, empty, or old_tag equal to new_tag). "+
-			"There is no dry run: to preview, call get_notes_by_tag with old_tag, which lists exactly the notes this tool changes. "+
+			"There is no dry run: to preview, call get_notes_by_tag with old_tag, which lists the notes this tool changes (a note with more than 128 distinct tags may be missing from that list, because the index keeps at most 128 per note). "+
 			"Every note is processed. A note that cannot be written is listed in failed_files and the others still change; there is no rollback. "+
 			"A note whose frontmatter cannot be read is listed in failed_files with the error starting 'frontmatter skipped', while the tags in its text are renamed. "+
 			"Returns old_tag, new_tag, notes_updated (the exact number of notes rewritten), failed_total, frontmatter_skipped_total, failed_files and renamed_files (each lists at most 100 entries sorted by path; failed_files comes first) with failed_truncated and renamed_truncated, and notes (it says how many entries were left out). "+
@@ -291,6 +291,12 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 	})
 }
 
+// isFrontmatterSkip reports whether f is a note whose frontmatter was not
+// changed but whose text was renamed, not a failed write.
+func isFrontmatterSkip(f vault.RenameFailure) bool {
+	return strings.HasPrefix(f.Error, "frontmatter skipped: ")
+}
+
 // renameReportOf builds the bounded report of a rename: exact counts, and the
 // first entries of each list, sorted. The notes say how many were left out.
 func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) renameTagResult {
@@ -298,7 +304,13 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	renamed := append([]string(nil), res.Renamed...)
 	sort.Strings(renamed)
 	failed := append([]vault.RenameFailure(nil), res.Failed...)
+	// Real write failures first, then the notes whose frontmatter was skipped
+	// (their text was still renamed): a cut of the list must not hide a
+	// failure behind many skipped notes.
 	sort.SliceStable(failed, func(i, j int) bool {
+		if si, sj := isFrontmatterSkip(failed[i]), isFrontmatterSkip(failed[j]); si != sj {
+			return sj
+		}
 		if failed[i].Path != failed[j].Path {
 			return failed[i].Path < failed[j].Path
 		}
@@ -307,7 +319,7 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	skipped := 0
 	failedOut := make([]renameFailureOut, 0, min(len(failed), reportMaxEntries))
 	for _, f := range failed {
-		if strings.HasPrefix(f.Error, "frontmatter skipped: ") {
+		if isFrontmatterSkip(f) {
 			skipped++
 		}
 	}
@@ -328,10 +340,10 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	c.addNotes(n)
 	noteLongPaths(n, tooLong)
 	if failedOmitted > 0 {
-		n.Addf("%d of the %d failed notes are not listed in failed_files (it holds at most %d entries). failed_total is exact.", failedOmitted, len(failed), reportMaxEntries)
+		n.Addf("%d of the %d failed notes are not listed in failed_files (only the first %d are, as many as fit the response size limit). failed_total is exact.", failedOmitted, len(failed), len(failedKept))
 	}
 	if renamedOmitted > 0 {
-		n.Addf("%d of the %d renamed notes are not listed in renamed_files (it holds at most %d entries). notes_updated is exact. To see them all, list get_notes_by_tag for new_tag.", renamedOmitted, len(renamed), reportMaxEntries)
+		n.Addf("%d of the %d renamed notes are not listed in renamed_files (only the first %d are, as many as fit the response size limit). notes_updated is exact. To see them all, list get_notes_by_tag for new_tag.", renamedOmitted, len(renamed), len(renamedKept))
 	}
 	return renameTagResult{
 		OldTag: oldTag, NewTag: newTag, NotesUpdated: len(renamed), FailedTotal: len(failed), FrontmatterSkippedTotal: skipped,
@@ -437,7 +449,6 @@ type getCanvasResult struct {
 	Total          int             `json:"total"`
 	EdgeCount      int             `json:"edge_count"`
 	EdgesTotal     int             `json:"edges_total"`
-	EdgesElsewhere int             `json:"edges_elsewhere,omitempty"`
 	EdgesTruncated bool            `json:"edges_truncated,omitempty"`
 	Truncated      bool            `json:"truncated"`
 	NextCursor     string          `json:"next_cursor,omitempty"`
@@ -481,7 +492,7 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 		"Read a .canvas file, a page of nodes at a time. Returns at most 100 nodes by default and 300 at most (limit), in the order of the file. "+
 			"The response has nodes (id, type, position and size, and text, file, url or label as the node has them), edges, count (nodes returned), total (nodes in the canvas), edge_count and edges_total, truncated and notes. "+
 			"The text of a node is cut at 500 characters; a cut node has text_truncated true and text_chars (its full length). Open the file with get_note to read the rest when the canvas is stored as a note. "+
-			"edges lists only the edges between nodes of this page; edges_elsewhere counts the edges that join a node of this page to a node that is not on it (the notes say so), so use a larger limit to see more of them together. "+
+			"edges lists the edges that start (fromNode) at a node of this page; each edge appears on exactly one page, and its toNode may be a node of another page. edge_count is the number listed here and edges_total all edges of the canvas. "+
 			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more nodes exist. "+
 			"Get the path from list_canvases. Only .canvas files are read.",
 		reqStrParam("path", "Vault-relative path of the .canvas file, from list_canvases."),
@@ -525,26 +536,33 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 			return o
 		})
 		end = start + len(nodes)
-		// Edges between the nodes returned; a node left out by the size
-		// budget is not returned, so its edges are not listed either.
-		returned := map[string]bool{}
-		for _, nd := range canvas.Nodes[start:end] {
-			returned[nd.ID] = true
+		// An edge is listed once, on the page of its fromNode (its toNode may
+		// be on another page). A node left out by the size budget is not on
+		// this page, so its edges come with the page that returns it. When
+		// ids repeat, the first node with the id owns the edges.
+		firstAt := make(map[string]int, len(canvas.Nodes))
+		for i, nd := range canvas.Nodes {
+			if _, seen := firstAt[nd.ID]; !seen {
+				firstAt[nd.ID] = i
+			}
 		}
 		var edges []canvasEdgeOut
-		elsewhere := 0
+		orphanEdges := 0
 		for _, e := range canvas.Edges {
-			from, to := returned[e.FromNode], returned[e.ToNode]
-			switch {
-			case from && to:
-				edges = append(edges, canvasEdgeOut{
-					ID: tc.bytes(e.ID, maxCanvasIDBytes), FromNode: tc.bytes(e.FromNode, maxCanvasIDBytes), ToNode: tc.bytes(e.ToNode, maxCanvasIDBytes),
-					FromSide: tc.bytes(e.FromSide, maxCanvasShortBytes), ToSide: tc.bytes(e.ToSide, maxCanvasShortBytes),
-					Color: tc.bytes(e.Color, maxCanvasShortBytes), Label: tc.bytes(e.Label, maxCanvasLabelBytes),
-				})
-			case from || to:
-				elsewhere++
+			at, known := firstAt[e.FromNode]
+			if !known {
+				orphanEdges++
+				if start > 0 { // listed on the first page only
+					continue
+				}
+			} else if at < start || at >= end {
+				continue
 			}
+			edges = append(edges, canvasEdgeOut{
+				ID: tc.bytes(e.ID, maxCanvasIDBytes), FromNode: tc.bytes(e.FromNode, maxCanvasIDBytes), ToNode: tc.bytes(e.ToNode, maxCanvasIDBytes),
+				FromSide: tc.bytes(e.FromSide, maxCanvasShortBytes), ToSide: tc.bytes(e.ToSide, maxCanvasShortBytes),
+				Color: tc.bytes(e.Color, maxCanvasShortBytes), Label: tc.bytes(e.Label, maxCanvasLabelBytes),
+			})
 		}
 		edgesInPage := len(edges)
 		edges, edgesDropped := fitItems(edges, canvasEdgeBudget, nil)
@@ -562,10 +580,10 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 			n.Addf("%d values (ids, files, urls, labels) were longer than their limit and are shown cut, ending in ….", tc.cut)
 		}
 		if edgesDropped > 0 {
-			n.Addf("%d of the %d edges between these nodes are not listed, to keep the response under the size limit. Use a smaller limit to see the edges of fewer nodes.", edgesDropped, edgesInPage)
+			n.Addf("%d of the %d edges that start at these nodes are not listed, to keep the response under the size limit. Use a smaller limit to see the edges of fewer nodes.", edgesDropped, edgesInPage)
 		}
-		if elsewhere > 0 {
-			n.Addf("%d edges join a node of this page to a node that is not on it (on another page, or missing from the canvas), so they are not listed. A larger limit puts more nodes on one page.", elsewhere)
+		if start == 0 && orphanEdges > 0 {
+			n.Addf("%d edges start at a node id that is not in the canvas. They are listed on this first page only.", orphanEdges)
 		}
 		c.addNotes(&n)
 		if cur.Set && cur.Total != total {
@@ -586,7 +604,7 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 		cp, _ := c.path(a.Str("path"))
 		return jsonResult(getCanvasResult{
 			Path: cp, Nodes: nodes, Edges: edges, Count: len(nodes), Total: total,
-			EdgeCount: len(edges), EdgesTotal: len(canvas.Edges), EdgesElsewhere: elsewhere,
+			EdgeCount: len(edges), EdgesTotal: len(canvas.Edges),
 			EdgesTruncated: edgesDropped > 0, Truncated: more, NextCursor: next, Notes: n,
 		})
 	})

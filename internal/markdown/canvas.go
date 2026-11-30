@@ -2,7 +2,9 @@ package markdown
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 )
 
 // Canvas represents an Obsidian canvas file (.canvas)
@@ -41,7 +43,7 @@ type CanvasEdge struct {
 func ParseCanvas(content []byte) (*Canvas, error) {
 	var canvas Canvas
 	if err := json.Unmarshal(content, &canvas); err != nil {
-		return nil, fmt.Errorf("invalid canvas JSON: %w", err)
+		return nil, fmt.Errorf("invalid canvas JSON: %s", canvasDecodeReason(err))
 	}
 	return &canvas, nil
 }
@@ -66,4 +68,20 @@ func GetCanvasLinks(canvas *Canvas) []string {
 		}
 	}
 	return links
+}
+
+// canvasDecodeReason words a decode error without Go type or field names
+// (encoding/json says "CanvasNode.nodes.id"), which mean nothing to a caller.
+func canvasDecodeReason(err error) string {
+	var syn *json.SyntaxError
+	var typ *json.UnmarshalTypeError
+	switch {
+	case errors.As(err, &syn):
+		return fmt.Sprintf("the file is not valid JSON (syntax error at byte %d)", syn.Offset)
+	case errors.As(err, &typ):
+		return "a value in the canvas has the wrong type (ids, types, text, file, url and label must be strings, positions and sizes numbers, nodes and edges lists)"
+	case errors.Is(err, io.ErrUnexpectedEOF):
+		return "the file ends too early; it is not complete JSON"
+	}
+	return "the file is not a canvas (expected an object with nodes and edges)"
 }

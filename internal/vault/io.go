@@ -669,12 +669,33 @@ func (v *Vault) ReadCanvas(path string) (*markdown.Canvas, error) {
 		return nil, notCanvas
 	}
 
-	content, err := v.readValidated("read canvas", path, safePath)
+	f, _, closeAll, err := v.openRegular("read canvas", path, safePath)
 	if err != nil {
 		return nil, err
 	}
+	defer closeAll()
+	// The size is checked before reading: parsing a huge canvas takes about
+	// three times its size in memory.
+	info, err := f.Stat()
+	if err != nil {
+		return nil, v.fsError("read canvas", path, err)
+	}
+	if info.Size() > MaxCanvasBytes {
+		return nil, fmt.Errorf("canvas %s is too large to read: %d bytes, the limit is %d bytes (32 MiB); open it in Obsidian or split it into smaller canvases", path, info.Size(), int64(MaxCanvasBytes))
+	}
+	// The file may grow after the stat: never read past the limit.
+	content, err := io.ReadAll(io.LimitReader(f, MaxCanvasBytes+1))
+	if err != nil {
+		return nil, v.fsError("read canvas", path, err)
+	}
+	if len(content) > MaxCanvasBytes {
+		return nil, fmt.Errorf("canvas %s is too large to read: it is over %d bytes (32 MiB); open it in Obsidian or split it into smaller canvases", path, int64(MaxCanvasBytes))
+	}
 	return markdown.ParseCanvas(content)
 }
+
+// MaxCanvasBytes is the largest .canvas file ReadCanvas reads (32 MiB).
+const MaxCanvasBytes = 32 << 20
 
 // SearchVaultResult is the answer of SearchVaultPage. Total is how many notes
 // matched; Truncated is true when Paths holds fewer (the cap is

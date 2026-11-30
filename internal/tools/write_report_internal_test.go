@@ -139,3 +139,28 @@ func reportNotesText(n Notes) []string {
 	_ = json.Unmarshal(b, &out)
 	return out
 }
+
+// Real write failures are listed before the notes whose frontmatter was only
+// skipped, so a cut of failed_files never hides a failure behind skipped notes.
+func TestRenameReportHardFailuresFirst(t *testing.T) {
+	var res vault.RenameResult
+	for i := 0; i < 250; i++ {
+		res.Failed = append(res.Failed, vault.RenameFailure{Path: fmt.Sprintf("a%03d.md", i), Error: "frontmatter skipped: bad yaml"})
+	}
+	for i := 0; i < 3; i++ {
+		res.Failed = append(res.Failed, vault.RenameFailure{Path: fmt.Sprintf("z%d.md", 2-i), Error: "write z: permission denied"})
+	}
+	var n Notes
+	rep := renameReportOf("old", "new", res, &n)
+	if rep.FailedTotal != 253 || rep.FrontmatterSkippedTotal != 250 || len(rep.FailedFiles) != reportMaxEntries || !rep.FailedTruncated {
+		t.Fatalf("counts: %d %d listed %d", rep.FailedTotal, rep.FrontmatterSkippedTotal, len(rep.FailedFiles))
+	}
+	for i, want := range []string{"z0.md", "z1.md", "z2.md"} {
+		if rep.FailedFiles[i].Path != want || strings.HasPrefix(rep.FailedFiles[i].Error, "frontmatter skipped") {
+			t.Fatalf("failed_files[%d] = %+v, want the failure of %s first", i, rep.FailedFiles[i], want)
+		}
+	}
+	if rep.FailedFiles[3].Path != "a000.md" || rep.FailedFiles[4].Path != "a001.md" {
+		t.Errorf("skipped notes must follow, by path: %+v %+v", rep.FailedFiles[3], rep.FailedFiles[4])
+	}
+}

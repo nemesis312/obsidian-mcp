@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -632,5 +633,112 @@ func TestRenameTagOnThousandsOfNotes(t *testing.T) {
 	}
 	if moved := e.byTag(map[string]any{"tag": "moved/bulk", "limit": 500}); moved.Total != n || len(moved.Notes) != 500 || !moved.Truncated {
 		t.Errorf("the new tag: total %d listed %d", moved.Total, len(moved.Notes))
+	}
+}
+
+// With many notes whose frontmatter is skipped and a few that cannot be
+// written, the failures are the first entries of failed_files.
+func TestRenameTagListsWriteFailuresFirst(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directory modes")
+	}
+	e := newEnv(t)
+	for i := 0; i < 130; i++ { // sort before "ro/"
+		e.write(fmt.Sprintf("a%03d.md", i), "---\ntags: [old\n---\n#old\n")
+	}
+	for i := 0; i < 3; i++ {
+		e.write(fmt.Sprintf("ro/n%d.md", i), "x #old\n")
+	}
+	ro := filepath.Join(e.root, "ro")
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+	if f, err := os.Create(filepath.Join(ro, "probe")); err == nil {
+		f.Close()
+		t.Skip("directory permissions are not enforced here (running as root?)")
+	}
+	out := decodeRename(t, e.mustCall("rename_tag", map[string]any{"old_tag": "old", "new_tag": "new"}))
+	if out.FailedTotal != 133 || out.FrontmatterSkippedTotal != 130 || len(out.FailedFiles) != 100 || !out.FailedTruncated {
+		t.Fatalf("report: failed %d skipped %d listed %d", out.FailedTotal, out.FrontmatterSkippedTotal, len(out.FailedFiles))
+	}
+	for i := 0; i < 3; i++ {
+		f := out.FailedFiles[i]
+		if f.Path != fmt.Sprintf("ro/n%d.md", i) || strings.HasPrefix(f.Error, "frontmatter skipped") {
+			t.Errorf("failed_files[%d] = %+v, want the write failure of ro/n%d.md", i, f, i)
+		}
+	}
+}
+
+// update_frontmatter with updates sent as a JSON string refuses a stale
+// expected_version, the same as with an object, and changes nothing.
+func TestUpdateFrontmatterStringUpdatesStaleVersion(t *testing.T) {
+	e := newEnv(t)
+	const note = "---\na: 1\n---\nbody\n"
+	e.write("f.md", note)
+	text, isErr := e.call("update_frontmatter", map[string]any{"path": "f.md", "updates": `{"a":9}`, "expected_version": staleVersion})
+	if !isErr || !strings.Contains(text, "version conflict") || e.read("f.md") != note {
+		t.Fatalf("stale version with string updates: isErr=%v %s; note %q", isErr, text, e.read("f.md"))
+	}
+	text, isErr = e.call("update_frontmatter", map[string]any{"path": "f.md", "updates": `{"a":9}`, "expected_version": versionOfText(note)})
+	if isErr || !strings.Contains(e.read("f.md"), "a: 9") {
+		t.Fatalf("current version with string updates: isErr=%v %s", isErr, text)
+	}
+}
+
+// An array where an object is expected says so: "must be an object", not
+// "must be text".
+func TestObjectParamsRefuseArraysAsObjects(t *testing.T) {
+	e := newEnv(t)
+	e.write("u.md", "---\na: 1\n---\nb\n")
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"update_frontmatter", map[string]any{"path": "u.md", "updates": []any{"a"}}},
+		{"create_note", map[string]any{"path": "new", "content": "x", "frontmatter": []any{"a"}}},
+	} {
+		text, isErr := e.call(tc.tool, tc.args)
+		if !isErr || !strings.Contains(text, "must be an object") || strings.Contains(text, "must be text") {
+			t.Errorf("%s with an array: isErr=%v %s", tc.tool, isErr, text)
+		}
+	}
+}
+
+// An empty content appends nothing, not even the newline a note without one
+// would get.
+func TestAppendEmptyContentIsNoOp(t *testing.T) {
+	e := newEnv(t)
+	e.write("n.md", "no newline")
+	if text, isErr := e.call("append_to_note", map[string]any{"path": "n.md", "content": ""}); isErr {
+		t.Fatal(text)
+	}
+	if got := e.read("n.md"); got != "no newline" {
+		t.Errorf("n.md = %q", got)
+	}
+	e.call("append_to_note", map[string]any{"path": "n.md", "content": "x"})
+	if got := e.read("n.md"); got != "no newline\nx" {
+		t.Errorf("a real append: %q", got)
+	}
+}
+
+// Write results with a path that holds a direction-changing character carry the
+// same note the read tools add.
+func TestWriteResultsNotePathsWithOddCharacters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file names")
+	}
+	e := newEnv(t)
+	name := "a\u202Eb"
+	text, isErr := e.call("create_note", map[string]any{"path": name, "content": "x"})
+	if isErr || !strings.Contains(text, "control or direction-changing characters") {
+		t.Fatalf("create_note: isErr=%v %s", isErr, text)
+	}
+	text, isErr = e.call("move_note", map[string]any{"path": name + ".md", "new_path": "c\u202Ed"})
+	if isErr || !strings.Contains(text, "control or direction-changing characters") {
+		t.Fatalf("move_note: isErr=%v %s", isErr, text)
+	}
+	if text, _ := e.call("create_note", map[string]any{"path": "plain", "content": "x"}); strings.Contains(text, "direction-changing") {
+		t.Errorf("a plain path must not carry the note: %s", text)
 	}
 }

@@ -85,7 +85,9 @@ func objectArg(a *args, name string) (map[string]any, error) {
 
 // objectArgsAsText returns req with each object value of the named parameters
 // (found by exact name or by a case or separator variant) replaced by its JSON
-// text. A value that is not an object is left alone, and read as the text it is.
+// text. A string or null is left alone. Any other value (an array, a number,
+// a boolean) becomes its JSON text too, so that it is refused as "must be an
+// object", not as "must be text".
 func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.CallToolRequest {
 	m, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
@@ -93,9 +95,9 @@ func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.C
 	}
 	var out map[string]any
 	for k, val := range m {
-		obj, isObject := val.(map[string]any)
-		if !isObject {
-			continue
+		switch val.(type) {
+		case nil, string:
+			continue // read as text: empty means not sent, other text is parsed as JSON
 		}
 		name := k
 		if _, declared := d.byName[k]; !declared {
@@ -108,7 +110,7 @@ func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.C
 		if !slices.Contains(names, name) {
 			continue
 		}
-		b, err := json.Marshal(obj)
+		b, err := json.Marshal(val)
 		if err != nil {
 			continue
 		}
@@ -173,6 +175,9 @@ func writeFailure(v *vault.Vault, what string, err error) *mcp.CallToolResult {
 
 // writeResult is the result of a write that leaves a note behind.
 func writeResult(snap vault.NoteSnapshot, n Notes) *mcp.CallToolResult {
+	var c clipper
+	c.odd(snap.Path)
+	c.addNotes(&n)
 	return jsonResult(struct {
 		Success bool   `json:"success"`
 		Path    string `json:"path"`
@@ -188,7 +193,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 	newWriteTool("create_note",
 		"Create a new note. It fails, with nothing changed, when the note already exists, so it never overwrites. "+
 			"path is vault-relative, with or without .md; missing folders are created; a leading / means the vault root. "+
-			"content is written exactly as sent (an empty string is allowed). "+
+			"content is written exactly as sent (an empty string is allowed; at most 8 MiB). "+
 			"frontmatter is optional: an object of fields written as YAML at the top of the note. "+
 			"Returns success, path (with .md), version (pass it as expected_version to later writes of this note) and notes. "+
 			"Unknown or misspelt parameters are refused with nothing changed.",
@@ -214,7 +219,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 	newWriteTool("append_to_note",
 		"Append content to the end of an existing note. A newline is added first when the note does not end with one. "+
-			"content is written exactly as sent: an empty string or a single newline is allowed. "+
+			"content is written exactly as sent: a single newline is allowed, and an empty string changes nothing (not even the newline). "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
@@ -433,18 +438,19 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 	}
 	warnKept, _ := fitItems(warnOut, moveWarningsBudget, nil)
 
+	c.odd(res.From, res.To)
 	c.addNotes(n)
 	failedOmitted := len(failed) - len(failedKept)
 	updatedOmitted := len(updated) - len(updatedKept)
 	warnOmitted := len(warnings) - len(warnKept)
 	if failedOmitted > 0 {
-		n.Addf("%d of the %d notes that could not be updated are not listed in failed (it holds at most %d entries). failed_total is exact.", failedOmitted, len(failed), reportMaxEntries)
+		n.Addf("%d of the %d notes that could not be updated are not listed in failed (only the first %d are, as many as fit the response size limit). failed_total is exact.", failedOmitted, len(failed), len(failedKept))
 	}
 	if updatedOmitted > 0 {
-		n.Addf("%d of the %d updated notes are not listed in updated (it holds at most %d entries). updated_total is exact.", updatedOmitted, len(updated), reportMaxEntries)
+		n.Addf("%d of the %d updated notes are not listed in updated (only the first %d are, as many as fit the response size limit). updated_total is exact.", updatedOmitted, len(updated), len(updatedKept))
 	}
 	if warnOmitted > 0 {
-		n.Addf("%d of the %d warnings are not listed in warnings (it holds at most %d entries). warnings_total is exact.", warnOmitted, len(warnings), reportMaxEntries)
+		n.Addf("%d of the %d warnings are not listed in warnings (only the first %d are, as many as fit the response size limit). warnings_total is exact.", warnOmitted, len(warnings), len(warnKept))
 	}
 	if linksCut > 0 {
 		n.Addf("%d updated notes had more than %d links rewritten; only the first %d of each are listed. links_total on each entry is exact.", linksCut, maxLinksPerNote, maxLinksPerNote)

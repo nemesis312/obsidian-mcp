@@ -663,6 +663,7 @@ type canvasOut struct {
 		TextChars     int    `json:"text_chars"`
 	} `json:"nodes"`
 	Edges []struct {
+		ID       string `json:"id"`
 		FromNode string `json:"fromNode"`
 		ToNode   string `json:"toNode"`
 	} `json:"edges"`
@@ -670,7 +671,6 @@ type canvasOut struct {
 	Total          int      `json:"total"`
 	EdgeCount      int      `json:"edge_count"`
 	EdgesTotal     int      `json:"edges_total"`
-	EdgesElsewhere int      `json:"edges_elsewhere"`
 	EdgesTruncated bool     `json:"edges_truncated"`
 	Truncated      bool     `json:"truncated"`
 	NextCursor     string   `json:"next_cursor"`
@@ -718,8 +718,8 @@ func TestGetCanvasBounded(t *testing.T) {
 				}
 			}
 			for _, ed := range out.Edges {
-				if !on[ed.FromNode] || !on[ed.ToNode] {
-					t.Fatalf("edge %s -> %s refers to a node that is not on the page", ed.FromNode, ed.ToNode)
+				if !on[ed.FromNode] {
+					t.Fatalf("edge %s -> %s starts at a node that is not on the page", ed.FromNode, ed.ToNode)
 				}
 			}
 			if out.EdgeCount != len(out.Edges) || out.EdgesTotal != 999+480 {
@@ -749,8 +749,8 @@ func TestGetCanvasBounded(t *testing.T) {
 		}
 	}
 	out, _ := e.canvas(map[string]any{"path": "huge.canvas"})
-	if out.Count < 90 || !out.Truncated || out.EdgesElsewhere == 0 || !strings.Contains(strings.Join(out.Notes, " "), "edges join a node of this page") {
-		t.Errorf("default page: count %d truncated %v elsewhere %d notes %v", out.Count, out.Truncated, out.EdgesElsewhere, out.Notes)
+	if out.Count < 90 || !out.Truncated || strings.Contains(strings.Join(out.Notes, " "), "larger limit") {
+		t.Errorf("default page: count %d truncated %v notes %v", out.Count, out.Truncated, out.Notes)
 	}
 	over, _ := e.canvas(map[string]any{"path": "huge.canvas", "limit": 9999})
 	if over.Count > 300 || !strings.Contains(strings.Join(over.Notes, " "), "above the maximum of 300") {
@@ -766,7 +766,7 @@ func TestGetCanvasSmall(t *testing.T) {
 	if out.Total != 3 || out.Count != 3 || out.Truncated || out.NextCursor != "" || out.Nodes[0].Text != "hi" || out.Nodes[0].TextTruncated {
 		t.Errorf("%+v", out)
 	}
-	if len(out.Edges) != 1 || out.EdgesTotal != 2 || out.EdgesElsewhere != 1 || !strings.Contains(strings.Join(out.Notes, " "), "edges join a node") {
+	if len(out.Edges) != 2 || out.EdgesTotal != 2 || out.EdgeCount != 2 || strings.Contains(strings.Join(out.Notes, " "), "edges join a node") {
 		t.Errorf("edges: %+v", out)
 	}
 	text := e.mustCall("get_canvas", map[string]any{"path": "s.canvas"})
@@ -822,5 +822,75 @@ func TestCanvasToolsRefuseOtherArgumentsCursor(t *testing.T) {
 	}
 	if text, isErr := e.call("get_canvas", map[string]any{"path": "a.canvas", "cursor": "garbage"}); !isErr || !strings.Contains(text, "cursor is not valid") {
 		t.Errorf("%v %s", isErr, text)
+	}
+}
+
+// Every edge is listed once, on the page of its fromNode, even when its toNode
+// is on another page: the pages of a canvas, at any limit, hold every edge of
+// the file exactly once.
+func TestGetCanvasEdgesListedOncePerCanvas(t *testing.T) {
+	e := newEnv(t)
+	e.write("g.canvas", bigCanvas(400, 20, 3))
+	var want []string
+	for i := 1; i < 400; i++ {
+		want = append(want, fmt.Sprintf("e%04d", i))
+	}
+	for i := 0; i < 400; i++ {
+		if i%3 == 0 && i+40 < 400 {
+			want = append(want, fmt.Sprintf("x%04d", i))
+		}
+	}
+	sort.Strings(want)
+	for _, limit := range []int{1, 7, 40, 100, 300} {
+		args := map[string]any{"path": "g.canvas", "limit": limit}
+		var got []string
+		crossing, cutBySize := 0, false
+		for pages := 0; ; pages++ {
+			if pages > 500 {
+				t.Fatal("no end")
+			}
+			out, _ := e.canvas(args)
+			on := map[string]bool{}
+			for _, n := range out.Nodes {
+				on[n.ID] = true
+			}
+			for _, ed := range out.Edges {
+				got = append(got, ed.ID)
+				if !on[ed.FromNode] {
+					t.Fatalf("limit %d: edge %s starts at %s, which is not on the page", limit, ed.ID, ed.FromNode)
+				}
+				if !on[ed.ToNode] {
+					crossing++
+				}
+			}
+			cutBySize = cutBySize || out.EdgesTruncated
+			if strings.Contains(strings.Join(out.Notes, " "), "larger limit") {
+				t.Errorf("limit %d: advice to use a larger limit: %v", limit, out.Notes)
+			}
+			if out.NextCursor == "" {
+				break
+			}
+			args["cursor"] = out.NextCursor
+		}
+		sort.Strings(got)
+		if cutBySize { // the size budget cut edges, and said so: only no duplicates and no strangers
+			if limit <= 100 {
+				t.Errorf("limit %d: edges cut by the size budget on a small page", limit)
+			}
+			seen := map[string]bool{}
+			for _, id := range got {
+				if seen[id] {
+					t.Fatalf("limit %d: edge %s listed twice", limit, id)
+				}
+				seen[id] = true
+			}
+			continue
+		}
+		if len(got) != len(want) || fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Fatalf("limit %d: %d edges listed over all pages, want %d (each once)", limit, len(got), len(want))
+		}
+		if limit < 300 && crossing == 0 {
+			t.Errorf("limit %d: the test has no edge crossing pages", limit)
+		}
 	}
 }

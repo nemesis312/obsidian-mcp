@@ -136,6 +136,17 @@ func (c *clipper) path(s string) (out string, tooLong bool) {
 	return out, true
 }
 
+// odd counts the paths of a write result that hold control or direction-changing
+// characters, so addNotes says so. The paths themselves are returned as they
+// are: a result path is passed back to other tools, so it is never altered.
+func (c *clipper) odd(paths ...string) {
+	for _, p := range paths {
+		if hasUnusualRune(p) {
+			c.oddPath++
+		}
+	}
+}
+
 // hasUnusualRune reports whether s holds a control, format or bidi character,
 // or invalid UTF-8.
 func hasUnusualRune(s string) bool {
