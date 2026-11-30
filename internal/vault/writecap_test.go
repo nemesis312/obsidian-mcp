@@ -132,6 +132,26 @@ func TestRenameTagBoundsReadsAndWrites(t *testing.T) {
 	}
 }
 
+func TestFrontmatterTheReadSideRefusesIsNotWritten(t *testing.T) {
+	v := newTestVault(t)
+	put(t, v, "n.md", "---\ntitle: a\n---\nbody\n")
+	before := get(t, v, "n.md")
+	_, err := v.UpdateFrontmatter("n.md", map[string]any{"<<": "str"}, "")
+	if err == nil || !strings.Contains(err.Error(), "nothing was written") {
+		t.Fatalf("err = %v", err)
+	}
+	if got := get(t, v, "n.md"); got != before {
+		t.Errorf("a refused update changed the file: %q", got)
+	}
+	_, err = v.CreateNote("c.md", "body", map[string]any{"<<": "str"})
+	if err == nil {
+		t.Fatal("create: want an error")
+	}
+	if _, serr := os.Stat(filepath.Join(v.Root(), "c.md")); !os.IsNotExist(serr) {
+		t.Errorf("a refused create left a file: %v", serr)
+	}
+}
+
 func TestMoveBoundsLinkerReadsAndRewrites(t *testing.T) {
 	v := newTestVault(t)
 	put(t, v, "Old.md", "# H\nbody\n")

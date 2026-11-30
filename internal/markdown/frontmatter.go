@@ -255,12 +255,19 @@ func UpdateFrontmatter(content string, updates map[string]interface{}) (string, 
 
 	yamlStr := strings.TrimSpace(yamlBuf.String())
 
+	// The read side refuses some frontmatter it can be asked to write (a "<<"
+	// key with a scalar value, thousands of keys, a "---" line inside a
+	// string). Check what is about to be written parses back, so a write never
+	// leaves a note whose frontmatter cannot be read.
+	header := frontmatterDelimiter + "\n" + yamlStr + "\n" + frontmatterDelimiter + "\n"
+	if _, _, err := parseFrontmatter(header); err != nil {
+		return "", fmt.Errorf("the frontmatter to write would not be readable back (%w); nothing was written", err)
+	}
+
 	// Reconstruct note
 	var result strings.Builder
 	result.WriteString(prefix)
-	result.WriteString(frontmatterDelimiter + "\n")
-	result.WriteString(yamlStr + "\n")
-	result.WriteString(frontmatterDelimiter + "\n")
+	result.WriteString(header)
 	result.WriteString(body)
 
 	return result.String(), nil
