@@ -54,9 +54,12 @@ type Edge struct {
 	Kind      links.Kind
 	Ambiguous bool
 	Raw       string // first occurrence's Raw
+	// Rel is the relation name of a typed edge declared under the
+	// frontmatter's relations: key, normalized. It is empty for a plain link.
+	Rel string
 }
 
-// Note is one indexed note. Out is deduped by (ToKind, To).
+// Note is one indexed note. Out is deduped by (ToKind, To, Rel).
 type Note struct {
 	Path        string
 	Frontmatter map[string]any
@@ -69,9 +72,21 @@ type GraphNode struct {
 	Kind NodeKind
 }
 
+// ref is a link found in a note: a plain one anywhere in its content, or a
+// typed one from a relations value.
+type ref struct {
+	links.Ref
+	// rel is the relation name, empty for a plain link. A typed ref's Offset
+	// is relative to its relation value, not to the note.
+	rel string
+	// fmOnly (plain refs) is true when every occurrence of the link lies in
+	// the frontmatter block.
+	fmOnly bool
+}
+
 type entry struct {
 	Note
-	refs []links.Ref
+	refs []ref
 	stat FileStat // zero after Update: re-verified by the next stat walk
 }
 
@@ -480,6 +495,7 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 type edgeKey struct {
 	kind NodeKind
 	to   string
+	rel  string
 }
 
 // target is what a ref's resolution depends on besides the source folder:
@@ -539,16 +555,37 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 	return v
 }
 
+// resolve turns a note's refs into edges, deduped by (ToKind, To, Rel). A
+// plain link that appears only inside the frontmatter, to a note the same
+// note also reaches through a relation, is dropped: the typed edge replaces
+// it, so the set of (From, To) pairs is the one plain links alone give.
 func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 	out := []Edge{}
 	seen := map[edgeKey]bool{}
-	for _, ref := range e.refs {
-		v := ix.resolveRef(e.Path, ref, memo)
+	var typed map[edgeKey]bool
+	for _, r := range e.refs {
+		if r.rel == "" {
+			continue
+		}
+		v := ix.resolveRef(e.Path, r.Ref, memo)
+		if v.toKind == NodeGhost && v.to == "" {
+			continue
+		}
+		if typed == nil {
+			typed = map[edgeKey]bool{}
+		}
+		typed[edgeKey{v.toKind, v.to, ""}] = true
+	}
+	for _, r := range e.refs {
+		v := ix.resolveRef(e.Path, r.Ref, memo)
 		if v.toKind == NodeGhost && v.to == "" {
 			continue // "[[/]]", "[[./]]": names no file
 		}
-		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: ref.Kind, Ambiguous: v.ambiguous, Raw: ref.Raw}
-		k := edgeKey{edge.ToKind, edge.To}
+		if r.rel == "" && r.fmOnly && typed[edgeKey{v.toKind, v.to, ""}] {
+			continue
+		}
+		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: r.Kind, Ambiguous: v.ambiguous, Raw: r.Raw, Rel: r.rel}
+		k := edgeKey{edge.ToKind, edge.To, edge.Rel}
 		if seen[k] {
 			continue
 		}
@@ -567,27 +604,57 @@ type refKey struct {
 	self bool
 }
 
-// parse extracts a note's refs, keeping only the first ref per (Kind,
-// normalized target): repeats and equivalent spellings resolve to the same
-// edge, and dropping them bounds memory and resolve work by distinct
-// targets, not by link count.
+// parse extracts a note's refs: the plain links of the whole content first,
+// then the typed ones from its relations. It keeps only the first ref per
+// (Kind, normalized target, relation): repeats and equivalent spellings
+// resolve to the same edge, and dropping them bounds memory and resolve work
+// by distinct targets, not by link count. A frontmatter over
+// markdown.MaxFrontmatterBytes is neither parsed nor read for relations.
 func parse(path, content string) *entry {
 	all := links.Extract(content)
-	refs := make([]links.Ref, 0, len(all))
-	seen := make(map[refKey]bool, len(all))
+	yamlStart, yamlEnd, blockEnd, hasFM := markdown.FrontmatterSpan(content)
+	bigFM := hasFM && yamlEnd-yamlStart > markdown.MaxFrontmatterBytes
+
+	refs := make([]ref, 0, len(all))
+	plain := make(map[refKey]int, len(all))
 	for _, r := range all {
 		k := refKey{r.Kind, targetOf(r), r.Target == ""}
-		if seen[k] {
+		inFM := hasFM && r.Offset < blockEnd
+		if i, ok := plain[k]; ok {
+			if !inFM {
+				refs[i].fmOnly = false
+			}
 			continue
 		}
-		seen[k] = true
-		refs = append(refs, r)
+		plain[k] = len(refs)
+		refs = append(refs, ref{Ref: r, fmOnly: inFM})
 	}
-	e := &entry{Note: Note{Path: path}, refs: refs}
-	if fm, _, err := markdown.ParseFrontmatter(content); err == nil && fm != nil {
-		e.Frontmatter = fm.Data
+	e := &entry{Note: Note{Path: path}}
+	if !bigFM {
+		if fm, _, err := markdown.ParseFrontmatter(content); err == nil && fm != nil {
+			e.Frontmatter = fm.Data
+		}
+		rels, _, _ := markdown.ParseRelations(content)
+		typed := map[typedKey]bool{}
+		for _, rel := range rels {
+			for _, r := range links.Extract(rel.Value) {
+				k := typedKey{refKey{r.Kind, targetOf(r), r.Target == ""}, rel.Name}
+				if typed[k] {
+					continue
+				}
+				typed[k] = true
+				refs = append(refs, ref{Ref: r, rel: rel.Name})
+			}
+		}
 	}
+	e.refs = refs
 	return e
+}
+
+// typedKey identifies typed refs that always resolve alike from one note.
+type typedKey struct {
+	refKey
+	rel string
 }
 
 func sortEdges(edges []Edge) {
@@ -599,7 +666,10 @@ func sortEdges(edges []Edge) {
 		if a.ToKind != b.ToKind {
 			return a.ToKind < b.ToKind
 		}
-		return a.To < b.To
+		if a.To != b.To {
+			return a.To < b.To
+		}
+		return a.Rel < b.Rel
 	})
 }
 
@@ -644,9 +714,10 @@ func (ix *Index) NotePaths() []string {
 }
 
 // RefSets returns, without refreshing, every indexed note path and every
-// attachment path, both sorted, and each note's refs as parsed: one ref per
-// distinct (kind, normalized target), the first occurrence. Every note has
-// an entry in refs, empty when it has no links. All of it is a copy.
+// attachment path, both sorted, and each note's refs: one ref per distinct
+// (kind, normalized target), the first occurrence, whether it is a plain link
+// or inside a relation. Every note has an entry in refs, empty when it has no
+// links. All of it is a copy.
 func (ix *Index) RefSets() (notes, attachments []string, refs map[string][]links.Ref) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
@@ -654,7 +725,17 @@ func (ix *Index) RefSets() (notes, attachments []string, refs map[string][]links
 	refs = make(map[string][]links.Ref, len(ix.notes))
 	for p, e := range ix.notes {
 		notes = append(notes, p)
-		refs[p] = append([]links.Ref{}, e.refs...)
+		list := make([]links.Ref, 0, len(e.refs))
+		seen := make(map[refKey]bool, len(e.refs))
+		for _, r := range e.refs {
+			k := refKey{r.Kind, targetOf(r.Ref), r.Target == ""}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			list = append(list, r.Ref)
+		}
+		refs[p] = list
 	}
 	attachments = make([]string, 0, len(ix.atts))
 	for p := range ix.atts {

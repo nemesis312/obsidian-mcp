@@ -48,6 +48,7 @@ type backlinkJSON struct {
 	From      string `json:"from"`
 	Kind      string `json:"kind"`
 	Ambiguous bool   `json:"ambiguous"`
+	Relation  string `json:"relation,omitempty"`
 }
 
 type outLinkJSON struct {
@@ -55,6 +56,7 @@ type outLinkJSON struct {
 	ToKind    string `json:"to_kind"`
 	Kind      string `json:"kind"`
 	Ambiguous bool   `json:"ambiguous"`
+	Relation  string `json:"relation,omitempty"`
 }
 
 type nodeJSON struct {
@@ -68,6 +70,7 @@ type edgeJSON struct {
 	ToKind    string `json:"to_kind"`
 	Kind      string `json:"kind"`
 	Ambiguous bool   `json:"ambiguous"`
+	Relation  string `json:"relation,omitempty"`
 }
 
 // jsonResult marshals v compactly as the tool's text result.
@@ -107,7 +110,7 @@ func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
 
 		backlinks := make([]backlinkJSON, 0, len(edges))
 		for _, e := range edges {
-			backlinks = append(backlinks, backlinkJSON{From: e.From, Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous})
+			backlinks = append(backlinks, backlinkJSON{From: e.From, Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous, Relation: e.Rel})
 		}
 		return jsonResult(struct {
 			Path      string         `json:"path"`
@@ -145,7 +148,7 @@ func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
 
 		out := make([]outLinkJSON, 0, len(edges))
 		for _, e := range edges {
-			out = append(out, outLinkJSON{To: e.To, ToKind: nodeKindName(e.ToKind), Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous})
+			out = append(out, outLinkJSON{To: e.To, ToKind: nodeKindName(e.ToKind), Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous, Relation: e.Rel})
 		}
 		return jsonResult(struct {
 			Path  string        `json:"path"`
@@ -234,7 +237,7 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 		}
 		edges := make([]edgeJSON, 0, len(gedges))
 		for _, e := range gedges {
-			edges = append(edges, edgeJSON{From: e.From, To: e.To, ToKind: nodeKindName(e.ToKind), Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous})
+			edges = append(edges, edgeJSON{From: e.From, To: e.To, ToKind: nodeKindName(e.ToKind), Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous, Relation: e.Rel})
 		}
 		return jsonResult(struct {
 			Nodes     []nodeJSON `json:"nodes"`

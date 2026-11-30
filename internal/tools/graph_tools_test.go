@@ -180,3 +180,55 @@ func TestGraphToolsNotFound(t *testing.T) {
 		}
 	}
 }
+
+func TestRelationFieldInOutgoingAndBacklinks(t *testing.T) {
+	e := newEnv(t)
+	e.write("A.md", "---\nrelations:\n  supersedes: \"[[B]]\"\n---\nBody [[B]] and [[C]].\n")
+	e.write("B.md", "")
+	e.write("C.md", "")
+
+	check := func(tool string, args map[string]any, listKey, wantTarget string, wantEdges int) {
+		t.Helper()
+		text, isErr := e.call(tool, args)
+		if isErr {
+			t.Fatalf("%s: %s", tool, text)
+		}
+		var res map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &res); err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, text)
+		}
+		var items []map[string]any
+		if err := json.Unmarshal(res[listKey], &items); err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, text)
+		}
+		typed, plain := 0, 0
+		for _, it := range items {
+			if wantTarget != "" && it["to"] != wantTarget && it["from"] != wantTarget {
+				continue
+			}
+			if r, ok := it["relation"]; ok {
+				if r != "supersedes" {
+					t.Errorf("%s: relation = %v, want supersedes", tool, r)
+				}
+				typed++
+			} else {
+				plain++
+			}
+		}
+		if typed != 1 || plain != 1 {
+			t.Errorf("%s: %d typed and %d plain edges to %q, want 1 and 1: %s", tool, typed, plain, wantTarget, text)
+		}
+		if len(items) != wantEdges {
+			t.Errorf("%s: %d items, want %d: %s", tool, len(items), wantEdges, text)
+		}
+	}
+	check("get_outgoing_links", map[string]any{"path": "A.md"}, "links", "B.md", 3)
+	check("get_backlinks", map[string]any{"path": "B.md"}, "backlinks", "A.md", 2)
+	check("get_link_graph", map[string]any{}, "edges", "B.md", 3)
+
+	// A plain link has no relation key at all.
+	text, _ := e.call("get_outgoing_links", map[string]any{"path": "A.md"})
+	if !strings.Contains(text, `{"to":"C.md","to_kind":"note","kind":"wikilink","ambiguous":false}`) {
+		t.Errorf("plain edge changed shape: %s", text)
+	}
+}
