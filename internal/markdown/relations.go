@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -64,10 +65,7 @@ func normalizeRelationName(s string) (name, reason string) {
 // included) and content[blockEnd:] is what follows the closing delimiter's
 // line. ok is false when there is no closed frontmatter.
 func FrontmatterSpan(content string) (yamlStart, yamlEnd, blockEnd int, ok bool) {
-	pos := 0
-	if strings.HasPrefix(content, bom) {
-		pos = len(bom)
-	}
+	pos := len(content) - len(stripBOM(content))
 	line, next, more := nextLine(content, pos)
 	if strings.TrimSpace(line) != frontmatterDelimiter || !more {
 		return 0, 0, 0, false
@@ -157,7 +155,12 @@ func parseRelationsYAML(text string) (r parsedRelations) {
 		return r
 	}
 	if err := checkYAMLNode(&doc); err != nil {
-		r.issues = []RelationIssue{{"frontmatter", err.Error()}}
+		reason := "invalid YAML"
+		var fe *frontmatterError
+		if errors.As(err, &fe) {
+			reason = fe.Reason
+		}
+		r.issues = []RelationIssue{{"frontmatter", reason}}
 		return r
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {

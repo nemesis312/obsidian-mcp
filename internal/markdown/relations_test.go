@@ -181,11 +181,15 @@ func TestRelationsYAMLAliasBomb(t *testing.T) {
 	if d := time.Since(start); d > limit(100*time.Millisecond) {
 		t.Errorf("alias bomb took %v, want under 100ms", d)
 	}
-	if len(rels) != 1 || rels[0].Name != "ok" {
-		t.Errorf("rels = %v, want only ok", rels)
+	// The bomb is refused as a whole: its cost is charged per alias use.
+	if len(rels) != 0 || len(issues) != 1 || issues[0].Key != "frontmatter" {
+		t.Errorf("bomb: rels = %v, issues = %v; want the frontmatter refused", rels, issues)
 	}
-	if len(issues) < 3 {
-		t.Errorf("want an issue for each alias, got %v", issues)
+
+	// Small aliases inside relations are skipped one by one.
+	rels, _, issues = markdown.ParseRelations(note("x: &a [z]", "relations:", "  bomb: *a", `  ok: "[[A]]"`, "  list: [*a, *a]", "  deep:", "    - *a"))
+	if len(rels) != 1 || rels[0].Name != "ok" || len(issues) != 4 {
+		t.Errorf("small aliases: rels = %v, issues = %v; want only ok and 4 issues", rels, issues)
 	}
 
 	// An alias as the whole relations value, and as a name's value.

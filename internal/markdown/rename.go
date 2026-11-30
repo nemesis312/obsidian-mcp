@@ -108,6 +108,17 @@ func (r *TagRenamer) renameText(text string) string {
 // the body. It returns the new content and whether anything changed. Text that
 // is not modified is preserved byte for byte.
 func (r *TagRenamer) RenameNote(content string) (string, bool, error) {
+	// One leading BOM is not part of the first line, as in ParseFrontmatter;
+	// it is kept as it is.
+	rest := stripBOM(content)
+	out, changed, err := r.renameNote(rest)
+	if err != nil || !changed {
+		return content, false, err
+	}
+	return content[:len(content)-len(rest)] + out, true, nil
+}
+
+func (r *TagRenamer) renameNote(content string) (string, bool, error) {
 	lines := strings.Split(content, "\n")
 
 	if strings.TrimSpace(lines[0]) != frontmatterDelimiter {
@@ -127,7 +138,11 @@ func (r *TagRenamer) RenameNote(content string) (string, bool, error) {
 	}
 
 	fmLines := lines[1:end]
-	newFM, fmChanged, err := r.renameFrontmatter(strings.Join(fmLines, "\n"))
+	fmRaw := strings.Join(fmLines, "\n")
+	if err := checkFrontmatterSize(len(fmRaw)); err != nil {
+		return content, false, err
+	}
+	newFM, fmChanged, err := r.renameFrontmatter(fmRaw)
 	if err != nil {
 		return content, false, err
 	}

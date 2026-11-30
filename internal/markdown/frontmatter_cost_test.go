@@ -52,6 +52,31 @@ func nestedNote(maps, keys int) string {
 	return b.String()
 }
 
+func aliasLines(n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "c%d: *l\n", i)
+	}
+	return b.String()
+}
+
+// aliasNote has one anchored mapping of keys keys (keys with a long common
+// prefix, as in a flow mapping) and uses of it written by use(i).
+func aliasNote(keys, uses int, use func(i int) string) string {
+	var b strings.Builder
+	b.WriteString("---\nbase: &a {")
+	for i := 0; i < keys; i++ {
+		fmt.Fprintf(&b, "pppppppppppppppppppp%05d: 1, ", i)
+	}
+	b.WriteString("}\n")
+	for i := 0; i < uses; i++ {
+		b.WriteString(use(i))
+		b.WriteString("\n")
+	}
+	b.WriteString("---\nbody\n")
+	return b.String()
+}
+
 // A frontmatter under 256 KiB must never make parsing slow. yaml.v3 checks
 // duplicate keys in quadratic time, and much slower when they do repeat.
 func TestParseFrontmatterBoundedCost(t *testing.T) {
@@ -66,9 +91,26 @@ func TestParseFrontmatterBoundedCost(t *testing.T) {
 		{"20000 distinct block keys", blockNote(20000), true},
 		{"12 maps of 2000 keys", nestedNote(12, 2000), true},
 		{"nested repeated keys", "---\na:\n  b: {c: 1, c: 2}\n---\n", true},
-		{"worst accepted: 4900 block keys", blockNote(4900), false},
-		{"worst accepted: 5 maps of 2000 keys", nestedNote(5, 2000), false},
+		{"4900 keys aliased 100 times", aliasNote(4900, 100, func(i int) string { return fmt.Sprintf("c%d: *a", i) }), true},
+		{"4900 keys merged 100 times", aliasNote(4900, 100, func(i int) string { return fmt.Sprintf("c%d: {<<: *a}", i) }), true},
+		{"4900 keys merged by list 100 times", aliasNote(4900, 100, func(i int) string { return fmt.Sprintf("c%d: {<<: [*a, *a]}", i) }), true},
+		{"3000 keys aliased 200 times", aliasNote(3000, 200, func(i int) string { return fmt.Sprintf("c%d: *a", i) }), true},
+		{"1000 keys aliased 240 times", aliasNote(1000, 240, func(i int) string { return fmt.Sprintf("c%d: *a", i) }), true},
+		{"alias of an alias", aliasNote(3000, 40, func(i int) string {
+			if i == 0 {
+				return "b0: &b0 *a"
+			}
+			return fmt.Sprintf("b%d: &b%d *b%d", i, i, i-1)
+		}), true},
+		{"self-containing anchor", "---\na: &x [*x]\n---\n", true},
+		{"long anchored list aliased 100 times", "---\nl: &l [" + strings.Repeat("1, ", 20000) + "]\n" + aliasLines(100) + "---\n", true},
+		{"worst accepted: 3900 block keys", blockNote(3900), false},
+		{"worst accepted: 2600 keys aliased once", aliasNote(2600, 1, func(i int) string { return "c: *a" }), false},
+		{"worst accepted: 1300 keys aliased 6 times", aliasNote(1300, 6, func(i int) string { return fmt.Sprintf("c%d: *a", i) }), false},
+		{"worst accepted: 4900 block keys", blockNote(4900), true},
+		{"worst accepted: 3 maps of 2000 keys", nestedNote(3, 2000), false},
 		{"legit: 200 keys", blockNote(200), false},
+		{"legit: small anchors and merges", "---\ndefaults: &d {a: 1}\nx: *d\ny: {<<: *d, b: 2}\nz:\n  <<: [*d]\n  c: 3\ntags: &t [a, b]\nalso: *t\n---\n", false},
 		{"legit: lists and maps", "---\ntags: [a, b]\nrelations:\n  supersedes: [\"[[A]]\"]\nnested:\n  x: {y: [1, 2, {z: 3}]}\n---\n", false},
 	}
 	for _, tt := range tests {
@@ -150,5 +192,104 @@ func TestUpdateFrontmatterKeepsBOM(t *testing.T) {
 	}
 	if !strings.HasPrefix(got, bom+"---\n") || strings.Count(got, bom) != 1 || !strings.HasSuffix(got, "---\nbody\n") {
 		t.Errorf("without frontmatter: %q", got)
+	}
+}
+
+func TestParseFrontmatterAliasesStillWork(t *testing.T) {
+	fm, _, err := markdown.ParseFrontmatter("---\ndefaults: &d {a: 1}\nx: *d\ny: {<<: *d, b: 2}\ntags: &t [a, b]\nalso: *t\n---\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	x, _ := fm.Data["x"].(map[string]interface{})
+	y, _ := fm.Data["y"].(map[string]interface{})
+	if x["a"] != 1 || y["a"] != 1 || y["b"] != 2 {
+		t.Errorf("aliases not expanded: x=%v y=%v", x, y)
+	}
+}
+
+func TestParseFrontmatterErrorTexts(t *testing.T) {
+	_, _, err := markdown.ParseFrontmatter("---\ntitle: x\na: 1\nb: 2\na: 3\n---\n")
+	if err == nil || !strings.Contains(err.Error(), `line 4: mapping key "a" already defined at line 2`) {
+		t.Errorf("duplicate key error = %v", err)
+	}
+	long := strings.Repeat("k", 500)
+	_, _, err = markdown.ParseFrontmatter("---\n" + long + ": 1\n" + long + ": 2\n---\n")
+	if err == nil || len(err.Error()) > 200 || !strings.Contains(err.Error(), "already defined at line 1") {
+		t.Errorf("long key error = %v", err)
+	}
+	_, _, err = markdown.ParseFrontmatter("---\n\"a\\tb\\u0001\": 1\n\"a\\tb\\u0001\": 2\n---\n")
+	if err == nil || strings.ContainsAny(err.Error(), "\t\x01") {
+		t.Errorf("control characters in the error: %q", err)
+	}
+	_, _, err = markdown.ParseFrontmatter(blockNote(20000))
+	if err == nil || !strings.Contains(err.Error(), "too many keys") {
+		t.Errorf("budget error = %v", err)
+	}
+}
+
+func TestParseFrontmatterSizeLimit(t *testing.T) {
+	big := "---\npad: " + strings.Repeat("a", markdown.MaxFrontmatterBytes) + "\n---\nbody\n"
+	fm, _, err := markdown.ParseFrontmatter(big)
+	if err == nil || fm != nil || !strings.Contains(err.Error(), "too large") {
+		t.Fatalf("ParseFrontmatter(big) = %v, %v", fm, err)
+	}
+	if _, err := markdown.UpdateFrontmatter(big, map[string]interface{}{"a": 1}); err == nil {
+		t.Errorf("UpdateFrontmatter must refuse an oversized frontmatter, not strip it")
+	}
+	small := "---\npad: " + strings.Repeat("a", 1000) + "\n---\nbody\n"
+	if _, _, err := markdown.ParseFrontmatter(small); err != nil {
+		t.Errorf("small frontmatter: %v", err)
+	}
+}
+
+func TestTwoBOMs(t *testing.T) {
+	const bom = "\ufeff"
+	two := bom + bom + "---\ntitle: T\n---\nbody\n"
+	if fm, body, err := markdown.ParseFrontmatter(two); fm != nil || err != nil || body != two {
+		t.Errorf("ParseFrontmatter(two BOMs) = %v, %q, %v; want no frontmatter", fm, body, err)
+	}
+	if markdown.HasFrontmatter(two) {
+		t.Errorf("HasFrontmatter(two BOMs) = true")
+	}
+	if _, _, _, ok := markdown.FrontmatterSpan(two); ok {
+		t.Errorf("FrontmatterSpan(two BOMs) ok")
+	}
+	got, err := markdown.UpdateFrontmatter(two, map[string]interface{}{"a": 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Treated as a note without frontmatter: a new block goes first, after
+	// the first BOM, and every original byte is still there.
+	want := bom + "---\na: 1\n---\n" + bom + "---\ntitle: T\n---\nbody\n"
+	if got != want {
+		t.Errorf("UpdateFrontmatter(two BOMs) = %q, want %q", got, want)
+	}
+}
+
+func TestRenameNoteBOM(t *testing.T) {
+	const bom = "\ufeff"
+	r := markdown.NewTagRenamer("foo", "bar")
+	got, changed, err := r.RenameNote(bom + "---\ntitle: A\ntags: [foo]\n---\nbody #foo\n")
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if !strings.HasPrefix(got, bom+"---\n") || strings.Count(got, bom) != 1 ||
+		!strings.Contains(got, "bar") || strings.Contains(got, "foo") || !strings.HasSuffix(got, "body #bar\n") {
+		t.Errorf("RenameNote(BOM note) = %q", got)
+	}
+	// Byte-exact when only the body changes.
+	got, _, _ = r.RenameNote(bom + "---\ntitle: A\n---\nbody #foo\n")
+	if got != bom+"---\ntitle: A\n---\nbody #bar\n" {
+		t.Errorf("body-only rename = %q", got)
+	}
+	// A note without frontmatter keeps its BOM.
+	got, _, _ = r.RenameNote(bom + "#foo\n")
+	if got != bom+"#bar\n" {
+		t.Errorf("no frontmatter = %q", got)
+	}
+	// An oversized frontmatter is refused, not rewritten.
+	big := "---\npad: " + strings.Repeat("a", markdown.MaxFrontmatterBytes) + "\ntags: [foo]\n---\nbody\n"
+	if out, changed, err := r.RenameNote(big); err == nil || changed || out != big {
+		t.Errorf("oversized: changed=%v err=%v", changed, err)
 	}
 }
