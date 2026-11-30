@@ -38,6 +38,28 @@ func scale(d time.Duration) time.Duration {
 	return d
 }
 
+// rl parses a relation or panics.
+func rl(s string) index.Relation {
+	r, err := index.ParseRelation(s)
+	if err != nil {
+		panic(err)
+	}
+	return r
+}
+
+// nbr is Neighbors with the pre-fix result shape: the items and whether the
+// visit limit was hit.
+func nbr(ix *index.Index, path string, o index.NeighborOptions) ([]index.Neighbor, bool) {
+	r := ix.Neighbors(path, o)
+	return r.Items, r.VisitCapped
+}
+
+// exp is Expand with the nodes, edges and their count.
+func exp(ix *index.Index, seeds []index.Seed, o index.ExpandOptions) ([]index.Reached, []index.Edge, int) {
+	r := ix.Expand(seeds, o)
+	return r.Nodes, r.Edges, len(r.Nodes)
+}
+
 func nbrs(items []index.Neighbor) []string {
 	out := make([]string, 0, len(items))
 	for _, n := range items {
@@ -71,7 +93,7 @@ func TestNeighborsDepthAndDirection(t *testing.T) {
 		{"both2", index.NeighborOptions{Depth: 2}, []string{"b.md@1<a.md", "c.md@1<a.md", "e.md@1<a.md", "d.md@2<b.md", "f.md@2<e.md"}},
 	}
 	for _, c := range cases {
-		items, capped := ix.Neighbors("a.md", c.o)
+		items, capped := nbr(ix, "a.md", c.o)
 		if capped {
 			t.Errorf("%s: capped", c.name)
 		}
@@ -80,17 +102,17 @@ func TestNeighborsDepthAndDirection(t *testing.T) {
 		}
 	}
 	// Forward says whether Via links to the node.
-	items, _ := ix.Neighbors("a.md", index.NeighborOptions{})
+	items, _ := nbr(ix, "a.md", index.NeighborOptions{})
 	for _, n := range items {
 		if want := n.Path != "e.md"; n.Forward != want {
 			t.Errorf("%s Forward = %v, want %v", n.Path, n.Forward, want)
 		}
 	}
 	// The start note is found by any spelling Canonical accepts.
-	if items, _ := ix.Neighbors("A", index.NeighborOptions{Direction: index.DirOut}); len(items) != 2 {
+	if items, _ := nbr(ix, "A", index.NeighborOptions{Direction: index.DirOut}); len(items) != 2 {
 		t.Errorf("Neighbors(\"A\") = %v", nbrs(items))
 	}
-	if items, capped := ix.Neighbors("nope.md", index.NeighborOptions{}); items != nil || capped {
+	if items, capped := nbr(ix, "nope.md", index.NeighborOptions{}); items != nil || capped {
 		t.Errorf("unknown note = %v, %v", items, capped)
 	}
 }
@@ -100,7 +122,7 @@ func TestNeighborsViaIsSmallestNearestParent(t *testing.T) {
 	ix := graphOf(t, map[string]string{
 		"s.md": wl("m", "n"), "m.md": wl("z"), "n.md": wl("z"), "z.md": "",
 	})
-	items, _ := ix.Neighbors("s.md", index.NeighborOptions{Direction: index.DirOut, Depth: 2})
+	items, _ := nbr(ix, "s.md", index.NeighborOptions{Direction: index.DirOut, Depth: 2})
 	want := []string{"m.md@1<s.md", "n.md@1<s.md", "z.md@2<m.md"}
 	if got := nbrs(items); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %v, want %v", got, want)
@@ -118,7 +140,7 @@ func relNotes() map[string]string {
 func TestNeighborsRelationFilter(t *testing.T) {
 	ix := graphOf(t, relNotes())
 	get := func(rel string, dir index.Direction) []string {
-		items, _ := ix.Neighbors("a.md", index.NeighborOptions{Direction: dir, Relation: rel})
+		items, _ := nbr(ix, "a.md", index.NeighborOptions{Direction: dir, Relation: rl(rel)})
 		var out []string
 		for _, n := range items {
 			out = append(out, n.Path)
@@ -150,7 +172,7 @@ func TestNeighborsLinksToExcludesTypedOnly(t *testing.T) {
 		"b.md": "", "e.md": "",
 	})
 	paths := func(rel string) []string {
-		items, _ := ix.Neighbors("a.md", index.NeighborOptions{Direction: index.DirOut, Relation: rel})
+		items, _ := nbr(ix, "a.md", index.NeighborOptions{Direction: index.DirOut, Relation: rl(rel)})
 		var out []string
 		for _, n := range items {
 			out = append(out, n.Path)
@@ -162,7 +184,7 @@ func TestNeighborsLinksToExcludesTypedOnly(t *testing.T) {
 			t.Errorf("relation %q = %v, want %v", rel, got, want)
 		}
 	}
-	nodes, _, _ := ix.Expand([]index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Relation: "links_to"})
+	nodes, _, _ := exp(ix, []index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Relation: rl("links_to")})
 	if len(nodes) != 2 || nodes[1].Path != "b.md" {
 		t.Errorf("Expand links_to = %+v", nodes)
 	}
@@ -170,7 +192,7 @@ func TestNeighborsLinksToExcludesTypedOnly(t *testing.T) {
 
 func TestNeighborsMultipleRelations(t *testing.T) {
 	ix := graphOf(t, relNotes())
-	items, _ := ix.Neighbors("a.md", index.NeighborOptions{Direction: index.DirOut})
+	items, _ := nbr(ix, "a.md", index.NeighborOptions{Direction: index.DirOut})
 	if len(items) != 2 || items[0].Path != "b.md" {
 		t.Fatalf("items = %v", nbrs(items))
 	}
@@ -186,7 +208,7 @@ func TestNeighborsCycleAndSelfLink(t *testing.T) {
 	ix := graphOf(t, map[string]string{
 		"a.md": wl("a", "b"), "b.md": wl("a", "c"), "c.md": wl("a", "b"),
 	})
-	items, capped := ix.Neighbors("a.md", index.NeighborOptions{Depth: 10})
+	items, capped := nbr(ix, "a.md", index.NeighborOptions{Depth: 10})
 	if capped {
 		t.Error("capped")
 	}
@@ -200,7 +222,7 @@ func TestNeighborsGhostAndAttachmentAtDepthOne(t *testing.T) {
 	ix := graphOf(t, map[string]string{
 		"a.md": wl("b", "Ghost") + "![[img.png]]", "b.md": wl("Ghost2") + "![[img2.png]]",
 	}, "img.png", "img2.png")
-	items, _ := ix.Neighbors("a.md", index.NeighborOptions{Direction: index.DirOut, Depth: 3})
+	items, _ := nbr(ix, "a.md", index.NeighborOptions{Direction: index.DirOut, Depth: 3})
 	type k struct {
 		p string
 		n index.NodeKind
@@ -218,7 +240,7 @@ func TestNeighborsGhostAndAttachmentAtDepthOne(t *testing.T) {
 	}
 	// From b, its own ghost and attachment are depth 1, and a is reached by the
 	// link in; a's ghost and attachment would be depth 2 and are left out.
-	items, _ = ix.Neighbors("b.md", index.NeighborOptions{Depth: 2})
+	items, _ = nbr(ix, "b.md", index.NeighborOptions{Depth: 2})
 	if g, want := nbrs(items), []string{"a.md@1<b.md", "ghost2@1<b.md", "img2.png@1<b.md"}; !reflect.DeepEqual(g, want) {
 		t.Errorf("from b = %v, want %v", g, want)
 	}
@@ -242,7 +264,7 @@ func spokes() int {
 func TestNeighborsHubBounded(t *testing.T) {
 	ix := graphOf(t, hubNotes(spokes()))
 	start := time.Now()
-	items, capped := ix.Neighbors("hub.md", index.NeighborOptions{Direction: index.DirIn, MaxVisit: 10_000})
+	items, capped := nbr(ix, "hub.md", index.NeighborOptions{Direction: index.DirIn, MaxVisit: 10_000})
 	elapsed := time.Since(start)
 	if !capped || len(items) != 10_000 {
 		t.Fatalf("len = %d, capped = %v; want 10000, true", len(items), capped)
@@ -255,12 +277,12 @@ func TestNeighborsHubBounded(t *testing.T) {
 		t.Errorf("first %s last %s", items[0].Path, items[9999].Path)
 	}
 	// Deterministic.
-	again, _ := ix.Neighbors("hub.md", index.NeighborOptions{Direction: index.DirIn, MaxVisit: 10_000})
+	again, _ := nbr(ix, "hub.md", index.NeighborOptions{Direction: index.DirIn, MaxVisit: 10_000})
 	if !reflect.DeepEqual(items, again) {
 		t.Error("two calls differ")
 	}
 	// A spoke sees the hub, and at depth 2 only the visit cap stops the rest.
-	items, capped = ix.Neighbors("s000000.md", index.NeighborOptions{Depth: 2, MaxVisit: 100})
+	items, capped = nbr(ix, "s000000.md", index.NeighborOptions{Depth: 2, MaxVisit: 100})
 	if !capped || len(items) != 100 {
 		t.Errorf("depth 2 from a spoke: len = %d, capped = %v", len(items), capped)
 	}
@@ -277,9 +299,9 @@ func TestNeighborsChainDepthIsIterative(t *testing.T) {
 		notes[fmt.Sprintf("c%05d.md", i)] = body
 	}
 	ix := graphOf(t, notes)
-	items, capped := ix.Neighbors("c00000.md", index.NeighborOptions{Direction: index.DirOut, Depth: 10_000})
-	// Depth is clamped to 10, so a deep request cannot walk the whole chain.
-	if capped || len(items) != 10 {
+	items, capped := nbr(ix, "c00000.md", index.NeighborOptions{Direction: index.DirOut, Depth: 10_000})
+	// Depth is clamped to MaxNeighborDepth, so a deep request cannot walk the whole chain.
+	if capped || len(items) != index.MaxNeighborDepth {
 		t.Errorf("len = %d, capped = %v", len(items), capped)
 	}
 }
@@ -297,7 +319,7 @@ func pathStr(r index.PathResult) string {
 		if !s.Forward {
 			arrow = "<-"
 		}
-		if s.Relation != "" {
+		if s.Relation != index.RelLinksTo {
 			arrow += "[" + s.Relation + "]"
 		}
 		parts = append(parts, arrow, s.To)
@@ -368,13 +390,13 @@ func TestShortestPathRelationFilter(t *testing.T) {
 	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{})); got != "a.md -> b.md" {
 		t.Errorf("unfiltered = %s", got)
 	}
-	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: "supersedes"})); got != "a.md ->[supersedes] c.md ->[supersedes] b.md" {
+	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: rl("supersedes")})); got != "a.md ->[supersedes] c.md ->[supersedes] b.md" {
 		t.Errorf("supersedes = %s", got)
 	}
-	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: "links_to"})); got != "a.md -> b.md" {
+	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: rl("links_to")})); got != "a.md -> b.md" {
 		t.Errorf("links_to = %s", got)
 	}
-	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: "blocks"})); got != "!disconnected" {
+	if got := pathStr(ix.ShortestPath("a.md", "b.md", index.PathOptions{Relation: rl("blocks")})); got != "!disconnected" {
 		t.Errorf("blocks = %s", got)
 	}
 }
@@ -456,7 +478,7 @@ func TestExpandBudgetOrderInputs(t *testing.T) {
 		"s1.md": wl("x"), "s2.md": "",
 		"x.md": "---\nrelations:\n  blocks: \"[[y]]\"\n---\n", "y.md": "",
 	})
-	nodes, edges, visited := ix.Expand([]index.Seed{{"s2.md", 1}, {"s1.md", 2}}, index.ExpandOptions{Depth: 3})
+	nodes, edges, visited := exp(ix, []index.Seed{{"s2.md", 1}, {"s1.md", 2}}, index.ExpandOptions{Depth: 3})
 	var got []string
 	for _, n := range nodes {
 		got = append(got, fmt.Sprintf("%s d%d %.2f", n.Path, n.Depth, n.Score))
@@ -465,7 +487,7 @@ func TestExpandBudgetOrderInputs(t *testing.T) {
 	if !reflect.DeepEqual(got, want) || visited != 4 {
 		t.Errorf("nodes = %v (visited %d), want %v", got, visited, want)
 	}
-	if x := nodes[2]; x.Via != "s1.md" || !x.Forward || x.Relation != "" {
+	if x := nodes[2]; x.Via != "s1.md" || !x.Forward || x.Relation != index.RelLinksTo {
 		t.Errorf("x = %+v", x)
 	}
 	if y := nodes[3]; y.Via != "x.md" || !y.Forward || y.Relation != "blocks" {
@@ -478,7 +500,7 @@ func TestExpandBudgetOrderInputs(t *testing.T) {
 
 func TestExpandSeedsAreDedupedAndCanonical(t *testing.T) {
 	ix := smallGraph(t)
-	nodes, _, _ := ix.Expand([]index.Seed{{"A", 1}, {"a.md", 5}, {"nope.md", 9}, {"f.md", 0.5}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut})
+	nodes, _, _ := exp(ix, []index.Seed{{"A", 1}, {"a.md", 5}, {"nope.md", 9}, {"f.md", 0.5}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut})
 	var got []string
 	for _, n := range nodes {
 		got = append(got, n.Path)
@@ -504,13 +526,8 @@ func TestExpandFanOutRanking(t *testing.T) {
 	notes["w1.md"] = wl("n10", "n11")
 	notes["w2.md"] = wl("n10")
 	ix := graphOf(t, notes)
-	score := func(p string) float64 {
-		if p == "n29.md" {
-			return 9
-		}
-		return 0
-	}
-	nodes, edges, _ := ix.Expand([]index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, FanOut: 4, Direction: index.DirOut, Score: score})
+	scores := map[string]float64{"n29.md": 9}
+	nodes, edges, _ := exp(ix, []index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, FanOut: 4, Direction: index.DirOut, Scores: scores})
 	var got []string
 	for _, n := range nodes[1:] {
 		got = append(got, n.Path)
@@ -536,7 +553,7 @@ func TestExpandFanOutRanking(t *testing.T) {
 func TestExpandHubFanOutAndMaxVisit(t *testing.T) {
 	ix := graphOf(t, hubNotes(spokes()))
 	start := time.Now()
-	nodes, edges, visited := ix.Expand([]index.Seed{{"hub.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 20})
+	nodes, edges, visited := exp(ix, []index.Seed{{"hub.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 20})
 	if elapsed := time.Since(start); elapsed > scale(500*time.Millisecond) {
 		t.Errorf("took %v", elapsed)
 	}
@@ -548,7 +565,7 @@ func TestExpandHubFanOutAndMaxVisit(t *testing.T) {
 		t.Errorf("hub More = %d, want %d", nodes[0].More, spokes()-20)
 	}
 	// MaxVisit is a hard limit, seeds included.
-	nodes, _, visited = ix.Expand([]index.Seed{{"hub.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 500, MaxVisit: 50})
+	nodes, _, visited = exp(ix, []index.Seed{{"hub.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 500, MaxVisit: 50})
 	if visited != 50 || len(nodes) != 50 {
 		t.Errorf("visited %d, want 50", visited)
 	}
@@ -556,9 +573,15 @@ func TestExpandHubFanOutAndMaxVisit(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		seeds = append(seeds, index.Seed{Path: fmt.Sprintf("s%06d.md", i), Score: float64(i)})
 	}
-	nodes, _, _ = ix.Expand(seeds, index.ExpandOptions{MaxVisit: 100})
-	if len(nodes) != 100 || nodes[0].Path != "s000299.md" {
-		t.Errorf("seeds are capped, best first: %d nodes, first %s", len(nodes), nodes[0].Path)
+	res := ix.Expand(seeds, index.ExpandOptions{MaxVisit: 100, Depth: 1})
+	var firstSeeds []string
+	for _, n := range res.Nodes {
+		if n.Depth == 0 {
+			firstSeeds = append(firstSeeds, n.Path)
+		}
+	}
+	if len(firstSeeds) != index.MaxExpandSeeds || firstSeeds[0] != "s000299.md" || firstSeeds[index.MaxExpandSeeds-1] != "s000275.md" || !res.VisitCapped {
+		t.Errorf("seeds are capped at %d, best first: got %d, first %s, capped %v", index.MaxExpandSeeds, len(firstSeeds), firstSeeds[0], res.VisitCapped)
 	}
 }
 
@@ -580,21 +603,35 @@ func TestExpandCliqueIsBounded(t *testing.T) {
 	const n, fan = 300, 20
 	ix := graphOf(t, cliqueNotes(n))
 	start := time.Now()
-	nodes, edges, visited := ix.Expand([]index.Seed{{"q000.md", 1}}, index.ExpandOptions{Depth: 3, FanOut: fan})
+	res := ix.Expand([]index.Seed{{"q000.md", 1}}, index.ExpandOptions{Depth: 3, FanOut: fan})
 	if elapsed := time.Since(start); elapsed > scale(time.Second) {
 		t.Errorf("took %v", elapsed)
 	}
-	if visited > n || len(nodes) != visited {
-		t.Errorf("visited %d", visited)
+	if len(res.Nodes) > n {
+		t.Errorf("%d nodes", len(res.Nodes))
 	}
-	// Every expanded note follows at most FanOut neighbors, each by at most
-	// one link out and one link in.
-	if limit := visited * fan * 2; len(edges) > limit || len(edges) >= n*(n-1)/2 {
-		t.Errorf("edges = %d, want at most %d", len(edges), limit)
+	if len(res.Edges) > 10_000 || len(res.Edges) >= n*(n-1) {
+		t.Errorf("edges = %d", len(res.Edges))
 	}
-	for _, nd := range nodes {
-		if nd.Depth < 3 && nd.More != n-1-fan {
-			t.Errorf("%s More = %d, want %d", nd.Path, nd.More, n-1-fan)
+	if res.Scanned > 100_000 {
+		t.Errorf("scanned %d edges, the budget is 100,000", res.Scanned)
+	}
+	for _, nd := range res.Nodes {
+		switch {
+		case nd.Path == "q000.md" && nd.More != n-1-fan:
+			t.Errorf("seed More = %d, want %d", nd.More, n-1-fan)
+		case nd.Depth == 3 && nd.More != 0:
+			t.Errorf("%s at the last depth has More %d", nd.Path, nd.More)
+		}
+	}
+	// Every edge joins two returned nodes.
+	have := map[string]bool{}
+	for _, nd := range res.Nodes {
+		have[nd.Path] = true
+	}
+	for _, e := range res.Edges {
+		if !have[e.From] || !have[e.To] {
+			t.Fatalf("edge %s -> %s leaves the result", e.From, e.To)
 		}
 	}
 }
@@ -611,14 +648,14 @@ func TestExpandIncludeTags(t *testing.T) {
 		notes[fmt.Sprintf("sm%d.md", i)] = "---\ntags: [small]\n---\n"
 	}
 	ix := graphOf(t, notes)
-	nodes, edges, _ := ix.Expand([]index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1})
+	nodes, edges, _ := exp(ix, []index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1})
 	if len(nodes) != 1 || len(edges) != 0 {
 		t.Fatalf("tag hops are off by default: %d nodes", len(nodes))
 	}
-	nodes, edges, _ = ix.Expand([]index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
+	nodes, edges, _ = exp(ix, []index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
 	var got []string
 	for _, n := range nodes[1:] {
-		if !n.ViaTag || n.Relation != "small" || n.Via != "seed.md" || n.Depth != 1 || n.Forward {
+		if n.ViaTag != "small" || n.Relation != "" || n.Via != "seed.md" || n.Depth != 1 || n.Forward {
 			t.Errorf("node = %+v", n)
 		}
 		if n.Score != index.TagHopFactor {
@@ -636,12 +673,12 @@ func TestExpandIncludeTags(t *testing.T) {
 	for i := 5; i < 24; i++ {
 		notes[fmt.Sprintf("sm%d.md", i)] = "---\ntags: [small]\n---\n"
 	}
-	nodes, _, _ = graphOf(t, notes).Expand([]index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
+	nodes, _, _ = exp(graphOf(t, notes), []index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
 	if len(nodes) != 4 {
 		t.Errorf("25 holders: %d nodes, want 4", len(nodes))
 	}
 	notes["sm99.md"] = "---\ntags: [small]\n---\n"
-	nodes, _, _ = graphOf(t, notes).Expand([]index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
+	nodes, _, _ = exp(graphOf(t, notes), []index.Seed{{"seed.md", 1}}, index.ExpandOptions{Depth: 1, IncludeTags: true})
 	if len(nodes) != 1 {
 		t.Errorf("26 holders: %d nodes, want 1", len(nodes))
 	}
@@ -649,11 +686,11 @@ func TestExpandIncludeTags(t *testing.T) {
 
 func TestExpandRelationAndDepth(t *testing.T) {
 	ix := graphOf(t, relNotes())
-	nodes, _, _ := ix.Expand([]index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut, Relation: "supersedes"})
+	nodes, _, _ := exp(ix, []index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut, Relation: rl("supersedes")})
 	if len(nodes) != 2 || nodes[1].Path != "b.md" || nodes[1].Relation != "supersedes" || nodes[1].Score != index.TypedHopFactor {
 		t.Errorf("nodes = %+v", nodes)
 	}
-	nodes, _, _ = ix.Expand([]index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut})
+	nodes, _, _ = exp(ix, []index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: 1, Direction: index.DirOut})
 	// b has a plain and a typed link: the typed one describes and scores it.
 	if len(nodes) != 3 || nodes[1].Path != "b.md" || nodes[1].Relation != "supersedes" || nodes[2].Score != index.PlainHopFactor {
 		t.Errorf("nodes = %+v", nodes)
@@ -661,7 +698,7 @@ func TestExpandRelationAndDepth(t *testing.T) {
 	// Depth limits the walk.
 	chain := graphOf(t, map[string]string{"a.md": wl("b"), "b.md": wl("c"), "c.md": wl("d"), "d.md": ""})
 	for depth, want := range map[int]int{1: 2, 2: 3, 3: 4} {
-		nodes, _, _ = chain.Expand([]index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: depth, Direction: index.DirOut})
+		nodes, _, _ = exp(chain, []index.Seed{{"a.md", 1}}, index.ExpandOptions{Depth: depth, Direction: index.DirOut})
 		if len(nodes) != want {
 			t.Errorf("depth %d: %d nodes, want %d", depth, len(nodes), want)
 		}
@@ -670,9 +707,9 @@ func TestExpandRelationAndDepth(t *testing.T) {
 
 func TestExpandIsDeterministic(t *testing.T) {
 	ix := graphOf(t, cliqueNotes(40))
-	first, firstEdges, _ := ix.Expand([]index.Seed{{"q003.md", 1}, {"q007.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 5})
+	first, firstEdges, _ := exp(ix, []index.Seed{{"q003.md", 1}, {"q007.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 5})
 	for i := 0; i < 20; i++ {
-		got, edges, _ := ix.Expand([]index.Seed{{"q003.md", 1}, {"q007.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 5})
+		got, edges, _ := exp(ix, []index.Seed{{"q003.md", 1}, {"q007.md", 1}}, index.ExpandOptions{Depth: 2, FanOut: 5})
 		if !reflect.DeepEqual(got, first) || !reflect.DeepEqual(edges, firstEdges) {
 			t.Fatalf("run %d differs", i)
 		}
@@ -686,7 +723,7 @@ func TestTraversalsOnOddGraphs(t *testing.T) {
 		"self.md": wl("self", "Ghost") + "![[p.png]]",
 		"ca.md":   wl("cb"), "cb.md": wl("ca"),
 	}, "p.png")
-	nodes, edges, _ := ix.Expand([]index.Seed{{"self.md", 1}, {"ca.md", 1}}, index.ExpandOptions{Depth: 5})
+	nodes, edges, _ := exp(ix, []index.Seed{{"self.md", 1}, {"ca.md", 1}}, index.ExpandOptions{Depth: 5})
 	if len(nodes) != 3 || len(edges) != 2 {
 		t.Errorf("nodes %v edges %v", nodes, edges)
 	}
@@ -722,13 +759,13 @@ func TestTraversalCostOnHostileGraphs(t *testing.T) {
 		}
 	}
 	check("neighbors hub both depth 3", func() {
-		items, capped := ix.Neighbors("hub.md", index.NeighborOptions{Depth: 3, MaxVisit: 10_000})
+		items, capped := nbr(ix, "hub.md", index.NeighborOptions{Depth: 3, MaxVisit: 10_000})
 		if len(items) != 10_000 || !capped {
 			t.Errorf("len %d capped %v", len(items), capped)
 		}
 	})
 	check("neighbors clique depth 3", func() {
-		items, _ := ix.Neighbors("q000.md", index.NeighborOptions{Depth: 3})
+		items, _ := nbr(ix, "q000.md", index.NeighborOptions{Depth: 3})
 		if len(items) != 299 {
 			t.Errorf("len %d", len(items))
 		}
@@ -744,7 +781,7 @@ func TestTraversalCostOnHostileGraphs(t *testing.T) {
 		}
 	})
 	check("expand from hub, clique and chain", func() {
-		nodes, edges, _ := ix.Expand([]index.Seed{{"hub.md", 3}, {"q001.md", 2}, {"ch00000.md", 1}}, index.ExpandOptions{Depth: 3, IncludeTags: true})
+		nodes, edges, _ := exp(ix, []index.Seed{{"hub.md", 3}, {"q001.md", 2}, {"ch00000.md", 1}}, index.ExpandOptions{Depth: 3, IncludeTags: true})
 		if len(nodes) > 2000 || len(edges) > 2000*20*2 {
 			t.Errorf("nodes %d edges %d", len(nodes), len(edges))
 		}

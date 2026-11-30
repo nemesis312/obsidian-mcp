@@ -1,6 +1,10 @@
 package index
 
-import "sort"
+import (
+	"sort"
+
+	"github.com/nemesis312/obsidian-mcp/internal/links"
+)
 
 // MaxUnresolvedSources is the most source notes an Unresolved entry lists.
 const MaxUnresolvedSources = 5
@@ -28,8 +32,10 @@ func (ix *Index) OrphansIn(s Scope) []string {
 type Unresolved struct {
 	// Target is the normalized key of the target ("ghost" for [[Ghost]] and
 	// [[ghost.md]] alike). Example is the first spelling found, in source path
-	// order: what the agent should write to create the page.
-	Target, Example string
+	// order, as the target text a person writes ("Ghost Two.md" for
+	// [x](Ghost%20Two.md)), without the link syntax, heading or alias: what
+	// the agent should create. Raw is the link as written in that note.
+	Target, Example, Raw string
 	// Links counts the edges to the target: one per source note and relation,
 	// so a note that links it plainly and through a relation counts twice.
 	Links int
@@ -64,7 +70,7 @@ func (ix *Index) UnresolvedTargets(s Scope) []Unresolved {
 			}
 			u := byTarget[ed.To]
 			if u == nil {
-				u = &Unresolved{Target: ed.To, Example: ed.Raw}
+				u = &Unresolved{Target: ed.To, Example: exampleOf(ed), Raw: ed.Raw}
 				byTarget[ed.To] = u
 			}
 			u.Links++
@@ -88,4 +94,13 @@ func (ix *Index) UnresolvedTargets(s Scope) []Unresolved {
 		return out[i].Target < out[j].Target
 	})
 	return out
+}
+
+// exampleOf returns the target text of a ghost edge's first link: its raw
+// text read again as a link, falling back to the key.
+func exampleOf(ed *Edge) string {
+	if refs := links.Extract(ed.Raw); len(refs) > 0 && refs[0].Target != "" {
+		return refs[0].Target
+	}
+	return ed.To
 }

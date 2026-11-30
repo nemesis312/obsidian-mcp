@@ -59,13 +59,13 @@ func TestUnresolvedGroupsByTarget(t *testing.T) {
 		t.Fatalf("got %+v, want 2 targets", got)
 	}
 	g := got[0]
-	if g.Target != "ghost" || g.Links != 11 || g.SourcesTotal != 11 || g.Example != "[[Ghost]]" {
+	if g.Target != "ghost" || g.Links != 11 || g.SourcesTotal != 11 || g.Example != "Ghost" || g.Raw != "[[Ghost]]" {
 		t.Errorf("ghost = %+v", g)
 	}
 	if want := []string{"a.md", "b.md", "c.md", "m0.md", "m1.md"}; !reflect.DeepEqual(g.Sources, want) {
 		t.Errorf("sources = %v, want %v", g.Sources, want)
 	}
-	if o := got[1]; o.Target != "other one" || o.Links != 1 || o.Example != "[[Other One]]" || !reflect.DeepEqual(o.Sources, []string{"a.md"}) {
+	if o := got[1]; o.Target != "other one" || o.Links != 1 || o.Example != "Other One" || !reflect.DeepEqual(o.Sources, []string{"a.md"}) {
 		t.Errorf("other = %+v", o)
 	}
 }

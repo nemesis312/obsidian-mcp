@@ -147,7 +147,7 @@ func BenchmarkNeighbors10k(b *testing.B) {
 	}
 	hub := st.Hubs[0]
 	o := index.NeighborOptions{Depth: 2, MaxVisit: 10_000}
-	items, _ := ix.Neighbors(hub, o)
+	items := ix.Neighbors(hub, o).Items
 	back, err := ix.Backlinks(hub)
 	if err != nil {
 		b.Fatal(err)
@@ -157,7 +157,7 @@ func BenchmarkNeighbors10k(b *testing.B) {
 	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		_, _ = ix.Neighbors(hub, o)
+		_ = ix.Neighbors(hub, o)
 	}
 }
 
@@ -184,10 +184,36 @@ func BenchmarkShortestPath10k(b *testing.B) {
 	}
 }
 
+// BenchmarkExpand10k grows seeds taken from the hubs of the vault, as
+// query_graph does at its caps: depth 3, fanout 50, 2,000 nodes, tag hops on.
+func BenchmarkExpand10k(b *testing.B) {
+	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
+	var seeds []index.Seed
+	for i, h := range st.Hubs {
+		if i == 5 {
+			break
+		}
+		seeds = append(seeds, index.Seed{Path: h, Score: float64(10 - i)})
+	}
+	paths := ix.NotePaths()
+	for i := 0; i < 15; i++ {
+		seeds = append(seeds, index.Seed{Path: paths[(i*997)%len(paths)], Score: 1})
+	}
+	o := index.ExpandOptions{Depth: 3, FanOut: 50, MaxVisit: 2000, IncludeTags: true}
+	res := ix.Expand(seeds, o)
+	if len(res.Nodes) < 500 || len(res.Edges) < 500 || res.Scanned == 0 {
+		b.Fatalf("expansion of the 10k vault looks empty: %d nodes, %d edges", len(res.Nodes), len(res.Edges))
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = ix.Expand(seeds, o)
+	}
+}
+
 func BenchmarkOverview10k(b *testing.B) {
 	ix, _, st, _ := benchIndex(b, bigNotes, bigFolders, true)
 	ov := ix.Overview(index.OverviewOptions{Top: 25})
-	if ov.Notes != bigNotes || ov.Orphans != st.Orphans || ov.Links < bigNotes || ov.TypedLinks == 0 ||
+	if ov.Notes != bigNotes || ov.Orphans != st.Orphans || ov.NoteLinks < bigNotes/2 || ov.TypedLinks == 0 ||
 		len(ov.Hubs) != 25 || len(ov.TopTags) == 0 || ov.UnresolvedTargets == 0 {
 		b.Fatalf("overview of the 10k vault looks empty: %+v", ov)
 	}
@@ -215,7 +241,7 @@ func BenchmarkGraphPage10k(b *testing.B) {
 	walk := func() (notes, edges int) {
 		after := ""
 		for {
-			p := ix.GraphPage(index.Scope{}, after, 500, 100)
+			p := ix.GraphPage(index.Scope{}, after, 500, 100, 5000)
 			notes += len(p.Notes)
 			edges += len(p.Edges)
 			if p.Next == "" {

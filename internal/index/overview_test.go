@@ -31,6 +31,8 @@ func brute(t *testing.T, ix *index.Index, attachments, top int) index.Overview {
 	nb := map[string]map[string]bool{}
 	in := map[string]map[string]bool{}
 	out := map[string]map[string]bool{}
+	atts := map[string]map[string]bool{}
+	pairs := map[[3]string]bool{}
 	add := func(m map[string]map[string]bool, k, v string) {
 		if m[k] == nil {
 			m[k] = map[string]bool{}
@@ -39,7 +41,6 @@ func brute(t *testing.T, ix *index.Index, attachments, top int) index.Overview {
 	}
 	rels := map[string]int{}
 	for _, e := range edges {
-		ov.Links++
 		hasOut[e.From] = true
 		if e.Rel != "" {
 			ov.TypedLinks++
@@ -48,14 +49,29 @@ func brute(t *testing.T, ix *index.Index, attachments, top int) index.Overview {
 		if e.ToKind == index.NodeNote && e.To != e.From {
 			hasIn[e.To] = true
 		}
-		if e.ToKind == index.NodeGhost || e.To == e.From {
+		if e.To == e.From && e.ToKind == index.NodeNote {
 			continue
 		}
-		add(nb, e.From, e.To)
-		add(out, e.From, e.To)
-		if e.ToKind == index.NodeNote {
+		pair := [3]string{fmt.Sprint(e.ToKind), e.From, e.To}
+		if !pairs[pair] {
+			pairs[pair] = true
+			switch e.ToKind {
+			case index.NodeNote:
+				ov.NoteLinks++
+			case index.NodeAttachment:
+				ov.AttachmentLinks++
+			case index.NodeGhost:
+				ov.UnresolvedLinks++
+			}
+		}
+		switch e.ToKind {
+		case index.NodeNote:
+			add(nb, e.From, e.To)
+			add(out, e.From, e.To)
 			add(nb, e.To, e.From)
 			add(in, e.To, e.From)
+		case index.NodeAttachment:
+			add(atts, e.From, e.To)
 		}
 	}
 	// A self-link makes the note linked: it is an outgoing edge.
@@ -64,7 +80,7 @@ func brute(t *testing.T, ix *index.Index, attachments, top int) index.Overview {
 			ov.Orphans++
 		}
 		if len(nb[p]) > 0 {
-			ov.Hubs = append(ov.Hubs, index.Hub{Path: p, Degree: len(nb[p]), In: len(in[p]), Out: len(out[p])})
+			ov.Hubs = append(ov.Hubs, index.Hub{Path: p, Degree: len(nb[p]), In: len(in[p]), Out: len(out[p]), Attachments: len(atts[p])})
 		}
 	}
 	sort.Slice(ov.Hubs, func(i, j int) bool {
@@ -136,7 +152,7 @@ func TestOverviewMatchesBruteForce(t *testing.T) {
 	}{"linkvault": {linkIx, linkDir}, "relvault": {relIx, relDir}} {
 		want := brute(t, c.ix, countAttachments(t, c.dir), 25)
 		got := c.ix.Overview(index.OverviewOptions{Top: 25})
-		if want.Notes == 0 || want.Links == 0 || len(want.Hubs) == 0 {
+		if want.Notes == 0 || want.NoteLinks == 0 || len(want.Hubs) == 0 {
 			t.Fatalf("%s: the brute-force overview is empty: %+v", name, want)
 		}
 		if !reflect.DeepEqual(got, want) {
@@ -161,8 +177,8 @@ func TestHubsIgnoreSelfAndGhosts(t *testing.T) {
 		"d.md": "---\nrelations:\n  blocks: \"[[hub]]\"\n---\n" + wl("hub"), "e.md": wl("hub", "hub2"),
 	}, "p.png")
 	ov := ix.Overview(index.OverviewOptions{})
-	// Out: b, c, p.png. In: b, d, e. Union: b, c, p.png, d, e.
-	want := index.Hub{Path: "hub.md", Degree: 5, In: 3, Out: 3}
+	// Out notes: b, c. In: b, d, e. Union: b, c, d, e. p.png is not a neighbor.
+	want := index.Hub{Path: "hub.md", Degree: 4, In: 3, Out: 2, Attachments: 1}
 	if len(ov.Hubs) == 0 || ov.Hubs[0] != want {
 		t.Errorf("hub = %+v, want %+v", ov.Hubs, want)
 	}
@@ -189,7 +205,7 @@ func TestOverviewScopedByFolderAndProject(t *testing.T) {
 	if all.Notes != 6 || in.Notes != 3 {
 		t.Fatalf("notes: all %d, in %d", all.Notes, in.Notes)
 	}
-	if in.Links != 3 || in.UnresolvedTargets != 1 || in.Orphans != 0 {
+	if in.NoteLinks != 2 || in.UnresolvedLinks != 1 || in.UnresolvedTargets != 1 || in.Orphans != 0 {
 		t.Errorf("in = %+v", in)
 	}
 	if all.Orphans != 1 {

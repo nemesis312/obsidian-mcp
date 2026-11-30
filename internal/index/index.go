@@ -125,6 +125,9 @@ type Index struct {
 	atts     map[string]struct{}
 	resolver *links.Resolver
 	in       map[string][]Edge // note path -> edges pointing to it, self-links included
+	// sorted holds every note path in byte order. It changes with the set of
+	// paths, in reindex, so a page of notes is a binary search, not a sort.
+	sorted []string
 	// epoch is bumped by every Update and Remove; written records the epoch
 	// of the last Update/Remove per path. A Refresh snapshots epoch before
 	// its stat walk and leaves alone any path written after that snapshot,
@@ -614,6 +617,8 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		for p := range ix.atts {
 			atts = append(atts, p)
 		}
+		sort.Strings(notes)
+		ix.sorted = notes
 		ix.resolver = links.NewResolver(notes, atts)
 		memo := resolveMemo{}
 		for _, e := range ix.notes {

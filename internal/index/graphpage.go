@@ -6,9 +6,11 @@ import "sort"
 // one is clamped to the maximum.
 const (
 	defaultGraphPageNotes = 100
-	maxGraphPageNotes     = 500
-	defaultPageEdges      = 100
-	maxPageEdges          = 1000
+	MaxGraphPageNotes     = 500
+	defaultPageNoteEdges  = 100
+	MaxPageNoteEdges      = 250
+	defaultPageEdges      = 1_000
+	MaxPageEdges          = 5_000
 )
 
 // PageNote is a source note of a graph page.
@@ -27,60 +29,73 @@ type GraphPage struct {
 	// Nodes are those notes (with Project and Type) and the ghosts and
 	// attachments the page's edges reach, sorted by (Kind, ID).
 	Nodes []GraphNode
-	// Edges are the page's edges, sorted by (From, ToKind, To, Rel): up to
-	// maxEdgesPerNote per note, the first in that order.
+	// Edges are the page's edges, sorted by (From, ToKind, To, Rel).
 	Edges []Edge
-	// TotalNotes counts every note that passes the filter, not only this page.
+	// TotalNotes counts every note that passes the scope, not only this page.
 	TotalNotes int
 	// Next is the value of after for the next page, the path of the page's last
 	// note; empty on the last page.
 	Next string
 }
 
-// GraphPage returns up to limit notes that pass f and whose path sorts after
-// `after` (byte order), with their edges. Because the key is the path, a note
-// added or removed between two calls neither repeats nor skips another one.
-// Concatenating the pages gives every note and, except the edges cut by
-// maxEdgesPerNote, every edge of Graph(). limit defaults to 100 (at most 500)
-// and maxEdgesPerNote to 100 (at most 1,000). A caller that must keep a page
-// small can drop trailing notes and use the last kept path as the next
-// `after`. It does not refresh.
-func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote int) GraphPage {
-	limit = clampOpt(limit, defaultGraphPageNotes, maxGraphPageNotes)
-	maxEdges := clampOpt(maxEdgesPerNote, defaultPageEdges, maxPageEdges)
+// GraphPage returns the notes that pass s and whose path sorts after `after`
+// (byte order), with their edges. Because the key is the path, a note added or
+// removed between two calls neither repeats nor skips another one. The page
+// ends at limit notes, or earlier, on a note boundary, when the next note's
+// edges would take it past maxEdges in all; Next then names the last note
+// kept. A note with more edges than maxEdgesPerNote, or than the whole budget,
+// keeps its first edges in (ToKind, To, Rel) order, is flagged EdgesTruncated,
+// and a note larger than the budget is returned alone. So concatenating the
+// pages gives every note and, except the edges cut by those two limits, every
+// edge of Graph(). limit defaults to 100 (at most MaxGraphPageNotes),
+// maxEdgesPerNote to 100 (at most MaxPageNoteEdges) and maxEdges to 1,000 (at
+// most MaxPageEdges). It does not refresh. Finding the page is a binary
+// search; the cost is the page, plus one pass over the notes to count
+// TotalNotes when s is not the zero Scope.
+func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote, maxEdges int) GraphPage {
+	limit = clampOpt(limit, defaultGraphPageNotes, MaxGraphPageNotes)
+	perNote := clampOpt(maxEdgesPerNote, defaultPageNoteEdges, MaxPageNoteEdges)
+	budget := clampOpt(maxEdges, defaultPageEdges, MaxPageEdges)
 	m := newMatcher(s)
 
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	var page GraphPage
-	var rest []*entry
-	for p, e := range ix.notes {
-		if !m.match(e) {
+	if m.all {
+		page.TotalNotes = len(ix.sorted)
+	} else {
+		for _, e := range ix.notes {
+			if m.match(e) {
+				page.TotalNotes++
+			}
+		}
+	}
+	i := sort.Search(len(ix.sorted), func(i int) bool { return ix.sorted[i] > after })
+	seen := map[GraphNode]bool{}
+	used := 0
+	for ; i < len(ix.sorted); i++ {
+		e := ix.notes[ix.sorted[i]]
+		if e == nil || !m.match(e) {
 			continue
 		}
-		page.TotalNotes++
-		if p > after {
-			rest = append(rest, e)
+		if len(page.Notes) == limit {
+			page.Next = page.Notes[len(page.Notes)-1].Path
+			break
 		}
-	}
-	sort.Slice(rest, func(i, j int) bool { return rest[i].Path < rest[j].Path })
-	if len(rest) > limit {
-		rest = rest[:limit]
-		page.Next = rest[limit-1].Path
-	}
-	seen := map[GraphNode]bool{}
-	for _, e := range rest {
+		keep := min(len(e.Out), perNote)
+		if len(page.Notes) > 0 && used+keep > budget {
+			page.Next = page.Notes[len(page.Notes)-1].Path
+			break
+		}
+		keep = min(keep, budget-used)
 		page.Notes = append(page.Notes, PageNote{
 			Path: e.Path, Title: e.meta.Title, Project: e.meta.Project, Type: e.meta.Type,
-			OutTotal: len(e.Out), EdgesTruncated: len(e.Out) > maxEdges,
+			OutTotal: len(e.Out), EdgesTruncated: len(e.Out) > keep,
 		})
 		page.Nodes = append(page.Nodes, GraphNode{ID: e.Path, Kind: NodeNote, Project: e.meta.Project, Type: e.meta.Type})
 		out := append([]Edge(nil), e.Out...)
 		sortEdges(out)
-		if len(out) > maxEdges {
-			out = out[:maxEdges]
-		}
-		for _, ed := range out {
+		for _, ed := range out[:keep] {
 			page.Edges = append(page.Edges, ed)
 			if ed.ToKind == NodeNote {
 				continue
@@ -91,6 +106,7 @@ func (ix *Index) GraphPage(s Scope, after string, limit, maxEdgesPerNote int) Gr
 				page.Nodes = append(page.Nodes, n)
 			}
 		}
+		used += keep
 	}
 	sort.Slice(page.Nodes, func(i, j int) bool {
 		if page.Nodes[i].Kind != page.Nodes[j].Kind {

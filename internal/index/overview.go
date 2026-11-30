@@ -18,10 +18,11 @@ type OverviewOptions struct {
 // Hub is a note with many neighbors.
 type Hub struct {
 	Path string
-	// Degree is the number of distinct notes and attachments linked by the note
-	// or linking it, itself and ghosts left out; In and Out count the two sides
-	// (a note on both sides is in both and once in Degree).
-	Degree, In, Out int
+	// Degree is the number of distinct other notes the note links or that link
+	// it; In and Out count the two sides (a note on both sides is in both and
+	// once in Degree). Attachments and ghosts are not neighbors: Attachments is
+	// the number of distinct attachments the note links, apart.
+	Degree, In, Out, Attachments int
 }
 
 // NameCount is a name and how many times it is used.
@@ -30,20 +31,26 @@ type NameCount struct {
 	Count int
 }
 
-// Overview summarizes the vault. Every note-based count is over the notes that
-// pass the filter.
+// Overview summarizes the vault. Every count except Attachments is over the
+// notes that pass the scope, as sources of links.
 type Overview struct {
 	Notes int
 	// Attachments is the number of attachment files in the whole vault.
 	Attachments int
-	// Links counts the outgoing edges of the notes (deduped per note by target
-	// and relation); TypedLinks those that carry a relation.
-	Links, TypedLinks int
-	// UnresolvedTargets is the number of distinct ghost targets those notes
-	// link. Orphans is len(OrphansIn(filter)). Partial counts the notes indexed
-	// in part.
+	// NoteLinks counts the distinct (source note, target note) pairs: a plain
+	// and a typed link to the same note count once, a self-link not at all.
+	// AttachmentLinks counts the distinct (source, attachment) pairs and
+	// UnresolvedLinks the distinct (source, unresolved target) pairs.
+	NoteLinks, AttachmentLinks, UnresolvedLinks int
+	// TypedLinks counts the edges that carry a relation, whatever they point
+	// to, one per (source, target, relation).
+	TypedLinks int
+	// UnresolvedTargets is the number of distinct unresolved targets those
+	// notes link. Orphans is len(OrphansIn(scope)). Partial counts the notes
+	// indexed in part.
 	UnresolvedTargets, Orphans, Partial int
-	// The lists hold at most Top entries, most used first, ties by name.
+	// The lists hold at most Top entries, most used first, ties by name. Hubs
+	// are ranked by Degree, ties by path.
 	Hubs      []Hub
 	TopTags   []TagCount
 	Relations []NameCount // typed edges per relation name
@@ -65,7 +72,8 @@ func (ix *Index) Overview(o OverviewOptions) Overview {
 	projects := map[string]int{}
 	types := map[string]int{}
 	tags := map[string]int{}
-	stamp := map[string]int{} // far end -> last note number that counted it
+	stampOut := map[nodeKey]int{} // far end -> last note number whose links reached it
+	stampAny := map[string]int{}  // note -> last note number it counted as a neighbor of
 	var hubs []Hub
 	n := 0
 	for p, e := range ix.notes {
@@ -92,22 +100,32 @@ func (ix *Index) Overview(o OverviewOptions) Overview {
 		h := Hub{Path: p}
 		for i := range e.Out {
 			ed := &e.Out[i]
-			ov.Links++
 			if ed.Rel != "" {
 				ov.TypedLinks++
 				rels[ed.Rel]++
 			}
-			if ed.ToKind == NodeGhost {
-				ghosts[ed.To] = struct{}{}
-				continue
-			}
 			if ed.ToKind == NodeNote && ed.To == p {
 				continue
 			}
-			if stamp[ed.To] != n {
-				stamp[ed.To] = n
+			k := nodeKey{ed.ToKind, ed.To}
+			if stampOut[k] == n {
+				continue
+			}
+			stampOut[k] = n
+			switch ed.ToKind {
+			case NodeGhost:
+				ghosts[ed.To] = struct{}{}
+				ov.UnresolvedLinks++
+			case NodeAttachment:
+				ov.AttachmentLinks++
+				h.Attachments++
+			default:
+				ov.NoteLinks++
 				h.Out++
-				h.Degree++
+				if stampAny[ed.To] != n {
+					stampAny[ed.To] = n
+					h.Degree++
+				}
 			}
 		}
 		in := ix.in[p]
@@ -116,8 +134,8 @@ func (ix *Index) Overview(o OverviewOptions) Overview {
 				continue // a self-link, or another edge of the same source (sorted by From)
 			}
 			h.In++
-			if stamp[in[i].From] != n {
-				stamp[in[i].From] = n
+			if stampAny[in[i].From] != n {
+				stampAny[in[i].From] = n
 				h.Degree++
 			}
 		}
