@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -35,12 +34,10 @@ const (
 	graphBodyBudget = HardCapBytes - 12*1024
 	// maxRelationsShown is how many relations one neighbor lists.
 	maxRelationsShown = 10
-	// queryWireMargin is kept free below HardCapBytes for the note that says
-	// notes were left out to fit the size limit.
-	queryWireMargin = 1024
-	// minNotesBudget is the smallest max_tokens that still carries the notes
-	// about the call's arguments.
-	minNotesBudget = 600
+	// queryWireMargin is kept free below HardCapBytes.
+	queryWireMargin = 256
+	// maxSeedItemBytes is the longest seed: the longest path a tool returns.
+	maxSeedItemBytes = maxPathBytes
 )
 
 const relationDesc = "Only follow links with this relation. Plain links are spelled links_to; a typed link uses the name from the frontmatter relations key, for example supersedes. An unknown name returns an error that lists the relations this vault uses. Leave empty to follow every link."
@@ -48,51 +45,90 @@ const relationDesc = "Only follow links with this relation. Plain links are spel
 // ---------------------------------------------------------------------------
 // query_graph
 
+// queryFilterParams are the note filters of query_graph. They are the shared
+// ones with a text that is true for this tool: with query they choose the start
+// notes only; the notes reached through links are not filtered.
+func queryFilterParams() []param {
+	ps := filterParams("folder", "project", "type", "tags")
+	for i := range ps {
+		switch ps[i].name {
+		case "folder":
+			ps[i].desc = "With query: choose the start notes only from this vault folder, for example projects/api (includes subfolders). Notes reached through links may be outside it. Ignored when seeds is given."
+		case "project":
+			ps[i].desc = "With query: choose the start notes only from notes whose frontmatter project equals this value, ignoring case. Notes reached through links may have another project. Ignored when seeds is given."
+		case "type":
+			ps[i].desc = "With query: choose the start notes only from notes whose frontmatter type equals this value, ignoring case. Notes reached through links may have another type. Ignored when seeds is given."
+		case "tags":
+			ps[i].desc = "With query: choose the start notes only from notes that have every one of these tags, without the # sign (a tag also matches its child tags). Notes reached through links need not have them. Ignored when seeds is given."
+		}
+	}
+	return ps
+}
+
 func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 	params := []param{
 		strParam("query", "Words to search for. The 5 best matching notes become the start notes (seeds). Up to 16 distinct words and 512 bytes are used; punctuation separates words. Leave empty when you pass seeds."),
-		listParam("seeds", "Start notes: vault paths or note names, at most 20 (the first 20 are used). When given, they replace the search for choosing start notes, and the filters below are ignored.", vault.MaxQuerySeeds).truncating(),
+		listParam("seeds", "Start notes: vault paths or note names, at most 20 (a longer list is cut to its first 20 and the response says how many were not used). Each item may be up to 1,024 bytes, the longest path a tool returns. When given, seeds replace the search for choosing start notes, and the folder, project, type and tags parameters are ignored.", vault.MaxQuerySeeds).truncating(),
 	}
-	params = append(params, filterParams("folder", "project", "type", "tags")...)
+	params = append(params, queryFilterParams()...)
 	params = append(params,
 		intParam("depth", "How many link hops to follow from the start notes. 1 is direct links only.", vault.DefaultQueryDepth, 1, vault.MaxQueryDepth),
 		strParam("relation", relationDesc),
 		boolParam("include_tags", "Also hop between notes that share a tag held by at most 25 notes. Off by default: only links are followed.", false),
-		intParam("max_tokens", "Size budget of the response, in estimated tokens (about 4 ASCII bytes each). The response stays within it.", vault.DefaultQueryTokens, vault.MinQueryTokens, vault.MaxQueryTokens),
+		intParam("max_tokens", "Size budget of the response, in estimated tokens (about 4 ASCII bytes each). The response stays within it, except when it is too small for the notes about your arguments and the first start note (see over_budget).", vault.DefaultQueryTokens, vault.MinQueryTokens, vault.MaxQueryTokens),
 		intParam("fanout", "Most neighbors followed from each note, chosen by query score, then by number of links in, then by path.", vault.DefaultQueryFanOut, 1, vault.MaxQueryFanOut),
 	)
 
-	newReadTool("query_graph",
+	def := newReadTool("query_graph",
 		"Answer a question with a connected set of notes in one call. "+
 			"It picks start notes (seeds), follows links in both directions, and returns the notes it reached, best first, trimmed to a token budget. "+
 			"Give query (words to search for: the 5 best matching notes are the seeds) or seeds (note paths or names, at most 20). "+
-			"When both are given, seeds are the start notes and query only ranks their neighbors and picks each seed's snippet. "+
+			"When both are given, seeds are the start notes, query only ranks their neighbors and picks each seed's snippet, and the folder, project, type and tags parameters are ignored. "+
+			"With query alone, folder, project, type and tags only choose the start notes: notes reached through links are returned whether or not they match them. "+
 			"Only links are followed unless include_tags is true. "+
 			"Limits: depth 2 by default and 3 at most; fanout (neighbors followed per note) 20 by default and 50 at most; max_tokens 2,000 by default and 8,000 at most (100 at least); at most 2,000 notes are visited. "+
 			"Each node has path, title, depth (hops from a seed), score, why (one sentence that says why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
-			"edges lists the links between returned notes. "+
-			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long. "+
-			"estimated_tokens is the cost of the whole response and never passes max_tokens. "+
-			"truncated is true when anything was left out. notes says in plain words what was cut and what to do next. "+
-			"There is no cursor: to see more, raise max_tokens, lower depth, pass narrower seeds, or call get_neighbors on one path. "+
-			"Under max_tokens 600, notes about your arguments (clamped values, ignored parameters) are left out to leave room for the answer. "+
+			"edges lists every link between two returned notes (relation limits which links count), unless scan_capped is true, which says the list may miss some. "+
+			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long (over 1,024 bytes). "+
+			"estimated_tokens is the cost of the whole response, notes included, and never passes max_tokens with one exception: when max_tokens is too small for the notes about your arguments and the first start note, those are returned anyway (the note as its path alone), over_budget is true and a note says which max_tokens to send. "+
+			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). A walk limit cannot be lifted by raising max_tokens. "+
+			"notes says in plain words what was cut and what to do next. It always includes the notes about your arguments: misspelt parameters, clamped values, ignored filters and unused seeds. "+
+			"There is no cursor and no next_cursor: to see more, raise max_tokens, lower depth, pass narrower seeds, or call get_neighbors on one path. "+
 			"For ranked keyword results use search_notes. To list the links of one note use get_neighbors. For the route between two notes use find_path.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		query, seeds := a.Str("query"), a.List("seeds")
+	)
+	addShieldingSeeds(def, s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		query, seeds := a.Str("query"), restoreSeeds(ctx, a.List("seeds"))
 		if strings.TrimSpace(query) == "" && len(seeds) == 0 {
 			return errorResult("Give query (words to search for) or seeds (note paths or names) to start from.")
 		}
 		f := a.Filter()
-		budget := a.Int("max_tokens")
 
-		// Notes the call already knows it will have, most important first.
-		// They are inside the response, so the budget pays for them: the vault
-		// gets the budget minus their cost.
+		// The notes about the call's arguments. The vault pays for them out of
+		// the budget before any node and always returns them.
 		var extras []string
-		extras = append(extras, notesText(a.Notes())...)
-		if len(seeds) > 0 && !filterEmpty(f) {
-			extras = append(extras, "The folder, project, type and tags filters only choose start notes from a query, so they were ignored because seeds were given.")
+		for _, n := range notesText(a.Notes()) {
+			var had, used int
+			if c, _ := fmt.Sscanf(n, "seeds had %d items; only the first %d were used.", &had, &used); c == 2 {
+				extras = append(extras, fmt.Sprintf("%d of the %d seeds were not used: only the first %d are used in one call. Call again with the other %d seeds to cover them.", had-used, had, used, had-used))
+				continue
+			}
+			extras = append(extras, n)
+		}
+		if len(seeds) > 0 {
+			var ignored []string
+			for _, name := range []string{"folder", "project", "type", "tags"} {
+				if a.Given(name) {
+					ignored = append(ignored, name)
+				}
+			}
+			switch len(ignored) {
+			case 0:
+			case 1:
+				extras = append(extras, fmt.Sprintf("The %s parameter was ignored: it only chooses start notes from a query, and seeds were given.", ignored[0]))
+			default:
+				extras = append(extras, fmt.Sprintf("The %s parameters were ignored: they only choose start notes from a query, and seeds were given.", strings.Join(ignored[:len(ignored)-1], ", ")+" and "+ignored[len(ignored)-1]))
+			}
 		}
 		if _, qi := search.ParseQuery(query, false); qi.Dropped > 0 || qi.Truncated {
 			if qi.Dropped > 0 {
@@ -102,42 +138,24 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 				extras = append(extras, fmt.Sprintf("The query is longer than %d bytes, so its end was ignored. Shorten it.", search.MaxQueryBytes))
 			}
 		}
-		kept, reserve := reserveNotes(extras, budget)
 
 		res, err := v.QueryGraph(ctx, vault.GraphQueryRequest{
 			Query: query, Seeds: seeds, Filter: f,
-			Depth: a.Int("depth"), FanOut: a.Int("fanout"), MaxTokens: budget - reserve,
+			Depth: a.Int("depth"), FanOut: a.Int("fanout"), MaxTokens: a.Int("max_tokens"),
 			Relation: a.Str("relation"), IncludeTags: a.Bool("include_tags"),
+			ExtraNotes: extras,
+			Fits: func(b []byte) bool {
+				return wireSize(mcp.NewToolResultText(string(b))) <= HardCapBytes-queryWireMargin
+			},
 		})
 		if err != nil {
 			return queryGraphError(v, err)
 		}
-		if reserve > 0 {
-			restoreBudgetNotes(res.Notes, budget-reserve, budget)
+		b, err := res.CompactJSON()
+		if err != nil {
+			return errorResult("failed to encode result")
 		}
-		res.MaxTokens = budget
-
-		// The tool's notes go first, then the vault's.
-		res.Notes = append(append([]string(nil), kept...), res.Notes...)
-		// A note that depends on the result is added only when it fits.
-		for _, late := range lateQueryNotes(res) {
-			try := res
-			try.Notes = append(append([]string(nil), res.Notes...), late)
-			if _, est := measureQueryResult(&try); est <= budget {
-				res = try
-			}
-		}
-		// Argument notes that no longer fit are dropped, last first.
-		for len(kept) > 0 {
-			if _, est := measureQueryResult(&res); est <= budget {
-				break
-			}
-			kept = kept[:len(kept)-1]
-			res.Notes = append(append([]string(nil), kept...), res.Notes[len(kept)+1:]...)
-		}
-
-		text := fitQueryToWire(&res, budget)
-		return mcp.NewToolResultText(text)
+		return mcp.NewToolResultText(string(b))
 	})
 }
 
@@ -152,157 +170,139 @@ func notesText(n Notes) []string {
 	return out
 }
 
-// compactString is s as compact JSON text, without HTML escaping: the form
-// the vault's canonical encoding writes it in.
-func compactString(s string) string {
-	var b bytes.Buffer
-	enc := json.NewEncoder(&b)
-	enc.SetEscapeHTML(false)
-	_ = enc.Encode(s)
-	return strings.TrimRight(b.String(), "\n")
-}
+// The shared list helper refuses a list item over 512 bytes, but a path may be
+// up to 1,024 bytes and must be usable as a seed (it is for get_neighbors and
+// find_path). An over-long item of seeds is therefore replaced by a placeholder
+// before the arguments are read and put back before the vault sees it, so it
+// becomes a too_long problem of that seed alone, never a failed call.
+type seedsCtxKey struct{}
 
-// reserveNotes picks the notes that can be added to the response and says how
-// many tokens they cost, with a little room for the digits of the numbers that
-// change and for the notes key. They may take at most an eighth of the budget,
-// and none are kept under minNotesBudget: a budget that small barely holds the
-// first seed, and notes must never push it out.
-func reserveNotes(notes []string, budget int) (kept []string, reserve int) {
-	const slack = 8
-	if budget < minNotesBudget {
-		return nil, 0
+const seedPlaceholder = "\x00seed#"
+
+// shieldLongSeeds returns req with every over-long item of seeds replaced by a
+// placeholder, and the texts they stood for (cut to 1,100 bytes: past the
+// limit is all the vault needs to know).
+func shieldLongSeeds(req mcp.CallToolRequest) (mcp.CallToolRequest, map[string]string) {
+	raw, ok := req.Params.Arguments.(map[string]any)
+	if !ok {
+		return req, nil
 	}
-	cost := 0
-	for _, n := range notes {
-		c := search.EstimateTokens(compactString(n)) + 1
-		if (cost+c) > budget/8 || budget-(cost+c+slack) < vault.MinQueryTokens {
+	key := ""
+	if _, exact := raw["seeds"]; exact {
+		key = "seeds"
+	} else {
+		keys := make([]string, 0, len(raw))
+		for k := range raw {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			if looseName(k) == "seeds" {
+				key = k
+				break
+			}
+		}
+	}
+	if key == "" {
+		return req, nil
+	}
+	var items []any
+	switch x := raw[key].(type) {
+	case []any:
+		items = x
+	case []string:
+		for _, e := range x {
+			items = append(items, e)
+		}
+	case string:
+		if len(x) > maxListInputBytes {
+			return req, nil
+		}
+		t := strings.TrimSpace(x)
+		if strings.HasPrefix(t, "[") {
+			var arr []any
+			if json.Unmarshal([]byte(t), &arr) == nil {
+				items = arr
+				break
+			}
+		}
+		for _, e := range strings.Split(x, ",") {
+			items = append(items, e)
+		}
+	default:
+		return req, nil
+	}
+	long := map[string]string{}
+	byText := map[string]string{}
+	out := make([]any, len(items))
+	changed := false
+	for i, it := range items {
+		out[i] = it
+		s, isStr := it.(string)
+		if !isStr || len(strings.TrimSpace(s)) <= maxListItemBytes {
 			continue
 		}
-		kept = append(kept, n)
-		cost += c
+		s = strings.TrimSpace(s)
+		ph, seen := byText[s]
+		if !seen {
+			ph = seedPlaceholder + strconv.Itoa(len(long))
+			byText[s] = ph
+			text := s
+			if len(text) > 1100 {
+				text = strings.ToValidUTF8(text[:1100], "")
+			}
+			long[ph] = text
+		}
+		out[i] = ph
+		changed = true
 	}
-	if len(kept) == 0 {
-		return nil, 0
+	if !changed {
+		return req, nil
 	}
-	return kept, cost + slack
+	args := make(map[string]any, len(raw))
+	for k, v := range raw {
+		args[k] = v
+	}
+	args[key] = out
+	req.Params.Arguments = args
+	return req, long
 }
 
-// restoreBudgetNotes puts the caller's max_tokens back into the vault's
-// "did not fit" note, which was written for the smaller budget the vault was
-// given. The wording is the vault's; a test pins it.
-func restoreBudgetNotes(notes []string, reduced, orig int) {
-	for i, n := range notes {
-		var cut, at int
-		if c, _ := fmt.Sscanf(n, "%d reached notes did not fit max_tokens %d", &cut, &at); c != 2 || at != reduced {
-			continue
-		}
-		if orig < vault.MaxQueryTokens {
-			notes[i] = fmt.Sprintf("%d reached notes did not fit max_tokens %d: raise max_tokens (at most %d), lower depth, pass narrower seeds, or call get_neighbors on one path", cut, orig, vault.MaxQueryTokens)
-		} else {
-			notes[i] = fmt.Sprintf("%d reached notes did not fit max_tokens %d, its maximum: lower depth, pass narrower seeds, or call get_neighbors on one path", cut, orig)
+// restoreSeeds puts back the texts of the placeholders.
+func restoreSeeds(ctx context.Context, seeds []string) []string {
+	long, _ := ctx.Value(seedsCtxKey{}).(map[string]string)
+	if len(long) == 0 {
+		return seeds
+	}
+	for i, s := range seeds {
+		if t, ok := long[s]; ok {
+			seeds[i] = t
 		}
 	}
+	return seeds
 }
 
-// measureQueryResult sets EstimatedTokens to the estimate of the canonical
-// encoding (a fixed point, since the number is part of the text) and returns
-// that text and the estimate.
-func measureQueryResult(res *vault.GraphQueryResult) (string, int) {
-	encode := func() (string, int) {
-		b, err := res.CompactJSON()
+// addShieldingSeeds registers def like toolDef.add (a read tool) after
+// shieldLongSeeds has been applied to the request.
+func addShieldingSeeds(d *toolDef, s *server.MCPServer, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+	addToolWithHint(s, d.mcpTool(), capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		req, long := shieldLongSeeds(req)
+		a, err := d.parse(req)
 		if err != nil {
-			return "", 0
+			return errorResult(withNotes(err.Error(), a)), nil
 		}
-		return string(b), search.EstimateTokens(string(b))
-	}
-	for i := 0; i < 8; i++ {
-		text, t := encode()
-		if res.EstimatedTokens == t {
-			return text, t
+		if long != nil {
+			ctx = context.WithValue(ctx, seedsCtxKey{}, long)
 		}
-		res.EstimatedTokens = t
-	}
-	// The number flips between two values that round differently: state the
-	// larger, which is then at least the real estimate.
-	_, t := encode()
-	res.EstimatedTokens = max(res.EstimatedTokens, t)
-	return encode()
-}
-
-// seedReasonHelp says in a sentence what to do about each seed_problems reason.
-var seedReasonHelp = map[string]string{
-	"not_found":              "no note has that name or path (search_notes finds notes)",
-	"ambiguous":              "the name matches several notes: pass one of its candidates",
-	"unresolved_link_target": "notes link to that name but no note has it",
-	"attachment":             "it is an attachment, not a note",
-	"duplicate":              "it repeats a seed that was already used",
-	"invalid":                "it is not a valid path (see its message)",
-	"empty":                  "it was empty",
-	"too_long":               "it is longer than 512 bytes",
-}
-
-// lateQueryNotes are the notes that depend on the result. Each is added only
-// if it fits the budget.
-func lateQueryNotes(res vault.GraphQueryResult) []string {
-	var out []string
-	if len(res.SeedProblems) > 0 {
-		seen := map[string]bool{}
-		var parts []string
-		for _, p := range res.SeedProblems {
-			if help, ok := seedReasonHelp[p.Reason]; ok && !seen[p.Reason] {
-				seen[p.Reason] = true
-				parts = append(parts, p.Reason+": "+help)
-			}
+		res := h(ctx, a)
+		if res == nil {
+			return nil, nil
 		}
-		sort.Strings(parts)
-		out = append(out, fmt.Sprintf("%d of the seeds were not used (see seed_problems). %s.", len(res.SeedProblems), strings.Join(parts, "; ")))
-	}
-	if res.SeedsIgnored > 0 {
-		out = append(out, fmt.Sprintf("Only the first %d seeds were used; %d were ignored. Call again with the others.", vault.MaxQuerySeeds, res.SeedsIgnored))
-	}
-	return out
-}
-
-// fitQueryToWire returns the canonical text of res. When that text would pass
-// the size limit on the wire (a note full of characters that JSON escapes
-// costs up to six bytes each), or the budget, it drops the last nodes, with
-// their edges, until it fits, and says so. It always keeps the first node.
-func fitQueryToWire(res *vault.GraphQueryResult, budget int) string {
-	base := append([]string(nil), res.Notes...)
-	dropped := 0
-	for {
-		res.Notes = base
-		if dropped > 0 {
-			res.Notes = append(append([]string(nil), base...), fmt.Sprintf("%d more notes were left out to keep the response within max_tokens and its size limit. Lower depth, pass narrower seeds, or call get_neighbors on one path.", dropped))
+		if res.IsError {
+			return errorResult(withNotes(text0(res), a)), nil
 		}
-		text, est := measureQueryResult(res)
-		if (est <= budget && wireSize(mcp.NewToolResultText(text)) <= HardCapBytes-queryWireMargin) || len(res.Nodes) <= 1 {
-			return text
-		}
-		last := res.Nodes[len(res.Nodes)-1].Path
-		res.Nodes = res.Nodes[:len(res.Nodes)-1]
-		in := make(map[string]bool, len(res.Nodes))
-		for _, n := range res.Nodes {
-			in[n.Path] = true
-		}
-		edges := res.Edges[:0:0]
-		for _, e := range res.Edges {
-			if in[e.From] && in[e.To] {
-				edges = append(edges, e)
-			}
-		}
-		res.Edges = edges
-		seeds := res.Seeds[:0:0]
-		for _, p := range res.Seeds {
-			if p != last {
-				seeds = append(seeds, p)
-			}
-		}
-		res.Seeds = seeds
-		res.OmittedNodes++
-		res.Truncated = true
-		dropped++
-	}
+		return res, nil
+	})
 }
 
 // queryGraphError turns a vault error into a result. A seed list that names no
@@ -323,6 +323,15 @@ func queryGraphError(v *vault.Vault, err error) *mcp.CallToolResult {
 	return toolError(v, err)
 }
 
+// quotedList writes each item in its own double quotes: "a", "b".
+func quotedList(items []string) string {
+	q := make([]string, len(items))
+	for i, s := range items {
+		q[i] = `"` + cleanText(s, vault.MaxErrText+8) + `"`
+	}
+	return strings.Join(q, ", ")
+}
+
 func seedProblemText(p vault.SeedProblem) string {
 	who := "A seed"
 	if p.Seed != "" {
@@ -332,7 +341,7 @@ func seedProblemText(p vault.SeedProblem) string {
 	case "not_found":
 		return who + " matches no note. Find the note with search_notes."
 	case "ambiguous":
-		return who + " matches several notes: " + display(strings.Join(p.Candidates, ", ")) + ". Pass one of these paths."
+		return who + " matches several notes: " + quotedList(p.Candidates) + ". Pass one of these paths."
 	case "unresolved_link_target":
 		return who + " is linked from notes but no note has that name."
 	case "attachment":
@@ -340,11 +349,11 @@ func seedProblemText(p vault.SeedProblem) string {
 	case "duplicate":
 		return who + " repeats a seed that was already used."
 	case "invalid":
-		return who + " is not valid: " + display(p.Message) + "."
+		return who + " is not valid: " + cleanText(p.Message, 200) + "."
 	case "empty":
 		return "A seed was empty."
 	case "too_long":
-		return who + " is longer than 512 bytes."
+		return who + " is longer than 1,024 bytes, the longest path a tool returns."
 	}
 	return who + " was not used."
 }
@@ -356,6 +365,7 @@ type neighborItem struct {
 	Path               string   `json:"path"`
 	PathTooLong        bool     `json:"path_too_long,omitempty"`
 	Kind               string   `json:"kind"`
+	Example            string   `json:"example,omitempty"`
 	Depth              int      `json:"depth"`
 	Via                string   `json:"via"`
 	ViaTooLong         bool     `json:"via_too_long,omitempty"`
@@ -376,8 +386,28 @@ type neighborsResponse struct {
 	ScanCapped  bool           `json:"scan_capped,omitempty"`
 	Neighbors   []neighborItem `json:"neighbors"`
 	Truncated   bool           `json:"truncated"`
+	HasMore     bool           `json:"has_more"`
 	NextCursor  string         `json:"next_cursor,omitempty"`
 	Notes       Notes          `json:"notes"`
+}
+
+// walkAdvice names the changes that make a capped walk smaller and are
+// possible from the arguments of this call.
+func walkAdvice(relationSet bool, dir string, depth int) string {
+	var try []string
+	if !relationSet {
+		try = append(try, "a relation")
+	}
+	if dir == "both" {
+		try = append(try, "direction out or in")
+	}
+	if depth > 1 {
+		try = append(try, "a lower depth")
+	}
+	if len(try) == 0 {
+		return "Call find_path or query_graph with narrower notes to look at a smaller part."
+	}
+	return "Narrow the walk with " + strings.Join(try, ", ") + "."
 }
 
 func neighborKind(k index.NodeKind) string {
@@ -436,10 +466,11 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			"depth is 1 by default (direct links) and 3 at most; depth 2 adds the neighbors of the neighbors. "+
 			"relation limits the walk to links with that relation (links_to for plain links). "+
 			"Returns at most 50 neighbors per call by default and 200 at most (limit), ordered by depth and then path. "+
-			"Each neighbor has path, kind (note, attachment, or unresolved for a link target that has no note), depth, via (the note it was reached from), relations (every relation of the links between via and it) and forward (true when via links to it). "+
-			"Attachments and unresolved targets are listed at depth 1 only. "+
-			"total counts all neighbors found; at most 10,000 are found (visit_capped says the walk stopped there). "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more neighbors exist. "+
+			"Each neighbor has path, kind (note, attachment, or unresolved), depth, via (the note it was reached from), relations (every relation of the links between via and it) and forward (true when via links to it). "+
+			"Attachments and unresolved targets are listed at depth 1 only. An unresolved entry is a link target that has no note yet: its path is the link name in lower case and example is the name as written; it cannot be used as path in any tool (create a note with that name first). "+
+			"total counts all neighbors found; at most 10,000 are found (visit_capped says the walk stopped there; scan_capped says it stopped after examining its limit of links). "+
+			"Paging: when next_cursor is present (has_more is true), call again with the same arguments and cursor set to next_cursor, unchanged. When next_cursor is absent you have every neighbor that can be reached. "+
+			"truncated is true when the list is not complete for any reason: more pages exist, or visit_capped or scan_capped is true. A neighbor cut by a walk limit cannot be reached by paging: narrow the walk with relation, direction or a lower depth. "+
 			"notes says in plain words anything that was cut, incomplete or may have changed between pages. "+
 			"For a connected answer to a question use query_graph. For the route between two notes use find_path.",
 		reqStrParam("path", "The note to start from: a vault-relative path or a note name."),
@@ -519,17 +550,38 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			return it
 		})
 		end = start + len(out)
+		var ghosts []vault.GhostRef
+		var ghostAt []int
+		for i, it := range items[start:end] {
+			if it.Kind == index.NodeGhost {
+				ghosts = append(ghosts, vault.GhostRef{From: it.Via, Key: it.Path})
+				ghostAt = append(ghostAt, i)
+			}
+		}
+		if len(ghosts) > 0 {
+			for j, ex := range v.GhostSpellings(ghosts) {
+				if ex != "" {
+					out[ghostAt[j]].Example, _ = clipText(ex, maxNameBytes*2)
+				}
+			}
+		}
 		if dropped > 0 {
 			n.Addf("%d neighbors were left out to keep the response under the size limit. The next page starts with them.", dropped)
 		}
 		more := end < total
 
-		n.noteIfChanged(cur, total, gen)
+		if cur.After == "" {
+			n.noteIfChanged(cur, total, gen) // a position: entries may repeat or be skipped
+		} else if cur.changed(total, gen) {
+			// A key: the page continues exactly after the last neighbor served.
+			n.Add("The vault changed since the previous page. This page continues after the last neighbor you received, so none repeats; a neighbor added or removed before that point is not shown. Repeat the first call without cursor for a fresh list.")
+		}
+		advice := walkAdvice(a.Str("relation") != "", a.Enum("direction"), a.Int("depth"))
 		if page.VisitCapped {
-			n.Addf("The walk stopped after %d neighbors, its limit, so the list is incomplete and total is a lower bound. Use a relation, lower depth or direction out or in to see a smaller set.", total)
+			n.Addf("The walk stopped after %d neighbors, its limit, so the list is incomplete and total is a lower bound. The neighbors it did not reach cannot be reached by paging. %s", total, advice)
 		}
 		if page.ScanCapped {
-			n.Add("The walk examined its limit of links and stopped, so the list may miss neighbors and some relations. Use a relation, lower depth or direction out or in to see a smaller set.")
+			n.Addf("The walk examined its limit of links and stopped, so the list may miss neighbors and some relations, and paging cannot reach what it missed. %s", advice)
 		}
 		if total == 0 {
 			switch {
@@ -563,7 +615,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			Total: total, Returned: len(out), Limit: a.Int("limit"),
 			VisitCapped: page.VisitCapped, ScanCapped: page.ScanCapped,
 			Neighbors: out, Truncated: more || page.VisitCapped || page.ScanCapped,
-			NextCursor: next, Notes: n,
+			HasMore: next != "", NextCursor: next, Notes: n,
 		})
 	})
 }
@@ -595,7 +647,7 @@ func registerFindPath(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("find_path",
 		"Find the shortest chain of links between two notes. "+
 			"from and to are notes, as vault paths or note names. "+
-			"direction is any (default: links are followed both ways) or out (only links from from, forwards). "+
+			"direction is any (default: links are followed both ways) or out (only links from from, forwards). There is no incoming-only mode: to follow links backwards, swap from and to and use direction out. "+
 			"relation limits the search to links with that relation (links_to for plain links). "+
 			"max_depth is the most hops to try: 6 by default and 10 at most. "+
 			"Returns found, length (hops), path (the notes in order, from first), steps (each with from, to, relation and forward: true when from links to to, false when the link was followed backwards) and visited (notes examined). "+
@@ -688,15 +740,14 @@ func pathReasonNote(reason string, visited, maxDepth int, directed, hasRelation 
 		}
 		return msg
 	case index.ReasonSearchLimit:
-		try = append(try, "set relation to follow only one kind of link")
+		if !hasRelation {
+			try = append(try, "set relation to follow only one kind of link")
+		}
 		if !directed {
 			try = append(try, "use direction out")
 		}
-		if maxDepth > 1 {
-			try = append(try, "lower max_depth")
-		}
-		try = append(try, "start from a note that is less connected")
-		return fmt.Sprintf("The search stopped at its limit on notes and links examined (%d notes visited) before it found a path or ran out of notes, so it is not known whether a path exists. Raising max_depth will not help. Try: %s.", visited, strings.Join(try, "; "))
+		try = append(try, "call find_path between notes that are closer to each other")
+		return fmt.Sprintf("The search stopped at its limit on notes and links examined (%d notes visited) before it found a path or ran out of notes, so it is not known whether a path exists: the two notes are too far apart, or the graph around them too dense, to search. Raising or lowering max_depth will not help. Try: %s.", visited, strings.Join(try, "; "))
 	}
 	return "No path was found."
 }

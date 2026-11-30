@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/links"
@@ -36,8 +39,16 @@ const (
 	queryVisit = 2000
 	// queryScoreDepth is how many search hits score the neighbors.
 	queryScoreDepth = 200
-	// maxSeedBytes bounds one caller seed.
-	maxSeedBytes = 512
+	// maxSeedBytes bounds one caller seed. It is the longest path a tool
+	// returns (1,024 bytes), so every path the tools hand out can be a seed;
+	// a longer seed is a too_long problem of that seed only.
+	maxSeedBytes = 1024
+	// queryEdgeScan is how many outgoing links the completion of the edge list
+	// may examine, and queryMaxEdges the most edges a result lists.
+	queryEdgeScan = 100_000
+	queryMaxEdges = 10_000
+	// queryWireMargin is kept free below the caller's size limit.
+	queryWireMargin = 256
 	// maxProblemCandidates bounds the candidates listed for an ambiguous seed.
 	maxProblemCandidates = 5
 	maxQueryTags         = 8
@@ -58,6 +69,17 @@ type GraphQueryRequest struct {
 	MaxTokens   int
 	Relation    string
 	IncludeTags bool
+	// ExtraNotes are notes about the call's arguments that the caller already
+	// knows (unknown or misspelt parameters, clamped values, ignored filters,
+	// cut seeds). They are always returned, first in Notes, and the token budget
+	// pays for them before any node: when the budget cannot hold them and the
+	// first seed, they still win (see GraphQueryResult.OverBudget).
+	ExtraNotes []string
+	// Fits, when set, is asked whether the canonical encoding of the finished
+	// result is small enough for the caller's transport. While it says no the
+	// last node is dropped (with its edges and its seed entry), and the notes
+	// and counts are made again from what is left.
+	Fits func(encoded []byte) bool
 }
 
 // SeedProblem says why a caller's seed was not used. Reason is one of
@@ -121,9 +143,11 @@ type QueryEdge struct {
 // GraphQueryResult is the answer. Seeds are the seeds among the returned
 // Nodes (a seed the budget cut counts in OmittedNodes). Nodes are ordered seeds first (the caller's
 // seeds in the caller's order, or the search seeds by score), then by depth,
-// score and path. Edges join returned notes that the expansion followed; a
-// link between two notes of the last depth is not listed (the index does not
-// examine the links of the notes at the last depth).
+// score and path. Edges are every link between two returned notes (the
+// relation filter applies): the links the expansion followed, plus the links
+// among the returned notes that it did not examine (between two notes of the
+// last depth, say), read from the index's outgoing lists. When ScanCapped is
+// true the list may miss some.
 //
 // What was left out is never silent:
 //   - OmittedNodes: reached notes the token budget cut (Truncated).
@@ -137,8 +161,10 @@ type QueryEdge struct {
 //
 // The budget is honest. EstimatedTokens is search.EstimateTokens of
 // CompactJSON(), the canonical encoding of the whole result, and it is at most
-// MaxTokens, with one exception: when the first seed alone does not fit (a
-// Note says so) it is returned anyway, without its snippet and tags. A tool
+// MaxTokens, with one bounded exception: the notes about the call's arguments
+// (ExtraNotes) and the path of the first seed are always returned. When the
+// budget cannot hold them the first seed comes back as its path alone (a fixed
+// small form), OverBudget is true and a note says what max_tokens to send. A tool
 // that serialises the result with CompactJSON sends exactly what was budgeted;
 // any other encoding (indented, other key names, extra fields) costs more.
 // The keys of zero counts and false flags are omitted.
@@ -162,6 +188,11 @@ type GraphQueryResult struct {
 	ScanCapped   bool `json:"scan_capped,omitempty"`
 	Scanned      int  `json:"scanned,omitempty"`
 	SeedsIgnored int  `json:"seeds_ignored,omitempty"`
+	// OverBudget is true only when EstimatedTokens is above MaxTokens: the
+	// notes about the arguments and the path of the first seed are always
+	// returned, so a budget too small for them is passed, and a note says what
+	// to send instead.
+	OverBudget bool `json:"over_budget,omitempty"`
 
 	// QueryTotal is how many notes the query matched (0 with no query).
 	QueryTotal     int  `json:"query_total,omitempty"`
@@ -170,7 +201,8 @@ type GraphQueryResult struct {
 	PartialDocs    int  `json:"partial_docs,omitempty"`
 
 	// Notes are sentences for the agent: clamps and hints for the next call.
-	Notes []string `json:"notes,omitempty"`
+	// Always sent, empty or not.
+	Notes []string `json:"notes"`
 }
 
 // CompactJSON is the canonical encoding of the result: compact, with no HTML
@@ -209,6 +241,11 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 		return GraphQueryResult{}, err
 	}
 	var res GraphQueryResult
+	for _, n := range r.ExtraNotes {
+		if strings.TrimSpace(n) != "" {
+			res.Notes = append(res.Notes, n)
+		}
+	}
 	var err error
 	if res.Depth, err = capArg("depth", r.Depth, DefaultQueryDepth, MaxQueryDepth, &res.Notes); err != nil {
 		return GraphQueryResult{}, err
@@ -304,7 +341,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 				continue
 			}
 			if _, err := v.relArg(t); err != nil {
-				p := SeedProblem{Seed: errText(t), Reason: "invalid", Message: err.Error()}
+				p := SeedProblem{Seed: errText(t), Reason: "invalid", Message: strings.TrimPrefix(err.Error(), "path_violation: ")}
 				if errors.Is(err, ErrAbsolutePath) {
 					p.Seed = "" // never echo an absolute path
 				}
@@ -333,7 +370,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	if len(seeds) == 0 {
 		// A query that matched nothing: an empty, explained answer.
 		res.Seeds, res.Nodes, res.Edges = []string{}, []QueryNode{}, []QueryEdge{}
-		finishQuery(&res, nil, nil, nil)
+		finishQuery(&res, nil, nil, nil, queryCtx{relation: rel.String() != "", fits: r.Fits})
 		return res, nil
 	}
 
@@ -372,8 +409,12 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	for i, n := range ordered {
 		pos[n.Path] = i
 	}
+	allEdges, edgesCapped := completeEdges(ix, ordered, pos, ex.Edges, rel)
+	if edgesCapped && !res.ScanCapped {
+		res.ScanCapped = true
+	}
 	edgesAt := make([][]QueryEdge, len(ordered)) // an edge is due when its later endpoint is added
-	for _, e := range ex.Edges {
+	for _, e := range allEdges {
 		a, okA := pos[e.From]
 		b, okB := pos[e.To]
 		if okA && okB {
@@ -443,89 +484,332 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	for i := range included {
 		flat = append(flat, edgesAt[i]...)
 	}
-	finishQuery(&res, included, edgeCounts, flat)
+	finishQuery(&res, included, edgeCounts, flat, queryCtx{relation: rel.String() != "", fits: r.Fits})
 	return res, nil
+}
+
+// queryCtx is what finishQuery needs to know about the call besides the result.
+type queryCtx struct {
+	relation bool              // a relation filter was given
+	fits     func([]byte) bool // the caller's size check, or nil
+}
+
+// minNodeTokens is the cost of the smallest possible node, a lower bound for
+// every node: it bounds how many nodes a budget can hold.
+func minNodeTokens() int {
+	return tokensOf(QueryNode{Path: "a.md", Why: "x"}) + 1
+}
+
+// completeEdges returns the links among the returned notes: those the
+// expansion listed plus the links between returned notes that it did not
+// examine (a link between two notes of the last depth, or from an expanded note
+// to a note reached later). It reads the outgoing lists of the notes that can
+// be returned, with no refresh and no file read, under a budget of
+// queryEdgeScan links; capped says the budget or the edge limit stopped it.
+func completeEdges(ix *index.Index, ordered []index.Reached, pos map[string]int, have []index.Edge, rel index.Relation) (all []index.Edge, capped bool) {
+	type key struct{ from, to, rel string }
+	seen := make(map[key]struct{}, len(have))
+	all = append(all, have...)
+	for _, e := range have {
+		seen[key{e.From, e.To, e.Rel}] = struct{}{}
+	}
+	// A node costs at least minNodeTokens, so no more than this many can be
+	// returned: the notes past it need no edges.
+	limit := min(len(ordered), MaxQueryTokens/minNodeTokens()+1)
+	wantRel := rel.String()
+	budget := queryEdgeScan
+	for i := 0; i < limit; i++ {
+		if budget <= 0 || len(all) >= queryMaxEdges {
+			return all, true
+		}
+		out, err := ix.OutgoingNoRefresh(ordered[i].Path)
+		if err != nil {
+			continue
+		}
+		budget -= len(out)
+		for _, e := range out {
+			if e.ToKind != index.NodeNote || e.To == e.From {
+				continue
+			}
+			if j, ok := pos[e.To]; !ok || j >= limit {
+				continue
+			}
+			if wantRel != "" && relationOfEdge(e.Rel) != wantRel {
+				continue
+			}
+			k := key{e.From, e.To, e.Rel}
+			if _, dup := seen[k]; dup {
+				continue
+			}
+			if len(all) >= queryMaxEdges {
+				return all, true
+			}
+			seen[k] = struct{}{}
+			all = append(all, e)
+		}
+	}
+	sort.SliceStable(all, func(a, b int) bool {
+		if all[a].From != all[b].From {
+			return all[a].From < all[b].From
+		}
+		if all[a].To != all[b].To {
+			return all[a].To < all[b].To
+		}
+		return all[a].Rel < all[b].Rel
+	})
+	return all, budget <= 0
+}
+
+// seedReasonHelp says in a sentence what to do about each seed problem reason.
+var seedReasonHelp = map[string]string{
+	"not_found":              "no note has that name or path (search_notes finds notes)",
+	"ambiguous":              "the name matches several notes: pass one of its candidates",
+	"unresolved_link_target": "notes link to that name but no note has it",
+	"attachment":             "it is an attachment, not a note",
+	"duplicate":              "it repeats a seed that was already used",
+	"invalid":                "it is not a valid path (see its message)",
+	"empty":                  "it was empty",
+	"too_long":               fmt.Sprintf("it is longer than %d bytes, the longest path a tool returns", maxSeedBytes),
+}
+
+func seedProblemsNote(problems []SeedProblem) string {
+	seen := map[string]bool{}
+	var parts []string
+	for _, p := range problems {
+		if help, ok := seedReasonHelp[p.Reason]; ok && !seen[p.Reason] {
+			seen[p.Reason] = true
+			parts = append(parts, p.Reason+": "+help)
+		}
+	}
+	sort.Strings(parts)
+	head := fmt.Sprintf("%d seeds were not used (see seed_problems).", len(problems))
+	if len(problems) == 1 {
+		head = "1 seed was not used (see seed_problems)."
+	}
+	return head + " " + strings.Join(parts, "; ") + "."
+}
+
+// oddText reports whether s holds a control, format or direction-changing
+// character, or invalid UTF-8.
+func oddText(s string) bool {
+	if !utf8.ValidString(s) {
+		return true
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x2028 || r == 0x2029 || r == 0x061C || r == 0x180E {
+			return true
+		}
+	}
+	return false
+}
+
+// tryList names the changes that can make a cut answer bigger: only the ones
+// that are possible from the arguments of this call.
+func tryList(res *GraphQueryResult, qc queryCtx, withTokens bool) string {
+	var try []string
+	if withTokens && res.MaxTokens < MaxQueryTokens {
+		try = append(try, fmt.Sprintf("raise max_tokens (at most %d)", MaxQueryTokens))
+	}
+	if res.Depth > 1 {
+		try = append(try, "lower depth")
+	}
+	try = append(try, "pass narrower seeds", "call get_neighbors on one path")
+	return strings.Join(try, ", ")
+}
+
+// assembleQuery fills res from the first k included nodes: nodes, edges, seeds,
+// flags, and every note. The notes about the arguments come first, then the
+// notes about what was left out, each computed from the k nodes that remain.
+// wireCut is how many of the omitted notes the size check (not the token
+// budget) dropped.
+func assembleQuery(res *GraphQueryResult, qc queryCtx, base []string, problems []SeedProblem, included []QueryNode, edgeCounts []int, edges []QueryEdge, total, k, wireCut int) {
+	nodes, nedges := included[:k], 0
+	for _, c := range edgeCounts[:k] {
+		nedges += c
+	}
+	res.Nodes = append([]QueryNode{}, nodes...)
+	res.Seeds = []string{}
+	odd := 0
+	for _, n := range nodes {
+		if n.Depth == 0 {
+			res.Seeds = append(res.Seeds, n.Path)
+		}
+		if oddText(n.Path) {
+			odd++
+		}
+	}
+	res.Edges = append([]QueryEdge{}, edges[:nedges]...)
+	res.SeedProblems = problems
+	res.OverBudget = false
+	res.OmittedNodes = max(0, total-k)
+	fanCut := 0
+	for _, n := range nodes {
+		fanCut += n.More
+	}
+	res.Truncated = res.OmittedNodes > 0 || fanCut > 0 || res.VisitCapped || res.ScanCapped
+	res.Notes = append([]string{}, base...)
+	if len(problems) > 0 {
+		res.Notes = append(res.Notes, seedProblemsNote(problems))
+	}
+	if tokCut := res.OmittedNodes - wireCut; tokCut > 0 {
+		if res.MaxTokens < MaxQueryTokens {
+			res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d: %s", tokCut, res.MaxTokens, tryList(res, qc, true)))
+		} else {
+			res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d, its maximum: %s", tokCut, res.MaxTokens, tryList(res, qc, false)))
+		}
+	}
+	if wireCut > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("%d more reached notes were left out to keep the response under the size limit of a tool response: %s", wireCut, tryList(res, qc, false)))
+	}
+	if fanCut > 0 {
+		hint := fmt.Sprintf("raise fanout (at most %d) or call get_neighbors on a path", MaxQueryFanOut)
+		if res.FanOut >= MaxQueryFanOut {
+			hint = "call get_neighbors on a path"
+		}
+		res.Notes = append(res.Notes, fmt.Sprintf("%d neighbors of the returned notes were left out by fanout %d (see more on each note): %s", fanCut, res.FanOut, hint))
+	}
+	if res.VisitCapped {
+		var try []string
+		try = append(try, "pass narrower seeds")
+		if res.Depth > 1 {
+			try = append(try, "lower depth")
+		}
+		if !qc.relation {
+			try = append(try, "use a relation")
+		}
+		res.Notes = append(res.Notes, fmt.Sprintf("the walk stopped at %d notes, so some notes it would have reached are not counted and cannot be reached by raising max_tokens: %s", queryVisit, strings.Join(try, ", ")))
+	}
+	if res.ScanCapped {
+		var try []string
+		if !qc.relation {
+			try = append(try, "use a relation")
+		}
+		if res.Depth > 1 {
+			try = append(try, "lower depth")
+		}
+		try = append(try, "pass narrower seeds")
+		res.Notes = append(res.Notes, "the walk examined its limit of links and stopped: the notes and edges listed are incomplete, and raising max_tokens will not add more; "+strings.Join(try, ", "))
+	}
+	if res.PartialDocs > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("%d notes in the vault are indexed in part (too large or too many terms); their text may not be searchable", res.PartialDocs))
+	}
+	if odd > 0 {
+		res.Notes = append(res.Notes, oddPathNote(odd))
+	}
+}
+
+func oddPathNote(n int) string {
+	return fmt.Sprintf("%d paths contain control or direction-changing characters. They are returned exactly as the file system has them, so they can be passed back as they are; do not copy them into text.", n)
 }
 
 // finishQuery puts the included nodes and their edges in res, derives the
 // flags and notes from what was left out, and measures the canonical
-// encoding. While it is over the budget it drops the last node and measures
-// again, so EstimatedTokens <= MaxTokens holds whatever the envelope costs;
-// the one exception is a lone first seed that does not fit.
-func finishQuery(res *GraphQueryResult, included []QueryNode, edgeCounts []int, edges []QueryEdge) {
-	baseNotes := append([]string(nil), res.Notes...)
+// encoding. While it is over the budget (or the caller's size check says no)
+// it drops the last node and makes everything again, so that every count and
+// note describes the nodes that are returned and EstimatedTokens <= MaxTokens
+// holds whatever the envelope costs. The notes about the arguments (the
+// notes res holds on entry) are never dropped: if even one node does not fit
+// with them, forceQuery returns the first seed as its path alone.
+func finishQuery(res *GraphQueryResult, included []QueryNode, edgeCounts []int, edges []QueryEdge, qc queryCtx) {
+	base := append([]string(nil), res.Notes...)
+	problems := res.SeedProblems
 	total := res.Visited
-	k := len(included)
-	for {
-		nodes, nedges := included[:k], 0
-		for _, c := range edgeCounts[:k] {
-			nedges += c
+	tokFit, firstNeed := -1, 0
+	for k := len(included); ; k-- {
+		wireCut := 0
+		if tokFit >= 0 {
+			wireCut = tokFit - k
 		}
-		res.Nodes = append([]QueryNode{}, nodes...)
-		res.Seeds = []string{}
-		for _, n := range nodes {
-			if n.Depth == 0 {
-				res.Seeds = append(res.Seeds, n.Path)
-			}
+		assembleQuery(res, qc, base, problems, included, edgeCounts, edges, total, k, wireCut)
+		text, t := measureQuery(res)
+		tokOK := t <= res.MaxTokens
+		if tokOK && tokFit < 0 {
+			tokFit = k
 		}
-		res.Edges = append([]QueryEdge{}, edges[:nedges]...)
-		res.OmittedNodes = max(0, total-k)
-		fanCut := 0
-		for _, n := range nodes {
-			fanCut += n.More
-		}
-		res.Truncated = res.OmittedNodes > 0 || fanCut > 0 || res.VisitCapped || res.ScanCapped
-		res.Notes = append([]string(nil), baseNotes...)
-		if res.OmittedNodes > 0 {
-			if res.MaxTokens < MaxQueryTokens {
-				res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d: raise max_tokens (at most %d), lower depth, pass narrower seeds, or call get_neighbors on one path", res.OmittedNodes, res.MaxTokens, MaxQueryTokens))
-			} else {
-				res.Notes = append(res.Notes, fmt.Sprintf("%d reached notes did not fit max_tokens %d, its maximum: lower depth, pass narrower seeds, or call get_neighbors on one path", res.OmittedNodes, res.MaxTokens))
-			}
-		}
-		if fanCut > 0 {
-			hint := fmt.Sprintf("raise fanout (at most %d) or call get_neighbors on a path", MaxQueryFanOut)
-			if res.FanOut >= MaxQueryFanOut {
-				hint = "call get_neighbors on a path"
-			}
-			res.Notes = append(res.Notes, fmt.Sprintf("%d neighbors of the returned notes were left out by fanout %d (see more on each note): %s", fanCut, res.FanOut, hint))
-		}
-		if res.VisitCapped {
-			res.Notes = append(res.Notes, fmt.Sprintf("the walk stopped at %d notes: pass narrower seeds, lower depth or use a relation", queryVisit))
-		}
-		if res.ScanCapped {
-			res.Notes = append(res.Notes, "the walk examined its limit of links and stopped: the result is incomplete; use a relation, lower depth or pass narrower seeds")
-		}
-		if res.PartialDocs > 0 {
-			res.Notes = append(res.Notes, fmt.Sprintf("%d notes in the vault are indexed in part (too large or too many terms); their text may not be searchable", res.PartialDocs))
-		}
-		t := measureQuery(res)
-		if t <= res.MaxTokens || k <= 1 {
-			if t > res.MaxTokens && k == 1 {
-				// The first seed alone does not fit: send it bare, with one
-				// short note instead of the hints.
-				res.Nodes[0].Snippet, res.Nodes[0].Tags = "", nil
-				res.Notes = append(append([]string(nil), baseNotes...), "max_tokens is too small for even the first seed; raise it")
-				measureQuery(res)
-			}
+		if tokOK && (qc.fits == nil || qc.fits([]byte(text))) {
 			return
 		}
-		k--
+		if k == 1 {
+			firstNeed = t
+		}
+		if k <= 1 {
+			break
+		}
+	}
+	forceQuery(res, base, problems, included, total, firstNeed)
+}
+
+// forceQuery is the answer when the notes about the arguments and one node do
+// not fit max_tokens. The first seed comes back as its path alone (the path is
+// its address; its cost is bounded by the longest path), with no title, tags,
+// snippet, edges, seeds list or seed problems, and a note says what max_tokens to send. If
+// that is still over the budget, OverBudget says so.
+func forceQuery(res *GraphQueryResult, base []string, problems []SeedProblem, included []QueryNode, total, firstNeed int) {
+	res.SeedProblems = nil
+	res.Edges = []QueryEdge{}
+	res.Nodes = []QueryNode{}
+	res.Seeds = []string{}
+	res.OverBudget = false
+	res.OmittedNodes = 0
+	res.Truncated = true
+	notes := append([]string{}, base...)
+	var add string
+	if len(included) > 0 {
+		f := included[0]
+		res.Nodes = []QueryNode{{Path: f.Path, Why: "seed", Depth: 0, Score: f.Score}}
+		res.OmittedNodes = max(0, total-1)
+		if oddText(f.Path) {
+			notes = append(notes, oddPathNote(1))
+		}
+		need := (firstNeed + 10 + 9) / 10 * 10
+		add = fmt.Sprintf("max_tokens %d is too small for the notes about your arguments and the first start note, so only the path of that note was returned (nodes[0], with no title, tags or snippet; seeds is left empty) and no other note.", res.MaxTokens)
+		if need <= MaxQueryTokens {
+			add += fmt.Sprintf(" Send max_tokens %d or more to get the first note, and %d or more to get its neighbours.", need, DefaultQueryTokens)
+		} else {
+			add += fmt.Sprintf(" Its answer needs more than max_tokens %d, the maximum: call get_neighbors on its path instead.", MaxQueryTokens)
+		}
+		if len(problems) > 0 {
+			add += fmt.Sprintf(" The reasons for %d unusable seeds were left out too.", len(problems))
+		}
+	} else {
+		add = fmt.Sprintf("max_tokens %d is too small for the notes about your arguments, which are always returned.", res.MaxTokens)
+	}
+	res.Notes = append(notes, add)
+	_, t := measureQuery(res)
+	if t > res.MaxTokens {
+		res.OverBudget = true
+		res.Notes = append(notes, add+" The response is over max_tokens (over_budget is true, see estimated_tokens) because the notes and that path must always be returned.")
+		if len(included) == 0 {
+			need := (t + 10 + 9) / 10 * 10
+			res.Notes[len(res.Notes)-1] += fmt.Sprintf(" Send max_tokens %d or more.", need)
+		}
+		measureQuery(res)
 	}
 }
 
 // measureQuery sets EstimatedTokens to the cost of the canonical encoding of
-// res (a fixed point: the number is part of the encoding) and returns it.
-func measureQuery(res *GraphQueryResult) int {
-	t := 0
-	for i := 0; i < 5; i++ {
-		t = tokensOf(*res)
+// res (a fixed point: the number is part of the encoding) and returns that
+// encoding and the cost. When the number flips between two values that round
+// differently it states the larger, which is then at least the real estimate.
+func measureQuery(res *GraphQueryResult) (string, int) {
+	encode := func() (string, int) {
+		b, err := res.CompactJSON()
+		if err != nil {
+			return "", 0
+		}
+		return string(b), search.EstimateTokens(string(b))
+	}
+	for i := 0; i < 6; i++ {
+		text, t := encode()
 		if res.EstimatedTokens == t {
-			break
+			return text, t
 		}
 		res.EstimatedTokens = t
 	}
-	return t
+	_, t := encode()
+	res.EstimatedTokens = max(res.EstimatedTokens, t)
+	text, _ := encode()
+	return text, res.EstimatedTokens
 }
 
 func round2(f float64) float64 { return math.Round(f*100) / 100 }
@@ -594,8 +878,17 @@ func capTags(tags []string) []string {
 //	<via> --supersedes--> this note
 //	this note --supersedes--> <via>
 //	shares tag #x with <via>
+//
+// <via> is the path itself, or "the note in via" for a path that holds a control
+// or direction-changing character or is too long to quote.
 func whyReached(n index.Reached, searched bool, score float64, fields []string) string {
+	// The path of the note it was reached from is written in the sentence only
+	// when that is exactly the text of via (no escape, no cut); otherwise the
+	// sentence points at the via field.
 	via := errText(n.Via)
+	if via != n.Via {
+		via = "the note in via"
+	}
 	switch {
 	case n.Depth == 0 && searched:
 		in := ""
@@ -617,4 +910,43 @@ func whyReached(n index.Reached, searched bool, score float64, fields []string) 
 		return fmt.Sprintf("%s --%s--> this note", via, errText(n.Relation))
 	}
 	return fmt.Sprintf("this note --%s--> %s", errText(n.Relation), via)
+}
+
+// GhostRef names an unresolved link target seen from a note that links it.
+type GhostRef struct{ From, Key string }
+
+// GhostSpellings returns, for each ref, the target as the note From writes it
+// (the text to create a note under), or "" when it is not found. It reads the
+// outgoing links of the From notes in the index as it is now (no refresh, no
+// file read): call it right after a query that refreshed.
+func (v *Vault) GhostSpellings(refs []GhostRef) []string {
+	out := make([]string, len(refs))
+	ix := v.idx.Load()
+	if ix == nil {
+		return out
+	}
+	byFrom := map[string][]int{}
+	for i, r := range refs {
+		byFrom[r.From] = append(byFrom[r.From], i)
+	}
+	for from, idxs := range byFrom {
+		edges, err := ix.OutgoingNoRefresh(from)
+		if err != nil {
+			continue
+		}
+		for _, e := range edges {
+			if e.ToKind != index.NodeGhost {
+				continue
+			}
+			for _, i := range idxs {
+				if refs[i].Key == e.To && out[i] == "" {
+					out[i] = e.To
+					if rs := links.Extract(e.Raw); len(rs) > 0 && rs[0].Target != "" {
+						out[i] = rs[0].Target
+					}
+				}
+			}
+		}
+	}
+	return out
 }

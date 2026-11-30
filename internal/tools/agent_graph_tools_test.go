@@ -96,6 +96,8 @@ type qgOut struct {
 	FanOut          int      `json:"fanout"`
 	MaxTokens       int      `json:"max_tokens"`
 	VisitCapped     bool     `json:"visit_capped"`
+	OverBudget      bool     `json:"over_budget"`
+	ScanCapped      bool     `json:"scan_capped"`
 	Notes           []string `json:"notes"`
 }
 
@@ -145,6 +147,7 @@ type nbItem struct {
 	Path        string   `json:"path"`
 	PathTooLong bool     `json:"path_too_long"`
 	Kind        string   `json:"kind"`
+	Example     string   `json:"example"`
 	Depth       int      `json:"depth"`
 	Via         string   `json:"via"`
 	Relations   []string `json:"relations"`
@@ -163,6 +166,7 @@ type nbOut struct {
 	ScanCapped  bool     `json:"scan_capped"`
 	Neighbors   []nbItem `json:"neighbors"`
 	Truncated   bool     `json:"truncated"`
+	HasMore     bool     `json:"has_more"`
 	NextCursor  string   `json:"next_cursor"`
 	Notes       []string `json:"notes"`
 }
@@ -468,7 +472,7 @@ func TestQueryGraphToolIncludeTags(t *testing.T) {
 func TestQueryGraphToolFiltersIgnoredWithSeeds(t *testing.T) {
 	e := graphEnv(t)
 	out, _ := e.qg(map[string]any{"seeds": []any{"cookies"}, "folder": "nowhere"})
-	if len(out.Seeds) != 1 || !containsNote(out.Notes, "filters") {
+	if len(out.Seeds) != 1 || !containsNote(out.Notes, "folder parameter was ignored") {
 		t.Errorf("filters are ignored with seeds, and that must be said: seeds=%v notes=%v", out.Seeds, out.Notes)
 	}
 	out, _ = e.qg(map[string]any{"query": "zebra", "folder": "chain"})
@@ -527,13 +531,16 @@ func TestQueryGraphToolBudget(t *testing.T) {
 				out, text := e.qg(args)
 				checked++
 				got := search.EstimateTokens(text)
-				if len(out.Nodes) == 1 && containsNote(out.Notes, "too small for even the first seed") {
-					forced++ // the documented exception
+				if got > b {
+					if !out.OverBudget || !containsNote(out.Notes, "too small") {
+						t.Errorf("budget %d, query %d, extras %d: the response is %d estimated tokens and does not say it is over budget", b, qi, ei, got)
+					}
+					forced++ // the documented, bounded exception
 					forcedAt[b*10+ei]++
-				} else if got > b {
-					t.Errorf("budget %d, query %d, extras %d: the response is %d estimated tokens", b, qi, ei, got)
+				} else if out.OverBudget {
+					t.Errorf("budget %d, query %d, extras %d: over_budget with %d tokens", b, qi, ei, got)
 				}
-				if out.EstimatedTokens < got || (out.EstimatedTokens > b && forced == 0) {
+				if out.EstimatedTokens < got || (out.EstimatedTokens > b && !out.OverBudget) {
 					t.Errorf("budget %d: estimated_tokens %d vs the real estimate %d", b, out.EstimatedTokens, got)
 				}
 				if containsNote(out.Notes, "size limit") {
@@ -1118,11 +1125,19 @@ func TestFindPathSearchLimit(t *testing.T) {
 	if out.Found || out.Reason != "search_limit_reached" {
 		t.Fatalf("%+v", out.Reason)
 	}
-	if len(out.Notes) == 0 || !containsNote(out.Notes, "stopped at its limit") || !containsNote(out.Notes, "Raising max_depth will not help") || containsNote(out.Notes, "raise max_depth (") {
+	if len(out.Notes) == 0 || !containsNote(out.Notes, "stopped at its limit") || !containsNote(out.Notes, "Raising or lowering max_depth will not help") || containsNote(out.Notes, "raise max_depth (") {
 		t.Errorf("notes: %v", out.Notes)
 	}
-	if !containsNote(out.Notes, "relation") {
-		t.Errorf("the note must offer a relation filter: %v", out.Notes)
+	if !containsNote(out.Notes, "relation") || containsNote(out.Notes, "lower max_depth") {
+		t.Errorf("the note must offer a relation filter and never lower max_depth: %v", out.Notes)
+	}
+	if !containsNote(out.Notes, "too far apart") {
+		t.Errorf("the note must say what the limit means: %v", out.Notes)
+	}
+	// Advice names only what can still be changed.
+	out = e.fp(map[string]any{"from": "h0/s00000", "to": "island", "max_depth": 1, "direction": "out", "relation": "links_to"})
+	if out.Reason == "search_limit_reached" && (containsNote(out.Notes, "set relation") || containsNote(out.Notes, "use direction out") || containsNote(out.Notes, "lower max_depth")) {
+		t.Errorf("advice for what is already set: %v", out.Notes)
 	}
 }
 
@@ -1395,4 +1410,465 @@ func snapshot(t *testing.T, root string) string {
 	})
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
+}
+
+// ---- review fixes ----
+
+func nodeBudgetOK(t *testing.T, label string, out qgOut, text string, b int) {
+	t.Helper()
+	got := search.EstimateTokens(text)
+	if got > b && (!out.OverBudget || !containsNote(out.Notes, "too small")) {
+		t.Errorf("%s: %d estimated tokens over max_tokens %d without over_budget and a note", label, got, b)
+	}
+	if got <= b && out.OverBudget {
+		t.Errorf("%s: over_budget with %d <= %d tokens", label, got, b)
+	}
+	if out.EstimatedTokens < got {
+		t.Errorf("%s: estimated_tokens %d is below the real estimate %d", label, out.EstimatedTokens, got)
+	}
+}
+
+// The notes about the arguments are never dropped, whatever max_tokens is.
+func TestQueryGraphToolArgumentNotesAreAlwaysReturned(t *testing.T) {
+	e := graphEnv(t)
+	var many []any
+	many = append(many, "auth")
+	for i := 1; i < 25; i++ {
+		many = append(many, fmt.Sprintf("n%d", i))
+	}
+	sets := []struct {
+		name string
+		args map[string]any
+		want []string
+	}{
+		{"misspelt parameter", map[string]any{"query": "auth", "dpeth": 3}, []string{"dpeth", "Did you mean depth?"}},
+		{"clamped value", map[string]any{"query": "auth", "depth": 9}, []string{"depth was 9", "3 was used"}},
+		{"ignored filters", map[string]any{"seeds": []any{"auth"}, "folder": "x", "tags": []any{"security"}}, []string{"folder and tags parameters were ignored"}},
+		{"25 seeds", map[string]any{"seeds": many}, []string{"5 of the 25 seeds were not used", "Call again with the other 5 seeds"}},
+	}
+	for _, b := range []int{100, 150, 599, 600, 601, 2000, 8000} {
+		for _, set := range sets {
+			args := map[string]any{"max_tokens": b}
+			for k, v := range set.args {
+				args[k] = v
+			}
+			out, text := e.qg(args)
+			for _, want := range set.want {
+				if !containsNote(out.Notes, want) {
+					t.Errorf("max_tokens %d, %s: no note with %q in %v", b, set.name, want, out.Notes)
+				}
+			}
+			nodeBudgetOK(t, fmt.Sprintf("max_tokens %d, %s", b, set.name), out, text, b)
+		}
+	}
+	// A raised max_tokens says so, at any value.
+	for _, v := range []any{50, -5, "10"} {
+		out, text := e.qg(map[string]any{"query": "auth", "max_tokens": v})
+		if !containsNote(out.Notes, "max_tokens was") || !containsNote(out.Notes, "100 was used") || out.MaxTokens != 100 {
+			t.Errorf("max_tokens %v: %v", v, out.Notes)
+		}
+		nodeBudgetOK(t, fmt.Sprintf("max_tokens %v", v), out, text, 100)
+	}
+	// notes is always sent, even when empty.
+	_, text := e.qg(map[string]any{"query": "auth"})
+	if !strings.Contains(text, `"notes":`) {
+		t.Errorf("notes must always be sent: %s", text)
+	}
+}
+
+// The first seed alone can cost more than a tiny budget. It then comes back as
+// its path alone, over_budget says so, and the note names the max_tokens to send.
+func TestQueryGraphToolOverBudgetFirstSeed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("paths of 500 bytes are over the Windows limit")
+	}
+	e := newEnv(t)
+	dir := strings.Repeat("é", 126)
+	name := strings.Repeat("é", 124) + ".md"
+	path := dir + "/" + name
+	if len(path) != 504 {
+		t.Fatalf("path is %d bytes", len(path))
+	}
+	e.write(path, "---\ntitle: \""+strings.Repeat("ñ", 100)+"\"\ntags: [a, b, c]\n---\nneedle "+strings.Repeat("summary ", 30)+"\n")
+	pathTokens := search.EstimateTokens(path)
+	var send int
+	for _, b := range []int{100, 599, 600} {
+		out, text := e.qg(map[string]any{"seeds": []any{path}, "max_tokens": b})
+		if len(out.Nodes) != 1 || out.Nodes[0].Path != path || out.Nodes[0].Title != "" || out.Nodes[0].Snippet != "" || len(out.Nodes[0].Tags) != 0 {
+			t.Fatalf("max_tokens %d: the first seed must come back as its path alone: %+v", b, out.Nodes)
+		}
+		got := search.EstimateTokens(text)
+		if out.OverBudget != (got > b) || !containsNote(out.Notes, "too small") || !containsNote(out.Notes, "Send max_tokens") {
+			t.Errorf("max_tokens %d: %d tokens, over_budget=%v notes=%v", b, got, out.OverBudget, out.Notes)
+		}
+		if b == 100 && !out.OverBudget {
+			t.Errorf("max_tokens 100 cannot hold a 504-byte path")
+		}
+		// path + a fixed envelope and notes: far below the old 675 and bounded
+		if got > pathTokens+400 || out.EstimatedTokens < got {
+			t.Errorf("max_tokens %d: %d estimated tokens for a path of %d (stated %d)", b, got, pathTokens, out.EstimatedTokens)
+		}
+		for _, n := range out.Notes {
+			if i := strings.Index(n, "Send max_tokens "); i >= 0 {
+				fmt.Sscanf(n[i:], "Send max_tokens %d", &send)
+			}
+		}
+	}
+	if send <= 600 || send > 8000 {
+		t.Fatalf("the note names no usable max_tokens: %d", send)
+	}
+	// Sending what the note says gives the first note, within the budget.
+	out, text := e.qg(map[string]any{"seeds": []any{path}, "max_tokens": send})
+	if out.OverBudget || out.Nodes[0].Title == "" || search.EstimateTokens(text) > send {
+		t.Errorf("max_tokens %d (from the note): over_budget=%v node=%+v est=%d", send, out.OverBudget, out.Nodes[0], search.EstimateTokens(text))
+	}
+	// The same call at 100 with a misspelt parameter still carries its hint.
+	out, _ = e.qg(map[string]any{"seeds": []any{path}, "max_tokens": 100, "dpeth": 1})
+	if !containsNote(out.Notes, "dpeth") {
+		t.Errorf("the hint was lost: %v", out.Notes)
+	}
+}
+
+// Paths up to 1,024 bytes are returned by the tools, so they are valid seeds;
+// a longer seed is a problem of that seed only.
+func TestQueryGraphToolLongSeeds(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("long paths")
+	}
+	e := newEnv(t)
+	deep := strings.Repeat(strings.Repeat("d", 200)+"/", 3)
+	long := deep + "n.md" // 604 bytes
+	e.write(long, "# Long\nneedle\n")
+	e.write("other.md", "# Other\n[["+strings.TrimSuffix(long, ".md")+"]]\n")
+	out, _ := e.qg(map[string]any{"seeds": []any{long}, "depth": 1})
+	if len(out.Seeds) != 1 || out.Seeds[0] != long || len(out.Nodes) != 2 {
+		t.Fatalf("a 604-byte seed must work: seeds=%v nodes=%v notes=%v", out.Seeds, out.paths(), out.Notes)
+	}
+	// Other forms of the same list.
+	for _, form := range []any{long + ",other", `["` + long + `","other"]`, []string{long, "other"}} {
+		out, _ = e.qg(map[string]any{"seeds": form, "depth": 1})
+		if len(out.Seeds) != 2 {
+			t.Errorf("form %T: seeds=%v", form, out.Seeds)
+		}
+	}
+	out, _ = e.qg(map[string]any{"SEEDS": []any{long}, "depth": 1})
+	if len(out.Seeds) != 1 || !containsNote(out.Notes, "read as seeds") {
+		t.Errorf("a renamed parameter must still work: %v %v", out.Seeds, out.Notes)
+	}
+	// Over 1,024 bytes: too_long for that seed, the rest are used.
+	tooLong := strings.Repeat("x", 1025)
+	out, _ = e.qg(map[string]any{"seeds": []any{"other", tooLong}, "depth": 1})
+	if len(out.SeedProblems) != 1 || out.SeedProblems[0].Reason != "too_long" || len(out.SeedProblems[0].Seed) > 300 || len(out.Seeds) != 1 {
+		t.Fatalf("too_long: %+v seeds=%v", out.SeedProblems, out.Seeds)
+	}
+	if !containsNote(out.Notes, "1 seed was not used") || !containsNote(out.Notes, "too_long") {
+		t.Errorf("notes: %v", out.Notes)
+	}
+	// Every seed too long is an error that says so.
+	msg := e.errOf("query_graph", map[string]any{"seeds": []any{tooLong}})
+	if !strings.Contains(msg, "1,024 bytes") {
+		t.Errorf("error: %s", msg)
+	}
+}
+
+// edges lists every link between two returned notes, also between two notes of
+// the last depth.
+func TestQueryGraphToolEdgesBetweenReturnedNotes(t *testing.T) {
+	e := graphEnv(t)
+	out, _ := e.qg(map[string]any{"seeds": []any{"auth"}, "depth": 1})
+	have := map[string]bool{}
+	for _, ed := range out.Edges {
+		have[ed.From+">"+ed.To] = true
+	}
+	for _, want := range []string{"auth.md>tokens.md", "auth.md>sessions.md", "tokens.md>sessions.md", "old-auth.md>auth.md"} {
+		if !have[want] {
+			t.Errorf("edge %s missing: %v (nodes %v)", want, out.Edges, out.paths())
+		}
+	}
+	// With a relation filter only that relation's links are listed.
+	out, _ = e.qg(map[string]any{"seeds": []any{"new-auth", "old-auth"}, "depth": 1, "relation": "supersedes"})
+	for _, ed := range out.Edges {
+		if ed.Relation != "supersedes" {
+			t.Errorf("edge outside the relation filter: %+v", ed)
+		}
+	}
+	// Every pair of returned notes joined by a link is listed (brute force).
+	text, _ := e.call("query_graph", map[string]any{"query": "login", "depth": 3, "fanout": 50, "max_tokens": 8000})
+	var all qgOut
+	_ = json.Unmarshal([]byte(text), &all)
+	in := map[string]bool{}
+	for _, n := range all.Nodes {
+		in[n.Path] = true
+	}
+	listed := map[string]bool{}
+	for _, ed := range all.Edges {
+		listed[ed.From+">"+ed.To] = true
+		if !in[ed.From] || !in[ed.To] {
+			t.Errorf("edge to a note that is not returned: %+v", ed)
+		}
+	}
+	for p := range in {
+		o, _ := e.call("get_neighbors", map[string]any{"path": p, "direction": "out"})
+		var nb nbOut
+		_ = json.Unmarshal([]byte(o), &nb)
+		for _, n := range nb.Neighbors {
+			if in[n.Path] && n.Kind == "note" && !listed[p+">"+n.Path] {
+				t.Errorf("link %s -> %s joins two returned notes and is not listed", p, n.Path)
+			}
+		}
+	}
+}
+
+// The descriptions say what the filters do for this tool.
+func TestQueryGraphDescriptionsAreTrue(t *testing.T) {
+	e := newEnv(t)
+	st := e.s.GetTool("query_graph")
+	desc := st.Tool.Description
+	for _, want := range []string{"folder, project, type and tags only choose the start notes", "notes reached through links are returned whether or not they match", "over_budget", "no cursor and no next_cursor", "visit_capped or scan_capped"} {
+		if !strings.Contains(desc, want) {
+			t.Errorf("description lacks %q", want)
+		}
+	}
+	props := toolSchema(st.Tool).Properties
+	for _, name := range []string{"folder", "project", "type", "tags"} {
+		d, _ := props[name].(map[string]any)["description"].(string)
+		if !strings.Contains(d, "start notes") || !strings.Contains(d, "through links") || strings.Contains(d, "Only notes") {
+			t.Errorf("%s description: %q", name, d)
+		}
+	}
+	d, _ := props["seeds"].(map[string]any)["description"].(string)
+	if strings.Contains(d, "below") || !strings.Contains(d, "folder, project, type and tags parameters are ignored") || !strings.Contains(d, "1,024 bytes") {
+		t.Errorf("seeds description: %q", d)
+	}
+	nb := e.s.GetTool("get_neighbors").Tool.Description
+	if strings.Contains(nb, "when truncated is true, call again") || !strings.Contains(nb, "when next_cursor is present") {
+		t.Errorf("get_neighbors paging sentence: %q", nb)
+	}
+	fp := e.s.GetTool("find_path").Tool.Description
+	if !strings.Contains(fp, "swap from and to") {
+		t.Errorf("find_path must say how to follow links backwards: %q", fp)
+	}
+}
+
+// query_graph spells paths with control or bidi characters like the other tools
+// do, says so, and why refers to via in a form that matches it.
+func TestQueryGraphToolOddPaths(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("control characters in file names")
+	}
+	e := newEnv(t)
+	odd := "a‮b.md"
+	e.write(odd, "# Odd\n[[plain]]\n")
+	e.write("plain.md", "# Plain\n")
+	out, text := e.qg(map[string]any{"seeds": []any{odd}, "depth": 1})
+	if !containsNote(out.Notes, "control or direction-changing") {
+		t.Errorf("an odd path must be explained: %v", out.Notes)
+	}
+	n, ok := out.node("plain.md")
+	if !ok || n.Via != odd {
+		t.Fatalf("via must be the exact path: %+v", n)
+	}
+	if strings.Contains(n.Why, `‮`) || strings.Contains(n.Why, "‮") || !strings.Contains(n.Why, "the note in via") {
+		t.Errorf("why must not embed a path it cannot match to via: %q", n.Why)
+	}
+	if !strings.Contains(text, `"notes":[`) {
+		t.Errorf("notes: %s", text)
+	}
+	// A plain via is still written in full.
+	out, _ = e.qg(map[string]any{"seeds": []any{"plain"}, "depth": 1})
+	m, _ := out.node(odd)
+	if !strings.Contains(m.Why, "plain.md") && !strings.Contains(m.Why, "the note in via") {
+		t.Errorf("why = %q", m.Why)
+	}
+}
+
+// When the size check of the wire drops notes, the seeds list, the counts and
+// the notes follow what is left.
+func TestQueryGraphToolWireCutKeepsSeedsAndCounts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("'<' in file names")
+	}
+	e := newEnv(t)
+	hostile := strings.Repeat("<&>", 85)
+	var tags []string
+	for k := 0; k < 8; k++ {
+		tags = append(tags, `"`+strings.Repeat("<", 56+k)+`"`)
+	}
+	name := func(i int) string { return fmt.Sprintf("%s%02d", strings.Repeat("<", 200), i) }
+	var seeds []any
+	for i := 0; i < 20; i++ {
+		e.write(name(i)+".md", fmt.Sprintf("---\ntitle: \"%s\"\ntags: [%s]\n---\nneedle %s [[%s]]\n", hostile, strings.Join(tags, ", "), hostile, name((i+1)%20)))
+		seeds = append(seeds, name(i))
+	}
+	out, text := e.qg(map[string]any{"seeds": seeds, "max_tokens": 8000, "depth": 1, "query": "needle"})
+	if n := wireBytes(text); n > tools.HardCapBytes {
+		t.Fatalf("%d bytes on the wire", n)
+	}
+	if len(out.Nodes) >= 20 || !containsNote(out.Notes, "size limit") {
+		t.Fatalf("this vault must overflow the wire cap with seeds: nodes=%d wire=%d notes=%v", len(out.Nodes), wireBytes(text), out.Notes)
+	}
+	in := map[string]bool{}
+	for _, n := range out.Nodes {
+		in[n.Path] = true
+	}
+	if len(out.Seeds) != len(out.Nodes) {
+		t.Errorf("seeds (%d) must be the seeds among the returned nodes (%d)", len(out.Seeds), len(out.Nodes))
+	}
+	for _, s := range out.Seeds {
+		if !in[s] {
+			t.Errorf("a seed was dropped but is still listed")
+		}
+	}
+	if out.OmittedNodes+len(out.Nodes) != 20 || !out.Truncated {
+		t.Errorf("omitted %d + returned %d != 20", out.OmittedNodes, len(out.Nodes))
+	}
+	for _, ed := range out.Edges {
+		if !in[ed.From] || !in[ed.To] {
+			t.Errorf("an edge points at a dropped note")
+		}
+	}
+}
+
+// The fanout note counts what the returned notes lost, after every cut.
+func TestQueryGraphToolFanoutNoteMatchesReturnedNotes(t *testing.T) {
+	e := newEnv(t)
+	e.write("hub.md", "# hub\n"+strings.Repeat("[[x]] ", 1)+"[[s1]] [[s2]] [[s3]] [[s4]] [[s5]] [[s6]]\n")
+	for i := 1; i <= 6; i++ {
+		var sb strings.Builder
+		for j := 0; j < 5; j++ {
+			fmt.Fprintf(&sb, "[[s%d_%d]] ", i, j)
+			e.write(fmt.Sprintf("s%d_%d.md", i, j), "# leaf\n")
+		}
+		e.write(fmt.Sprintf("s%d.md", i), "# s\n"+sb.String())
+	}
+	for _, b := range []int{300, 600, 2000} {
+		out, _ := e.qg(map[string]any{"seeds": []any{"hub"}, "depth": 2, "fanout": 2, "max_tokens": b})
+		more := 0
+		for _, n := range out.Nodes {
+			more += n.More
+		}
+		found := false
+		for _, n := range out.Notes {
+			var cut, fan int
+			if c, _ := fmt.Sscanf(n, "%d neighbors of the returned notes were left out by fanout %d", &cut, &fan); c == 2 {
+				found = true
+				if cut != more {
+					t.Errorf("max_tokens %d: the note says %d, the returned notes hold %d", b, cut, more)
+				}
+			}
+		}
+		if (more > 0) != found {
+			t.Errorf("max_tokens %d: more=%d note=%v", b, more, found)
+		}
+	}
+}
+
+// ---- get_neighbors: paging and caps ----
+
+// A walk cut by its visit cap ends with a last page that says so, with no
+// cursor: following next_cursor ends, and the cap is explained on every page.
+func TestGetNeighborsVisitCappedPages(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes 10,100 notes")
+	}
+	e := newEnv(t)
+	e.write("hub.md", "# hub\n")
+	for i := 0; i < 10100; i++ {
+		e.write(fmt.Sprintf("s%05d.md", i), "[[hub]]\n")
+	}
+	args := map[string]any{"path": "hub", "direction": "in", "limit": 200}
+	pages := 0
+	for {
+		o := e.nb(args)
+		pages++
+		if !o.VisitCapped || !o.Truncated {
+			t.Fatalf("page %d: visit_capped=%v truncated=%v", pages, o.VisitCapped, o.Truncated)
+		}
+		if !containsNote(o.Notes, "cannot be reached by paging") || !containsNote(o.Notes, "relation") {
+			t.Fatalf("page %d must carry the visit-cap note: %v", pages, o.Notes)
+		}
+		if (o.NextCursor != "") != o.HasMore {
+			t.Fatalf("page %d: next_cursor %q has_more %v", pages, o.NextCursor, o.HasMore)
+		}
+		if o.NextCursor == "" {
+			if o.Returned == 0 || o.Total != 10000 {
+				t.Errorf("last page: %+v", o)
+			}
+			break
+		}
+		if pages > 60 {
+			t.Fatal("the chain does not end")
+		}
+		args["cursor"] = o.NextCursor
+	}
+	if pages != 50 {
+		t.Errorf("10,000 neighbors in pages of 200 = 50 pages, got %d", pages)
+	}
+}
+
+// The edge-scan cap is said on every page, with what to do about it.
+func TestGetNeighborsScanCapped(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes 1,000 notes of 200 links")
+	}
+	e := newEnv(t)
+	e.write("hub.md", "# hub\n")
+	var links strings.Builder
+	for j := 0; j < 200; j++ {
+		fmt.Fprintf(&links, "[[g%03d]] ", j)
+	}
+	for i := 0; i < 1000; i++ {
+		e.write(fmt.Sprintf("s%04d.md", i), "[[hub]] "+links.String()+"\n")
+	}
+	args := map[string]any{"path": "hub", "depth": 2, "limit": 200}
+	o := e.nb(args)
+	if !o.ScanCapped || !o.Truncated {
+		t.Fatalf("scan_capped=%v truncated=%v (total %d)", o.ScanCapped, o.Truncated, o.Total)
+	}
+	if !containsNote(o.Notes, "examined its limit of links") || !containsNote(o.Notes, "lower depth") || !containsNote(o.Notes, "relation") {
+		t.Errorf("scan cap note: %v", o.Notes)
+	}
+	if o.NextCursor == "" {
+		t.Fatalf("1,000 neighbors in pages of 200 must page: %+v", o.Total)
+	}
+	args["cursor"] = o.NextCursor
+	o = e.nb(args)
+	if !containsNote(o.Notes, "examined its limit of links") {
+		t.Errorf("page 2 lost the scan cap note: %v", o.Notes)
+	}
+}
+
+// Pages by key are exact: the "may repeat or skip" note belongs to positions.
+func TestGetNeighborsChangedNoteByCursorKind(t *testing.T) {
+	e := newEnv(t)
+	e.write("hub.md", "# hub\n")
+	for i := 0; i < 10; i++ {
+		e.write(fmt.Sprintf("s%02d.md", i*2), "[[hub]]\n")
+	}
+	o := e.nb(map[string]any{"path": "hub", "direction": "in", "limit": 3})
+	e.write("s01.md", "[[hub]]\n")
+	o = e.nb(map[string]any{"path": "hub", "direction": "in", "limit": 3, "cursor": o.NextCursor})
+	if !containsNote(o.Notes, "changed") || containsNote(o.Notes, "repeat or skip") || !containsNote(o.Notes, "none repeats") {
+		t.Errorf("a keyset page must not claim repeats or skips: %v", o.Notes)
+	}
+}
+
+// An unresolved target is shown with the name as written.
+func TestGetNeighborsGhostExample(t *testing.T) {
+	e := graphEnv(t)
+	o := e.nb(map[string]any{"path": "ghosty"})
+	found := false
+	for _, n := range o.Neighbors {
+		if n.Kind == "unresolved" {
+			found = true
+			if n.Example != "Missing note" || n.Path != "missing note" {
+				t.Errorf("ghost: %+v", n)
+			}
+		} else if n.Example != "" {
+			t.Errorf("only an unresolved entry has an example: %+v", n)
+		}
+	}
+	if !found {
+		t.Fatalf("no unresolved neighbor: %+v", o.Neighbors)
+	}
 }
