@@ -1,16 +1,19 @@
 package index_test
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/links"
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 )
 
@@ -348,5 +351,91 @@ func TestOversizedFrontmatterSkipped(t *testing.T) {
 	ix = build(t, newFake(map[string]string{"A.md": small, "X.md": ""}))
 	if got, want := edgeStrings(t, ix, "A.md"), []string{"supersedes -> X.md"}; !equalStrings(got, want) {
 		t.Errorf("small: edges = %q, want %q", got, want)
+	}
+}
+
+// A frontmatter under 256 KiB may still be hostile: a repeated key or
+// thousands of keys made yaml.v3 take seconds. Indexing stays fast, the note
+// gets plain links only, and a legitimate large frontmatter still works.
+func TestHostileFrontmatterIndexesFast(t *testing.T) {
+	flow := func(entry func(i int) string, n int) string {
+		var b strings.Builder
+		b.WriteString("---\nx: {")
+		for i := 0; i < n; i++ {
+			b.WriteString(entry(i))
+			b.WriteString(", ")
+		}
+		b.WriteString("}\nrelations:\n  supersedes: \"[[X]]\"\n---\nBody [[Y]].\n")
+		return b.String()
+	}
+	var block strings.Builder
+	block.WriteString("---\n")
+	for i := 0; i < 20000; i++ {
+		fmt.Fprintf(&block, "key%d: v\n", i)
+	}
+	block.WriteString("relations:\n  supersedes: \"[[X]]\"\n---\nBody [[Y]].\n")
+	var legit strings.Builder
+	legit.WriteString("---\n")
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&legit, "key%d: v\n", i)
+	}
+	legit.WriteString("relations:\n  supersedes: \"[[X]]\"\n---\nBody [[Y]].\n")
+
+	limit := 500 * time.Millisecond
+	if testvault.RaceEnabled {
+		limit *= 15
+	}
+	tests := []struct {
+		name  string
+		note  string
+		typed bool
+	}{
+		{"20000 repeated flow keys", flow(func(int) string { return "a: 1" }, 20000), false},
+		{"20000 distinct flow keys", flow(func(i int) string { return fmt.Sprintf("a%d: 1", i) }, 20000), false},
+		{"20000 distinct block keys", block.String(), false},
+		{"200 keys", legit.String(), true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.note) >= markdown.MaxFrontmatterBytes {
+				t.Fatalf("input is %d bytes, want under the frontmatter limit", len(tt.note))
+			}
+			start := time.Now()
+			ix := build(t, newFake(map[string]string{"A.md": tt.note, "X.md": "", "Y.md": ""}))
+			if d := time.Since(start); d > limit {
+				t.Errorf("Build took %v, want under %v", d, limit)
+			}
+			want := []string{" -> Y.md", " -> X.md"}
+			if tt.typed {
+				want = []string{" -> Y.md", "supersedes -> X.md"}
+			}
+			sort.Strings(want)
+			if got := edgeStrings(t, ix, "A.md"); !equalStrings(got, want) {
+				t.Errorf("edges = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// ParseFrontmatter and ParseRelations agree on a BOM note: both see it.
+func TestBOMNoteHasTypedEdge(t *testing.T) {
+	ix := build(t, newFake(map[string]string{
+		"A.md": "\ufeff" + fm("relations:", `  supersedes: "[[X]]"`) + "Body.\n",
+		"X.md": "",
+	}))
+	if got, want := edgeStrings(t, ix, "A.md"), []string{"supersedes -> X.md"}; !equalStrings(got, want) {
+		t.Errorf("edges = %q, want %q", got, want)
+	}
+}
+
+// A repeated top-level relations key makes the frontmatter invalid for
+// ParseFrontmatter, so it gives no typed edge: only the plain links remain.
+func TestDuplicateRelationsKeyGivesNoTypedEdge(t *testing.T) {
+	ix := build(t, newFake(map[string]string{
+		"A.md": fm("relations:", `  a: "[[X]]"`, "relations:", `  b: "[[Y]]"`),
+		"X.md": "", "Y.md": "",
+	}))
+	if got, want := edgeStrings(t, ix, "A.md"), []string{" -> X.md", " -> Y.md"}; !equalStrings(got, want) {
+		t.Errorf("edges = %q, want plain links only: %q", got, want)
 	}
 }

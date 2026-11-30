@@ -1,6 +1,8 @@
 package markdown
 
 import (
+	"fmt"
+	"reflect"
 	"strings"
 	"unicode/utf8"
 
@@ -101,12 +103,21 @@ func nextLine(s string, pos int) (line string, next int, more bool) {
 // ParseRelations reads the top-level relations: key of the frontmatter. It
 // accepts a mapping from a relation name to a string or to a list of strings,
 // in block or flow style, and returns one Relation per string, in document
-// order. span is the byte range of the relations value in content, [0,0] when
-// there is none; a comment on the last line of the value is part of it.
-// Everything it cannot use (numbers, booleans, null, nested maps and lists,
-// aliases, the reserved name, anything past 64 names or 256 strings) is
-// skipped and reported in issues. A frontmatter over MaxFrontmatterBytes is
-// not parsed. Aliases are never expanded.
+// order. Everything it cannot use (numbers, booleans, null, nested maps and
+// lists, aliases, the reserved name, anything past 64 names or 256 strings)
+// is skipped and reported in issues, at most maxRelationIssues of them and a
+// last one that says how many more there were. A frontmatter over
+// MaxFrontmatterBytes, one that repeats a key or one too complex to decode
+// (the cases where ParseFrontmatter fails) gives no relations. Aliases are
+// never expanded.
+//
+// span is the byte range of the relations value in content, [0,0] when there
+// is none or when it cannot be guaranteed: a Unicode line break (U+0085,
+// U+2028, U+2029, a lone CR) in the frontmatter, a top-level flow mapping, an
+// anchor or tag on the value, a YAML document marker, or any case where the
+// range, parsed again as the value of a lone relations: key, does not give
+// the same relations. A zero span means "unknown, do not edit in place". A
+// comment on the last line of the value is part of the span.
 func ParseRelations(content string) (rels []Relation, span [2]int, issues []RelationIssue) {
 	ys, ye, _, ok := FrontmatterSpan(content)
 	if !ok {
@@ -119,49 +130,76 @@ func ParseRelations(content string) (rels []Relation, span [2]int, issues []Rela
 	if !strings.Contains(text, "relations") {
 		return nil, span, nil
 	}
+	r := parseRelationsYAML(text)
+	if r.value != nil && (len(r.rels) > 0 || len(r.issues) > 0) {
+		span = relationsSpan(ys, text, r)
+	}
+	return r.rels, span, r.issues
+}
+
+// maxRelationIssues caps the issues of one note.
+const maxRelationIssues = 32
+
+type parsedRelations struct {
+	rels     []Relation
+	issues   []RelationIssue
+	top      *yaml.Node // the frontmatter's top-level mapping
+	value    *yaml.Node // the relations value, when it is a mapping
+	nextKey  *yaml.Node // the top-level key after relations
+	nameless int        // number of top-level keys
+}
+
+// parseRelationsYAML reads the relations of the YAML text of a frontmatter.
+func parseRelationsYAML(text string) (r parsedRelations) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
-		return nil, span, []RelationIssue{{"frontmatter", "invalid YAML"}}
+		r.issues = []RelationIssue{{"frontmatter", "invalid YAML"}}
+		return r
+	}
+	if err := checkYAMLNode(&doc); err != nil {
+		r.issues = []RelationIssue{{"frontmatter", err.Error()}}
+		return r
 	}
 	if doc.Kind != yaml.DocumentNode || len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
-		return nil, span, nil
+		return r
 	}
-	top := doc.Content[0].Content
+	r.top = doc.Content[0]
+	r.nameless = len(r.top.Content) / 2
+	top := r.top.Content
 	var value *yaml.Node
-	var nextKey *yaml.Node
 	for i := 0; i+1 < len(top); i += 2 {
 		k := top[i]
 		if k.Kind != yaml.ScalarNode || k.Value != "relations" {
 			continue
 		}
-		if value != nil {
-			issues = append(issues, RelationIssue{"relations", "duplicate key"})
-			continue
-		}
 		value = top[i+1]
 		if i+2 < len(top) {
-			nextKey = top[i+2]
+			r.nextKey = top[i+2]
 		}
+		break // checkYAMLNode guarantees there is only one
 	}
 	if value == nil {
-		return nil, span, issues
+		return r
 	}
 	switch {
 	case value.Kind == yaml.AliasNode:
-		return nil, span, append(issues, RelationIssue{"relations", "alias not supported"})
+		r.issues = []RelationIssue{{"relations", "alias not supported"}}
+		return r
 	case value.Kind == yaml.ScalarNode && value.ShortTag() == "!!null":
-		return nil, span, issues
+		return r
 	case value.Kind != yaml.MappingNode:
-		return nil, span, append(issues, RelationIssue{"relations", "must be a mapping"})
+		r.issues = []RelationIssue{{"relations", "must be a mapping"}}
+		return r
 	}
+	r.value = value
 
 	p := relationParser{}
 	p.walk(value)
-	rels, issues = p.rels, append(issues, p.issues...)
-	if len(rels) > 0 || len(p.issues) > 0 {
-		span = relationsSpan(content, ys, text, value, nextKey)
+	r.rels, r.issues = p.rels, p.issues
+	if p.dropped > 0 {
+		r.issues = append(r.issues, RelationIssue{"relations", fmt.Sprintf("%d more issues omitted", p.dropped)})
 	}
-	return rels, span, issues
+	return r
 }
 
 type relationParser struct {
@@ -171,9 +209,14 @@ type relationParser struct {
 	targets int
 
 	namesFull, targetsFull bool // the limit issue was reported
+	dropped                int  // issues past maxRelationIssues
 }
 
 func (p *relationParser) issue(key, reason string) {
+	if len(p.issues) >= maxRelationIssues {
+		p.dropped++
+		return
+	}
 	p.issues = append(p.issues, RelationIssue{key, reason})
 }
 
@@ -242,15 +285,22 @@ func (p *relationParser) add(name string, n *yaml.Node) {
 }
 
 // relationsSpan maps the value node's position, and the line of the next
-// top-level key, to a byte range of content. text is content[ys:ys+len(text)].
-func relationsSpan(content string, ys int, text string, value, nextKey *yaml.Node) [2]int {
-	start, ok := nodeOffset(text, value)
+// top-level key, to a byte range of content, or returns [0,0] when it cannot
+// guarantee the range. text is the YAML text, starting at content offset ys.
+func relationsSpan(ys int, text string, r parsedRelations) [2]int {
+	if r.top.Style&yaml.FlowStyle != 0 || r.value.Anchor != "" || r.value.Style&yaml.TaggedStyle != 0 {
+		return [2]int{}
+	}
+	if hasUnicodeBreak(text) || hasDocumentMarker(text) {
+		return [2]int{}
+	}
+	start, ok := nodeOffset(text, r.value)
 	if !ok {
 		return [2]int{}
 	}
 	end := len(text)
-	if nextKey != nil {
-		if off, ok := lineOffset(text, nextKey.Line); ok && off >= start {
+	if r.nextKey != nil {
+		if off, ok := lineOffset(text, r.nextKey.Line); ok && off >= start {
 			end = off
 		}
 	}
@@ -259,7 +309,7 @@ func relationsSpan(content string, ys int, text string, value, nextKey *yaml.Nod
 	for {
 		seg = strings.TrimRight(seg, " \t\r\n")
 		i := strings.LastIndexByte(seg, '\n')
-		if !strings.HasPrefix(strings.TrimSpace(seg[i+1:]), "#") || i < 0 {
+		if i < 0 || !strings.HasPrefix(strings.TrimSpace(seg[i+1:]), "#") {
 			break
 		}
 		seg = seg[:i]
@@ -267,7 +317,45 @@ func relationsSpan(content string, ys int, text string, value, nextKey *yaml.Nod
 	if seg == "" {
 		return [2]int{}
 	}
+	// The range, alone under a relations: key, must say the same thing.
+	again := parseRelationsYAML("relations:\n" + strings.Repeat(" ", r.value.Column-1) + seg + "\n")
+	if again.value == nil || again.nameless != 1 ||
+		!reflect.DeepEqual(again.rels, r.rels) || !reflect.DeepEqual(again.issues, r.issues) {
+		return [2]int{}
+	}
 	return [2]int{ys + start, ys + start + len(seg)}
+}
+
+// hasUnicodeBreak reports whether text has a line break other than "\n" and
+// "\r\n". yaml counts them as line ends, so line numbers would not match.
+func hasUnicodeBreak(text string) bool {
+	if strings.ContainsAny(text, "\u0085\u2028\u2029") {
+		return true
+	}
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\r' && (i+1 >= len(text) || text[i+1] != '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDocumentMarker reports whether a line starts a YAML document marker:
+// "---" or "..." followed by a space, a tab or the end of the line.
+func hasDocumentMarker(text string) bool {
+	for len(text) > 0 {
+		line := text
+		if i := strings.IndexByte(text, '\n'); i >= 0 {
+			line, text = text[:i], text[i+1:]
+		} else {
+			text = ""
+		}
+		if len(line) >= 3 && (line[:3] == "---" || line[:3] == "...") &&
+			(len(line) == 3 || line[3] == ' ' || line[3] == '\t' || line[3] == '\r') {
+			return true
+		}
+	}
+	return false
 }
 
 // lineOffset returns the byte offset in text of the start of the 1-based line.

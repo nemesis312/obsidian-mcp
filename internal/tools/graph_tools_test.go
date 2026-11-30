@@ -232,3 +232,37 @@ func TestRelationFieldInOutgoingAndBacklinks(t *testing.T) {
 		t.Errorf("plain edge changed shape: %s", text)
 	}
 }
+
+// A body link and a typed link to the same note are two edges, but the
+// metadata lists each path once.
+func TestNoteMetadataDedupesPaths(t *testing.T) {
+	e := newEnv(t)
+	e.write("A.md", "---\nrelations:\n  supersedes: \"[[B]]\"\n---\nBody [[B]] and [[C]].\n")
+	e.write("B.md", "Back to [[A]].\n")
+	e.write("C.md", "")
+	e.write("D.md", "---\nrelations:\n  extends: \"[[A]]\"\n---\nSee [[A]].\n")
+
+	get := func(path string) (out, back []string) {
+		t.Helper()
+		text, isErr := e.call("get_note_metadata", map[string]any{"path": path})
+		if isErr {
+			t.Fatalf("get_note_metadata(%s): %s", path, text)
+		}
+		var res struct {
+			Outgoing  []string `json:"outgoing"`
+			Backlinks []string `json:"backlinks"`
+		}
+		if err := json.Unmarshal([]byte(text), &res); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+		return res.Outgoing, res.Backlinks
+	}
+	out, _ := get("A.md")
+	if strings.Join(out, ",") != "B.md,C.md" {
+		t.Errorf("outgoing = %v, want [B.md C.md] with B once, first-seen order", out)
+	}
+	_, back := get("A.md")
+	if strings.Join(back, ",") != "B.md,D.md" {
+		t.Errorf("backlinks = %v, want [B.md D.md]", back)
+	}
+}

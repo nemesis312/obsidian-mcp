@@ -630,20 +630,24 @@ func parse(path, content string) *entry {
 		refs = append(refs, ref{Ref: r, fmOnly: inFM})
 	}
 	e := &entry{Note: Note{Path: path}}
+	// Relations are read only from a frontmatter ParseFrontmatter accepts: one
+	// that is invalid, repeats a key or is too complex gives plain links only.
 	if !bigFM {
-		if fm, _, err := markdown.ParseFrontmatter(content); err == nil && fm != nil {
-			e.Frontmatter = fm.Data
-		}
-		rels, _, _ := markdown.ParseRelations(content)
-		typed := map[typedKey]bool{}
-		for _, rel := range rels {
-			for _, r := range links.Extract(rel.Value) {
-				k := typedKey{refKey{r.Kind, targetOf(r), r.Target == ""}, rel.Name}
-				if typed[k] {
-					continue
+		if fm, _, err := markdown.ParseFrontmatter(content); err == nil {
+			if fm != nil {
+				e.Frontmatter = fm.Data
+			}
+			rels, _, _ := markdown.ParseRelations(content)
+			typed := map[typedKey]bool{}
+			for _, rel := range rels {
+				for _, r := range links.Extract(rel.Value) {
+					k := typedKey{refKey{r.Kind, targetOf(r), r.Target == ""}, rel.Name}
+					if typed[k] {
+						continue
+					}
+					typed[k] = true
+					refs = append(refs, ref{Ref: r, rel: rel.Name})
 				}
-				typed[k] = true
-				refs = append(refs, ref{Ref: r, rel: rel.Name})
 			}
 		}
 	}
@@ -716,8 +720,10 @@ func (ix *Index) NotePaths() []string {
 // RefSets returns, without refreshing, every indexed note path and every
 // attachment path, both sorted, and each note's refs: one ref per distinct
 // (kind, normalized target), the first occurrence, whether it is a plain link
-// or inside a relation. Every note has an entry in refs, empty when it has no
-// links. All of it is a copy.
+// or inside a relation. A ref found only inside a relation value has its Raw
+// and Offset relative to the value as YAML decoded it, not to the note; only
+// its target is meaningful. Every note has an entry in refs, empty when it
+// has no links. All of it is a copy.
 func (ix *Index) RefSets() (notes, attachments []string, refs map[string][]links.Ref) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()

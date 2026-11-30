@@ -61,9 +61,12 @@ func TestParseRelationsShapes(t *testing.T) {
 		{"empty relations", note("relations:"), nil, nil},
 		{"relations is a list", note("relations:", `  - "[[A]]"`), nil,
 			[]markdown.RelationIssue{iss("relations", "must be a mapping")}},
-		{"duplicate relations key", note("relations:", `  a: "[[A]]"`, "relations:", `  b: "[[B]]"`),
-			[]markdown.Relation{rel("a", "[[A]]")},
-			[]markdown.RelationIssue{iss("relations", "duplicate key")}},
+		// ParseFrontmatter refuses a frontmatter with a repeated key, so no
+		// typed edge may come from one.
+		{"duplicate relations key", note("relations:", `  a: "[[A]]"`, "relations:", `  b: "[[B]]"`), nil,
+			[]markdown.RelationIssue{iss("frontmatter", "duplicate key")}},
+		{"duplicate key elsewhere", note("title: a", "title: b", "relations:", `  a: "[[A]]"`), nil,
+			[]markdown.RelationIssue{iss("frontmatter", "duplicate key")}},
 		{"value with no link", note("relations:", `  plain: "just words"`),
 			[]markdown.Relation{rel("plain", "just words")}, nil},
 		{"reserved name", note("relations:", `  links_to: "[[A]]"`), nil,
@@ -164,22 +167,39 @@ func TestRelationsLimits(t *testing.T) {
 }
 
 func TestRelationsYAMLAliasBomb(t *testing.T) {
+	// a39 expands to 9^40 scalars if anything follows its aliases. Aliases sit
+	// in values, in a relation name's list and as the relation value itself.
 	lines := []string{"x: &a0 [z, z, z, z, z, z, z, z, z]"}
 	for i := 1; i < 40; i++ {
 		prev := fmt.Sprintf("*a%d", i-1)
 		lines = append(lines, fmt.Sprintf("x%d: &a%d [%s]", i, i, strings.TrimSuffix(strings.Repeat(prev+", ", 9), ", ")))
 	}
-	lines = append(lines, "relations:", "  bomb: *a39", "  ok: \"[[A]]\"", "  list: [*a38, *a39]")
+	lines = append(lines, "relations:", "  bomb: *a39", "  ok: \"[[A]]\"", "  list: [*a38, *a39]", "  deep:", "    - *a39")
+	content := note(lines...)
 	start := time.Now()
-	rels, _, issues := markdown.ParseRelations(note(lines...))
-	if d := time.Since(start); d > 100*time.Millisecond {
+	rels, _, issues := markdown.ParseRelations(content)
+	if d := time.Since(start); d > limit(100*time.Millisecond) {
 		t.Errorf("alias bomb took %v, want under 100ms", d)
 	}
 	if len(rels) != 1 || rels[0].Name != "ok" {
 		t.Errorf("rels = %v, want only ok", rels)
 	}
-	if len(issues) == 0 {
-		t.Errorf("want issues for the aliases")
+	if len(issues) < 3 {
+		t.Errorf("want an issue for each alias, got %v", issues)
+	}
+
+	// An alias as the whole relations value, and as a name's value.
+	for _, c := range []string{
+		note("a: &r {k: \"[[A]]\"}", "relations: *r"),
+		note("a: &r \"[[A]]\"", "relations:", "  k: *r"),
+	} {
+		rels, span, issues := markdown.ParseRelations(c)
+		if len(rels) != 0 || len(issues) != 1 {
+			t.Errorf("alias value: rels=%v issues=%v for %q", rels, issues, c)
+		}
+		if span != [2]int{} {
+			t.Errorf("alias value gave span %v", span)
+		}
 	}
 }
 
@@ -212,5 +232,49 @@ func TestFrontmatterSpan(t *testing.T) {
 		if (fm != nil) != ok {
 			t.Errorf("%q: ParseFrontmatter found=%v, FrontmatterSpan ok=%v", c, fm != nil, ok)
 		}
+	}
+}
+
+func TestRelationsSpanUnsureIsZero(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{"U+2028 before the value", "---\ntitle: \"a\u2028b\"\nrelations:\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"U+0085 before the value", "---\ntitle: \"a\u0085b\"\nrelations:\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"U+2029 before the value", "---\ntitle: \"a\u2029b\"\nrelations:\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"lone CR before the value", "---\ntitle: \"a\rb\"\nrelations:\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"top-level flow mapping", "---\n{relations: {supersedes: \"[[A]]\"}, b: 1}\n---\nbody"},
+		{"literal scalar ending in a #", "---\nrelations:\n  k: |\n    [[A]]\n    # not a comment\ntags: [x]\n---\nbody"},
+		{"folded scalar ending in a #", "---\nrelations:\n  k: >\n    [[A]]\n    # not a comment\ntags: [x]\n---\nbody"},
+		{"anchor on the value", "---\nrelations: &r\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"tag on the value", "---\nrelations: !!map\n  supersedes: \"[[A]]\"\ntags: [x]\n---\nbody"},
+		{"document end marker", "---\nrelations:\n  supersedes: \"[[A]]\"\n...\n--- other\nb: 1\n---\nbody"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rels, span, _ := markdown.ParseRelations(tt.content)
+			if len(rels) == 0 {
+				t.Fatalf("relations not parsed from %q", tt.content)
+			}
+			if span != [2]int{} {
+				t.Errorf("span = %v (%q), want [0 0]: it cannot be guaranteed", span, tt.content[span[0]:span[1]])
+			}
+		})
+	}
+}
+
+func TestRelationsIssuesAreCapped(t *testing.T) {
+	lines := []string{"relations:", "  k:"}
+	for i := 0; i < 15000; i++ {
+		lines = append(lines, "    - 1")
+	}
+	_, _, issues := markdown.ParseRelations(note(lines...))
+	if len(issues) < 2 || len(issues) > 40 {
+		t.Fatalf("%d issues, want a small capped list", len(issues))
+	}
+	last := issues[len(issues)-1]
+	if last.Key != "relations" || !strings.Contains(last.Reason, "omitted") {
+		t.Errorf("last issue = %+v, want an overflow note", last)
 	}
 }

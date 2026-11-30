@@ -183,16 +183,25 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 
 		// Outgoing link targets and backlinking notes, as paths (ghost
 		// targets as their lookup key). Errors leave the lists empty.
+		// A note linked twice (a body link and a typed one) is listed once.
 		outgoing := []string{}
 		if edges, err := v.GetOutgoingLinks(path); err == nil {
+			seen := map[string]bool{}
 			for _, e := range edges {
-				outgoing = append(outgoing, e.To)
+				if !seen[e.To] {
+					seen[e.To] = true
+					outgoing = append(outgoing, e.To)
+				}
 			}
 		}
 		backlinks := []string{}
 		if edges, err := v.GetBacklinks(path); err == nil {
+			seen := map[string]bool{}
 			for _, e := range edges {
-				backlinks = append(backlinks, e.From)
+				if !seen[e.From] {
+					seen[e.From] = true
+					backlinks = append(backlinks, e.From)
+				}
 			}
 		}
 
