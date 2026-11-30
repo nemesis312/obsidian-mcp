@@ -65,6 +65,12 @@ func Headings(content string) []Heading {
 		pos = next
 	}
 
+	// pendingBlock is true when, since the last line that ends a paragraph
+	// (a blank line, a heading, an underline or a thematic break) and before
+	// line i, some line opened a list item, quote, table row or fence. Such
+	// a line keeps the lines after it from being a setext heading text, so
+	// one pass keeps what a walk back from every line would find.
+	pendingBlock := false
 	var hs []Heading
 	for i := 0; i < len(lines); i++ {
 		l := lines[i]
@@ -74,59 +80,48 @@ func Headings(content string) []Heading {
 				Level: level, Text: atxText(content[l.start:l.end], level),
 				Start: l.start, BodyStart: l.next,
 			})
+			pendingBlock = false
 			continue
 		}
-		if i+1 < len(lines) && isParagraphLine(m) {
-			// The underline makes a heading only of a plain paragraph: walk
-			// back to the paragraph's first line (after a blank line, a
-			// heading, an underline or thematic break, or the start) and
-			// give up when a line on the way opens a list item, a quote, a
-			// table row or a fence, which would end the paragraph there.
-			plain := true
-			for j := i; j >= 0; j-- {
-				mj := masked[lines[j].start:lines[j].end]
-				if j < i {
-					if _, ok := atxLevel(mj); ok || strings.TrimSpace(mj) == "" || setextLevel(mj) > 0 {
-						break
-					}
-				}
-				if opensBlock(mj) {
-					plain = false
-					break
-				}
-			}
-			if !plain {
-				continue
-			}
+		if strings.TrimSpace(m) == "" || setextLevel(m) > 0 {
+			pendingBlock = false
+			continue
+		}
+		opens := opensBlock(m)
+		if i+1 < len(lines) && isParagraphLine(m) && !pendingBlock && !opens {
 			u := lines[i+1]
 			if level := setextLevel(masked[u.start:u.end]); level > 0 {
 				hs = append(hs, Heading{
 					Level: level, Text: strings.TrimSpace(content[l.start:l.end]),
 					Start: l.start, BodyStart: u.next,
 				})
+				// The underline ends the paragraph, like any underline.
+				pendingBlock = false
 				i++
+				continue
 			}
 		}
+		pendingBlock = pendingBlock || opens
 	}
 
-	var stack []Heading
+	// open holds the indexes of the headings whose section is still open;
+	// their levels strictly increase. A heading closes every open section of
+	// its own or a deeper level, so each heading is pushed and popped once.
+	var open []int
 	for i := range hs {
-		for len(stack) > 0 && stack[len(stack)-1].Level >= hs[i].Level {
-			stack = stack[:len(stack)-1]
+		for len(open) > 0 && hs[open[len(open)-1]].Level >= hs[i].Level {
+			hs[open[len(open)-1]].End = hs[i].Start
+			open = open[:len(open)-1]
 		}
 		path := hs[i].Text
-		if len(stack) > 0 {
-			path = stack[len(stack)-1].Path + " > " + path
+		if len(open) > 0 {
+			path = hs[open[len(open)-1]].Path + " > " + path
 		}
 		hs[i].Path = path
-		stack = append(stack, hs[i])
+		open = append(open, i)
+	}
+	for _, i := range open {
 		hs[i].End = len(content)
-		for j := i + 1; j < len(hs); j++ {
-			if hs[j].Level <= hs[i].Level {
-				hs[i].End = hs[j].Start
-				break
-			}
-		}
 	}
 	return hs
 }
