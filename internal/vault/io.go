@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -195,6 +196,9 @@ func (v *Vault) ReadNoteHead(path string, max int) (content string, partial bool
 	safePath, err := v.security.ValidatePath(path)
 	if err != nil {
 		return "", false, err
+	}
+	if readNoteHook != nil {
+		readNoteHook()
 	}
 	b, partial, err := v.readValidatedLimit("read note", path, safePath, max)
 	return string(b), partial, err
@@ -391,28 +395,21 @@ func (v *Vault) ReadCanvas(path string) (*markdown.Canvas, error) {
 	return markdown.ParseCanvas(content)
 }
 
-// SearchVault searches for notes containing a query string
+// SearchVault returns the paths of the notes that match query, best first,
+// from the ranked engine (see Search): whole folded words, any of them, at
+// most MaxSearchVaultResults. It reads no file. It is the form search_vault
+// keeps (phase 4, Q1); a caller that needs the total, snippets or paging uses
+// Search, because this one cannot say that more results exist.
 func (v *Vault) SearchVault(query string) ([]string, error) {
-	files, err := v.ListFiles()
+	page, err := v.Search(context.Background(), SearchRequest{Query: query, Limit: MaxSearchVaultResults, NoSnippets: true})
 	if err != nil {
 		return nil, err
 	}
-
-	var matches []string
-	lowerQuery := strings.ToLower(query)
-
-	for _, file := range files {
-		content, err := v.ReadNote(file)
-		if err != nil {
-			continue // Skip files we can't read
-		}
-
-		if strings.Contains(strings.ToLower(content), lowerQuery) {
-			matches = append(matches, file)
-		}
+	paths := make([]string, 0, len(page.Hits))
+	for _, h := range page.Hits {
+		paths = append(paths, h.Path)
 	}
-
-	return matches, nil
+	return paths, nil
 }
 
 // GetFrontmatter extracts frontmatter from the note arg addresses (see

@@ -512,6 +512,14 @@ func (ix *Index) Outgoing(path string) ([]Edge, error) {
 	return ix.outgoingLocked(path)
 }
 
+// OutgoingNoRefresh is Outgoing without the refresh: the caller refreshed
+// already, once for its whole call. It is a snapshot taken under the read lock.
+func (ix *Index) OutgoingNoRefresh(path string) ([]Edge, error) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.outgoingLocked(path)
+}
+
 // outgoingLocked is Outgoing without the refresh. ix.mu must be held.
 func (ix *Index) outgoingLocked(path string) ([]Edge, error) {
 	e, err := ix.noteLocked(path)
@@ -526,6 +534,14 @@ func (ix *Index) Backlinks(path string) ([]Edge, error) {
 	if err := ix.Refresh(); err != nil {
 		return nil, err
 	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.backlinksLocked(path)
+}
+
+// BacklinksNoRefresh is Backlinks without the refresh: the caller refreshed
+// already, once for its whole call.
+func (ix *Index) BacklinksNoRefresh(path string) ([]Edge, error) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	return ix.backlinksLocked(path)
@@ -559,6 +575,14 @@ func (ix *Index) Orphans() []string {
 // refresh error is ignored: it serves the last good state.
 func (ix *Index) Graph() ([]GraphNode, []Edge) {
 	_ = ix.Refresh()
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.graphLocked()
+}
+
+// GraphNoRefresh is Graph without the refresh: the caller refreshed already,
+// once for its whole call.
+func (ix *Index) GraphNoRefresh() ([]GraphNode, []Edge) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	return ix.graphLocked()
