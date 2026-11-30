@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
@@ -29,10 +30,13 @@ const (
 	maxResultTags = 10
 	// maxEchoQueryBytes bounds the query text a response repeats.
 	maxEchoQueryBytes = 512
+	// overviewListBudget is the wire bytes each list of the overview may take.
+	overviewListBudget = 12 * 1024
 )
 
 type searchHit struct {
 	Path          string   `json:"path"`
+	PathTooLong   bool     `json:"path_too_long,omitempty"`
 	Title         string   `json:"title"`
 	Score         float64  `json:"score"`
 	MatchedIn     []string `json:"matched_in"`
@@ -90,7 +94,7 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"The response has total (all matches), returned, truncated and notes. "+
 			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
-			"For a connected answer about a topic, use query_graph. To list files by folder, use list_vault_files.",
+			"To list files by folder, use list_vault_files.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
@@ -114,22 +118,39 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 		}
 
 		n := a.Notes()
+		var c clipper
 		hits := make([]searchHit, 0, len(page.Hits))
 		partial := 0
 		for _, h := range page.Hits {
-			hits = append(hits, formatHit(h))
+			hits = append(hits, formatHit(&c, h))
 			if h.Meta.Partial {
 				partial++
 			}
 		}
-		hits, dropped := fitItems(hits, searchBodyBudget)
+		c.addNotes(&n)
+		hits, dropped := fitItems(hits, searchBodyBudget, shrinkHit)
+		if len(hits) == 0 && len(page.Hits) > 0 {
+			return errorResult("The search could not build a result. Try again with a smaller limit.") // unreachable: fitItems keeps one
+		}
 		next, hasMore := page.NextOffset, page.HasMore
 		if dropped > 0 {
 			next, hasMore = page.Offset+len(hits), true
 			n.Addf("%d results were left out to keep the response under the size limit. The next page starts with them.", dropped)
 		}
+		if hasMore && next <= cur.Off {
+			return errorResult("The search could not continue from here. Narrow the query or add filters.") // a cursor must always advance
+		}
 
-		n.noteIfChanged(cur, page.Total)
+		if cur.changed(page.Total, page.Generation) {
+			n.noteIfChanged(cur, page.Total, page.Generation)
+			if cur.After != "" {
+				if v.HasNote(cur.After) {
+					n.Add("The last note of the previous page still exists, but notes before it may have changed rank.")
+				} else {
+					n.Add("The last note of the previous page no longer exists, so this page may start at a different place than the previous one ended.")
+				}
+			}
+		}
 		if page.Order == index.OrderDate {
 			n.Add("No query words were given, so these are the notes that pass the filters, newest first.")
 		}
@@ -156,7 +177,11 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 
 		next0 := ""
 		if hasMore {
-			next0 = a.NextCursor(&n, cursor{Off: next, Total: page.Total})
+			last := ""
+			if len(hits) > 0 {
+				last = hits[len(hits)-1].Path
+			}
+			next0 = a.NextCursor(&n, cursor{Off: next, After: last, Total: page.Total, Gen: page.Generation})
 		}
 		if next0 != "" {
 			n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next results.")
@@ -178,11 +203,12 @@ func filterEmpty(f index.Filter) bool {
 		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero()
 }
 
-func formatHit(h vault.SearchHitOut) searchHit {
+func formatHit(c *clipper, h vault.SearchHitOut) searchHit {
+	path, tooLong := c.path(h.Path)
 	out := searchHit{
-		Path: h.Path, Title: h.Meta.Title, Score: math.Round(h.Score*100) / 100,
+		Path: path, PathTooLong: tooLong, Title: c.title(h.Meta.Title), Score: math.Round(h.Score*100) / 100,
 		MatchedIn: append([]string{}, h.Fields...), Snippet: h.Snippet, SnippetFrom: h.SnippetFrom,
-		Tags: []string{}, Project: h.Meta.Project, Type: h.Meta.Type, Status: h.Meta.Status,
+		Tags: []string{}, Project: c.name(h.Meta.Project), Type: c.name(h.Meta.Type), Status: c.name(h.Meta.Status),
 		Partial: h.Meta.Partial,
 	}
 	if h.SnippetFrom == vault.SnippetFromSummary && h.SnippetReason != vault.ReasonDisabled {
@@ -192,15 +218,24 @@ func formatHit(h vault.SearchHitOut) searchHit {
 	if len(tags) > maxResultTags {
 		tags, out.TagsTruncated = tags[:maxResultTags], true
 	}
-	out.Tags = append(out.Tags, tags...)
+	for _, t := range tags {
+		out.Tags = append(out.Tags, c.tag(t))
+	}
 	if !h.Date.IsZero() {
 		out.Updated = h.Date.UTC().Format(time.RFC3339)
 	}
 	return out
 }
 
+// shrinkHit drops the optional parts of a result that alone is too big.
+func shrinkHit(h searchHit) searchHit {
+	h.Snippet, h.Tags, h.TagsTruncated = "", []string{}, true
+	return h
+}
+
 type hubJSON struct {
 	Path        string `json:"path"`
+	PathTooLong bool   `json:"path_too_long,omitempty"`
 	Degree      int    `json:"degree"`
 	In          int    `json:"in"`
 	Out         int    `json:"out"`
@@ -242,7 +277,7 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 		intParam("top", "How many entries each list (hubs, top_tags, relations, projects, types) holds.", overviewDefaultTop, 1, overviewMaxTop))
 
 	newReadTool("get_vault_overview",
-		"Summarize the vault in one small response (about 6 KB at most): counts of notes, attachments, links, typed links (frontmatter relations), unresolved link targets (names that are linked but have no note) and orphans (notes with no links in or out), "+
+		"Summarize the vault in one small response (under 60 KB whatever the vault holds, usually 2 to 6 KB): counts of notes, attachments, links, typed links (frontmatter relations), unresolved link targets (names that are linked but have no note) and orphans (notes with no links in or out), "+
 			"plus lists of hubs (the notes with the most distinct neighbors), top tags, relations, projects and types. "+
 			"Each list holds 10 entries by default and 25 at most (top). "+
 			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
@@ -264,53 +299,102 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 		if ov.Partial > 0 {
 			n.Addf("%d notes are very large and only partly indexed, so counts that depend on their text may be low.", ov.Partial)
 		}
+		var c clipper
 		resp := overviewResponse{
 			NoteCount: ov.Notes, AttachmentCount: ov.Attachments, LinkCount: ov.NoteLinks,
 			TypedLinkCount: ov.TypedLinks, AttachmentLinkCount: ov.AttachmentLinks,
 			UnresolvedLinkCount: ov.UnresolvedLinks, UnresolvedTargetCount: ov.UnresolvedTargets,
 			OrphanCount: ov.Orphans, PartialNoteCount: ov.Partial, Top: a.Int("top"),
-			Hubs: []hubJSON{}, TopTags: []tagCountJSON{}, Relations: []nameCountJSON{},
-			Projects: []nameCountJSON{}, Types: []nameCountJSON{},
-			Hints: overviewHints(ov), Notes: n,
 		}
 		for _, h := range ov.Hubs {
-			resp.Hubs = append(resp.Hubs, hubJSON{h.Path, h.Degree, h.In, h.Out, h.Attachments})
+			p, long := c.path(h.Path)
+			resp.Hubs = append(resp.Hubs, hubJSON{Path: p, PathTooLong: long, Degree: h.Degree, In: h.In, Out: h.Out, Attachments: h.Attachments})
 		}
 		for _, t := range ov.TopTags {
-			resp.TopTags = append(resp.TopTags, tagCountJSON{t.Tag, t.Count})
+			resp.TopTags = append(resp.TopTags, tagCountJSON{c.tag(t.Tag), t.Count})
 		}
-		for _, r := range ov.Relations {
-			resp.Relations = append(resp.Relations, nameCountJSON{r.Name, r.Count})
+		names := func(in []index.NameCount) []nameCountJSON {
+			var out []nameCountJSON
+			for _, x := range in {
+				out = append(out, nameCountJSON{c.name(x.Name), x.Count})
+			}
+			return out
 		}
-		for _, p := range ov.Projects {
-			resp.Projects = append(resp.Projects, nameCountJSON{p.Name, p.Count})
+		resp.Relations, resp.Projects, resp.Types = names(ov.Relations), names(ov.Projects), names(ov.Types)
+		c.addNotes(&n)
+		// Each list gets its own share of the budget, so the whole response
+		// stays far under the cap whatever the vault holds.
+		var cutLists []string
+		trim := func(name string, kept, dropped int) {
+			if dropped > 0 {
+				cutLists = append(cutLists, name)
+			}
+			_ = kept
 		}
-		for _, t := range ov.Types {
-			resp.Types = append(resp.Types, nameCountJSON{t.Name, t.Count})
+		var d int
+		resp.Hubs, d = fitItems(resp.Hubs, overviewListBudget, nil)
+		trim("hubs", len(resp.Hubs), d)
+		resp.TopTags, d = fitItems(resp.TopTags, overviewListBudget, nil)
+		trim("top_tags", len(resp.TopTags), d)
+		resp.Relations, d = fitItems(resp.Relations, overviewListBudget, nil)
+		trim("relations", len(resp.Relations), d)
+		resp.Projects, d = fitItems(resp.Projects, overviewListBudget, nil)
+		trim("projects", len(resp.Projects), d)
+		resp.Types, d = fitItems(resp.Types, overviewListBudget, nil)
+		trim("types", len(resp.Types), d)
+		if len(cutLists) > 0 {
+			n.Addf("These lists were shortened to keep the response small: %s. Lower top or add filters to see the rest.", strings.Join(cutLists, ", "))
 		}
+		if resp.Hubs == nil {
+			resp.Hubs = []hubJSON{}
+		}
+		if resp.TopTags == nil {
+			resp.TopTags = []tagCountJSON{}
+		}
+		for _, l := range []*[]nameCountJSON{&resp.Relations, &resp.Projects, &resp.Types} {
+			if *l == nil {
+				*l = []nameCountJSON{}
+			}
+		}
+		firstHub := ""
+		if len(ov.Hubs) > 0 {
+			firstHub = ov.Hubs[0].Path
+		}
+		resp.Hints = overviewHints(ov, firstHub, func(tool string) bool { return s.GetTool(tool) != nil })
+		resp.Notes = n
 		return jsonResult(resp)
 	})
 }
 
 // overviewHints names the next tool to call, in plain sentences, from what the
-// overview found. The order is fixed.
-func overviewHints(ov index.Overview) []string {
-	var h []string
+// overview found. A hint that names a tool appears only when that tool is
+// registered (has). hubPath is written into a sentence, so it is made safe.
+func overviewHints(ov index.Overview, hubPath string, has func(tool string) bool) []string {
 	if ov.Notes == 0 {
 		return []string{"No notes match. Check the filter, or call list_vault_files to see what the vault holds."}
 	}
-	h = append(h, "Call search_notes with a few keywords to find notes, or query_graph with a keyword query to get a connected answer.")
-	if len(ov.Hubs) > 0 {
-		h = append(h, fmt.Sprintf("Call get_neighbors with a hub path such as %s to see what it links to and what links to it.", ov.Hubs[0].Path))
+	var h []string
+	add := func(tool, text string) {
+		if has(tool) {
+			h = append(h, text)
+		}
+	}
+	add("search_notes", "Call search_notes with a few keywords to find notes.")
+	add("query_graph", "Call query_graph with a keyword query to get a connected answer.")
+	if hubPath != "" {
+		add("get_neighbors", fmt.Sprintf("Call get_neighbors with a hub path such as %s to see what it links to and what links to it.", display(hubPath)))
 	}
 	if ov.Orphans > 0 {
-		h = append(h, fmt.Sprintf("%d notes have no links in or out. Call get_orphaned_notes to list them.", ov.Orphans))
+		add("get_orphaned_notes", fmt.Sprintf("%d notes have no links in or out. Call get_orphaned_notes to list them.", ov.Orphans))
 	}
 	if ov.UnresolvedTargets > 0 {
-		h = append(h, fmt.Sprintf("%d link targets have no note. Call list_unresolved_links to see which names are linked but missing.", ov.UnresolvedTargets))
+		add("list_unresolved_links", fmt.Sprintf("%d link targets have no note. Call list_unresolved_links to see which names are linked but missing.", ov.UnresolvedTargets))
 	}
 	if len(ov.TopTags) > 0 {
-		h = append(h, "Call get_notes_by_tag with a tag from top_tags to list its notes.")
+		add("get_notes_by_tag", "Call get_notes_by_tag with a tag from top_tags to list its notes.")
+	}
+	if h == nil {
+		h = []string{}
 	}
 	return h
 }

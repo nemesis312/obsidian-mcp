@@ -206,7 +206,7 @@ func TestDescriptionsMentionVersion(t *testing.T) {
 			t.Errorf("%s description lacks expected_version: %q", name, tool.Description)
 		}
 		found := false
-		for _, r := range tool.InputSchema.Required {
+		for _, r := range toolSchema(tool).Required {
 			found = found || r == "expected_version"
 		}
 		if !found {
@@ -218,7 +218,7 @@ func TestDescriptionsMentionVersion(t *testing.T) {
 		if !strings.Contains(tool.Description, "expected_version is optional") {
 			t.Errorf("%s description: %q", name, tool.Description)
 		}
-		for _, r := range tool.InputSchema.Required {
+		for _, r := range toolSchema(tool).Required {
 			if r == "expected_version" {
 				t.Errorf("%s: expected_version must be optional", name)
 			}

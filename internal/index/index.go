@@ -134,6 +134,11 @@ type Index struct {
 	// because its walk and reads may be older than that write.
 	epoch   uint64
 	written map[string]uint64
+	// gen identifies the state of the index: it changes whenever the set of
+	// notes or attachments, or the content of any note, changes (a refresh that
+	// finds nothing new leaves it alone). It starts at a time-based value, so
+	// two processes never share one by accident. See Generation.
+	gen uint64
 
 	// corpus holds the search document of every note, keyed by path. It and
 	// tagIdx change only under ix.mu, in setLocked and dropLocked, so they
@@ -167,6 +172,7 @@ func Build(src Source) (*Index, error) {
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
 		written:  map[string]uint64{},
+		gen:      uint64(time.Now().UnixNano()),
 		corpus:   search.NewCorpus(search.Limits{}),
 		tagIdx:   map[string]*tagSet{},
 	}
@@ -300,6 +306,7 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		}
 		if _, ok := ix.notes[p]; ok {
 			ix.dropLocked(p)
+			ix.gen++
 			pathsChanged = true
 		}
 	}
@@ -311,6 +318,7 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		if errors.Is(r.err, fs.ErrNotExist) {
 			if existed {
 				ix.dropLocked(r.path)
+				ix.gen++
 				pathsChanged = true
 			}
 			continue
@@ -320,6 +328,9 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 			// Unreadable: an existing note with no content. A zero stat
 			// makes the next Refresh retry it, so transient locks heal.
 			stat = FileStat{}
+		}
+		if r.err == nil || !existed {
+			ix.gen++ // an unreadable note that stays unreadable is not a change
 		}
 		e.stat = stat
 		e.mtime = r.stat.ModTime
@@ -335,13 +346,27 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 			ix.atts[s.Path] = struct{}{}
 		}
 		pathsChanged = true
+		ix.gen++
 	}
 	ix.reindex(pathsChanged, changed)
+}
+
+// Generation returns a number that changes whenever the indexed notes or
+// attachments change in any way a query could show: a note added, removed,
+// edited or moved, by this server or by anything else (once a Refresh has seen
+// it). It is the same on every call while nothing changes, and it is not kept
+// across restarts: a new process starts at another value. A caller that pages
+// through a ranked list stores it and compares it on the next page.
+func (ix *Index) Generation() uint64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.gen
 }
 
 // markWrittenLocked records an Update or Remove of path. ix.mu must be held
 // for writing.
 func (ix *Index) markWrittenLocked(path string) {
+	ix.gen++
 	ix.epoch++
 	ix.written[path] = ix.epoch
 }

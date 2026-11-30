@@ -56,13 +56,22 @@ type args struct {
 }
 
 // parse reads and checks every declared parameter of req. The first problem is
-// returned as a sentence for the caller.
+// returned as a sentence for the caller. The returned args is never nil: on
+// an error it still holds the notes made so far (a misspelt parameter name), so
+// the error result can carry them.
+//
+// Read tools are lenient: an unknown parameter is ignored and named in a note.
+// Write tools (newWriteTool) are strict: an unknown parameter is an error, so a
+// misspelt guard such as dry_runn or expected_versoin can never be ignored
+// while the write goes ahead; a variant of a declared name (case, "-", "_") is
+// still honoured, because it can only mean that parameter. A parameter marked
+// guard() that is sent empty or null is an error too, never "use the default".
 func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
+	a := &args{def: d, vals: map[string]any{}, given: map[string]bool{}}
 	raw, err := argumentObject(req)
 	if err != nil {
-		return nil, err
+		return a, err
 	}
-	a := &args{def: d, vals: map[string]any{}, given: map[string]bool{}}
 
 	// Map each sent name to a declared parameter: exact, then alike.
 	resolved := map[string]any{}
@@ -90,23 +99,28 @@ func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
 		}
 		unknown = append(unknown, k)
 	}
-	a.noteUnknown(unknown)
+	if err := a.noteUnknown(unknown); err != nil {
+		return a, err
+	}
 
 	for _, p := range d.params {
 		v, present := resolved[p.name]
-		if present && isAbsent(v) {
+		if present && p.isGuard && isEmpty(p, v) {
+			return a, fmt.Errorf("%s was sent empty. It protects this call, so send a real value or leave it out. %s", p.name, p.acceptedForms())
+		}
+		if present && isAbsent(p, v) {
 			present = false
 		}
 		if !present {
 			if p.isRequired {
-				return nil, fmt.Errorf("%s is required. %s", p.name, p.acceptedForms())
+				return a, fmt.Errorf("%s is required. %s", p.name, p.acceptedForms())
 			}
 			a.vals[p.name] = p.zero()
 			continue
 		}
 		val, note, err := p.coerce(v)
 		if err != nil {
-			return nil, err
+			return a, err
 		}
 		if note != "" {
 			a.notes.Add(note)
@@ -129,7 +143,19 @@ func argumentObject(req mcp.CallToolRequest) (map[string]any, error) {
 	}
 }
 
-func isAbsent(v any) bool {
+// isAbsent reports whether v counts as "not given" for p: null always; an empty
+// or white-space text for every parameter except raw text, which is passed
+// through byte for byte (an empty string is a value).
+func isAbsent(p param, v any) bool {
+	if v == nil {
+		return true
+	}
+	s, ok := v.(string)
+	return ok && !p.raw && strings.TrimSpace(s) == ""
+}
+
+// isEmpty reports whether v is null or an empty string, for the guard check.
+func isEmpty(p param, v any) bool {
 	if v == nil {
 		return true
 	}
@@ -152,11 +178,20 @@ func (d *toolDef) alike(k string) (string, bool) {
 	return "", false
 }
 
+// looseName folds a parameter name for comparison: lower case, "_" and "-"
+// removed. A name with any other character (a space, a path, an accent) folds
+// to "" and is never taken for a declared parameter.
 func looseName(s string) string {
 	var sb strings.Builder
-	for _, r := range strings.ToLower(s) {
-		if r != '_' && r != '-' && r != ' ' {
+	for _, r := range s {
+		switch {
+		case r == '_' || r == '-':
+		case r >= 'a' && r <= 'z' || r >= '0' && r <= '9':
 			sb.WriteRune(r)
+		case r >= 'A' && r <= 'Z':
+			sb.WriteRune(r + 'a' - 'A')
+		default:
+			return ""
 		}
 	}
 	return sb.String()
@@ -178,25 +213,45 @@ func quoteName(k string) string {
 
 const maxUnknownListed = 5
 
-// noteUnknown adds the note for parameters the tool does not declare, in sorted
-// order, with the closest declared name when one is a likely typo.
-func (a *args) noteUnknown(unknown []string) {
+// unknownParts says that k is not a parameter: the statement, and what to do
+// (the closest declared name when one is a likely typo, else the list).
+func (a *args) unknownParts(k string) (statement, advice string) {
+	statement = fmt.Sprintf("%s is not a parameter of this tool", quoteName(k))
+	if near := a.def.nearest(k); near != "" {
+		return statement, fmt.Sprintf("Did you mean %s?", near)
+	}
+	return statement, fmt.Sprintf("This tool takes: %s.", a.def.names())
+}
+
+// noteUnknown handles the parameters the tool does not declare, in sorted order.
+// A read tool ignores them and says so in a note. A write tool refuses the call
+// before anything is done.
+func (a *args) noteUnknown(unknown []string) error {
 	if len(unknown) == 0 {
-		return
+		return nil
 	}
 	sort.Strings(unknown)
+	var parts []string
 	for i, k := range unknown {
 		if i == maxUnknownListed {
-			a.notes.Addf("%d more unknown parameters were ignored.", len(unknown)-i)
+			if a.def.writes {
+				parts = append(parts, fmt.Sprintf("%d more unknown parameters.", len(unknown)-i))
+			} else {
+				a.notes.Addf("%d more unknown parameters were ignored.", len(unknown)-i)
+			}
 			break
 		}
-		name := quoteName(k)
-		if near := a.def.nearest(k); near != "" {
-			a.notes.Addf("Unknown parameter %s was ignored. Did you mean %s? Send it again with that name if you did.", name, near)
+		st, adv := a.unknownParts(k)
+		if a.def.writes {
+			parts = append(parts, st+". "+adv)
 		} else {
-			a.notes.Addf("Unknown parameter %s was ignored. This tool takes: %s.", name, a.def.names())
+			a.notes.Add(st + " and was ignored. " + adv)
 		}
 	}
+	if a.def.writes {
+		return fmt.Errorf("Nothing was changed. %s Send the call again with the exact parameter names.", strings.Join(parts, " "))
+	}
+	return nil
 }
 
 // names lists the declared parameters, sorted.
@@ -343,11 +398,17 @@ func (p param) coerce(v any) (val any, note string, err error) {
 	limit := p.maxBytes
 	if limit == 0 {
 		limit = maxStringBytes
+		if p.raw {
+			limit = maxRawBytes
+		}
 	}
 	s, err := coerceText(v, limit)
 	if err != nil {
 		if errors.Is(err, errTooLong) {
 			return nil, "", fmt.Errorf("%s is too long: send at most %d bytes", p.name, limit)
+		}
+		if _, isBool := v.(bool); isBool {
+			return nil, "", fmt.Errorf("%s must be text; true and false are not text. Send the words as a string", p.name)
 		}
 		return nil, "", fmt.Errorf("%s must be text (a string)", p.name)
 	}
@@ -377,9 +438,7 @@ func coerceText(v any, max int) (string, error) {
 		s = strconv.FormatInt(x, 10)
 	case json.Number:
 		s = x.String()
-	case bool:
-		s = strconv.FormatBool(x)
-	default:
+	default: // booleans, objects, arrays and null are not text
 		return "", errBadType
 	}
 	if max >= 0 && len(s) > max {
@@ -484,6 +543,9 @@ func coerceList(name string, v any, maxItems int, truncate bool) ([]string, stri
 		raw = x
 	case []any:
 		for _, e := range x {
+			if e == nil {
+				return nil, "", fmt.Errorf("%s must not contain null; send an array of strings", name)
+			}
 			s, err := coerceText(e, -1)
 			if err != nil {
 				return nil, "", form

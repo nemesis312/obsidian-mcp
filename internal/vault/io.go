@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
@@ -125,9 +126,7 @@ func (v *Vault) ListFiles() ([]string, error) {
 // note are not detected until the link itself changes. Entries that are
 // neither regular files nor symlinks (FIFOs, sockets, devices) are skipped.
 func (v *Vault) StatNotes() ([]index.FileStat, error) {
-	if statWalkHook != nil {
-		statWalkHook()
-	}
+	statWalkHook.run()
 	var out []index.FileStat
 	err := v.walkVault(func(rel string, info os.FileInfo) {
 		if m := info.Mode(); !m.IsRegular() && m&fs.ModeSymlink == 0 {
@@ -168,21 +167,47 @@ func (v *Vault) ListCanvases() ([]string, error) {
 
 // statWalkHook, when set by a test, runs at the start of every StatNotes, so
 // a test can count the stat walks a call makes.
-var statWalkHook func()
+var statWalkHook testHook
+
+// testHook is a function a test may install to observe the vault. It is an
+// atomic pointer, so a test that installs or removes it while another
+// goroutine queries the vault is not a data race.
+type testHook struct{ p atomic.Pointer[func()] }
+
+func (h *testHook) set(f func()) {
+	if f == nil {
+		h.p.Store(nil)
+		return
+	}
+	h.p.Store(&f)
+}
+
+func (h *testHook) get() func() {
+	if f := h.p.Load(); f != nil {
+		return *f
+	}
+	return nil
+}
+
+func (h *testHook) run() {
+	if f := h.p.Load(); f != nil {
+		(*f)()
+	}
+}
 
 // SetStatWalkHook installs f to run at the start of every stat walk of the
 // vault (nil removes it) and returns a function that puts the previous hook
 // back. It exists so a test of a caller (the tools package) can count the walks
-// one call makes; it is not safe to call while another goroutine queries the
-// same process's vault.
+// one call makes. The hook is process-wide: tests that use it must not run in
+// parallel with others that query a vault.
 func SetStatWalkHook(f func()) (restore func()) {
-	prev := statWalkHook
-	statWalkHook = f
-	return func() { statWalkHook = prev }
+	prev := statWalkHook.get()
+	statWalkHook.set(f)
+	return func() { statWalkHook.set(prev) }
 }
 
 // readNoteHook, when set by a test, runs between validation and open.
-var readNoteHook func()
+var readNoteHook testHook
 
 // ReadNote reads a markdown note by path. After ValidatePath, the file is
 // read with readValidated.
@@ -191,9 +216,7 @@ func (v *Vault) ReadNote(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if readNoteHook != nil {
-		readNoteHook()
-	}
+	readNoteHook.run()
 	content, err := v.readValidated("read note", path, safePath)
 	return string(content), err
 }
@@ -209,9 +232,7 @@ func (v *Vault) ReadNoteHead(path string, max int) (content string, partial bool
 	if err != nil {
 		return "", false, err
 	}
-	if readNoteHook != nil {
-		readNoteHook()
-	}
+	readNoteHook.run()
 	b, partial, err := v.readValidatedLimit("read note", path, safePath, max)
 	return string(b), partial, err
 }

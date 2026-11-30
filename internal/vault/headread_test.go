@@ -61,8 +61,8 @@ func TestReadNoteHead(t *testing.T) {
 func TestStatWalkHookCountsWalks(t *testing.T) {
 	v := newTestVault(t)
 	var n atomic.Int32
-	statWalkHook = func() { n.Add(1) }
-	t.Cleanup(func() { statWalkHook = nil })
+	statWalkHook.set(func() { n.Add(1) })
+	t.Cleanup(func() { statWalkHook.set(nil) })
 	if _, err := v.StatNotes(); err != nil {
 		t.Fatal(err)
 	}

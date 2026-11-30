@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -61,6 +62,9 @@ const (
 	maxListInputBytes = 256 << 10
 	// maxListItemBytes is the longest item of a list parameter.
 	maxListItemBytes = 512
+	// maxRawBytes is the longest raw text parameter (note content) unless
+	// maxLen says otherwise.
+	maxRawBytes = 1 << 20
 )
 
 // param is one parameter of a tool. Build it with the constructors below.
@@ -80,6 +84,7 @@ type param struct {
 	truncate bool // kList: keep the first maxItems and say so, instead of refusing
 	endOfDay bool // kDate: a date-only value means the end of that day
 	noFp     bool // left out of the cursor fingerprint
+	isGuard  bool // protects a write: sent empty or null is an error
 }
 
 // strParam is an optional text parameter. Leading and trailing spaces are
@@ -163,6 +168,11 @@ func (p param) maxLen(n int) param { p.maxBytes = n; return p }
 // meaning (a list of seeds), never for a filter.
 func (p param) truncating() param { p.truncate = true; return p }
 
+// guard marks p as a parameter that protects a write (expected_version, dry_run,
+// mode): a call that sends it null or empty is refused instead of falling back
+// to the default, which would let the action go ahead unprotected.
+func (p param) guard() param { p.isGuard = true; return p }
+
 // notInCursor leaves p out of the cursor fingerprint: a cursor stays valid
 // when p changes between pages. limit and cursor are always left out.
 func (p param) notInCursor() param { p.noFp = true; return p }
@@ -188,7 +198,7 @@ func (p param) description() string {
 	case kEnum:
 		add(fmt.Sprintf("One of: %s. Default %s.", strings.Join(p.allowed, ", "), p.defEnum))
 	case kList:
-		add(fmt.Sprintf("Array of strings, or one comma-separated string. At most %d items.", p.maxItems))
+		add(fmt.Sprintf("Array of strings, or one comma-separated string (no quoting: an item that contains a comma must be sent in an array). At most %d items.", p.maxItems))
 	case kDate:
 		add("Date as YYYY-MM-DD or RFC 3339, for example 2025-03-01 or 2025-03-01T10:00:00Z.")
 	case kString:
@@ -233,6 +243,16 @@ type toolDef struct {
 	byName      map[string]int
 	writes      bool
 	destructive bool
+	hintText    string
+	hintNeeds   []string
+}
+
+// hint sets what the over-cap message says when this tool has no parameter that
+// limits its response. It names tools, and is shown only when all of them are
+// registered (needs).
+func (d *toolDef) hint(text string, needs ...string) *toolDef {
+	d.hintText, d.hintNeeds = text, needs
+	return d
 }
 
 func newTool(name, desc string, ps []param) *toolDef {
@@ -286,14 +306,85 @@ func (d *toolDef) mcpTool() mcp.Tool {
 // add registers the tool on s. h receives the arguments already read and
 // checked; a bad argument never reaches it (the caller gets the error). h is
 // called behind addTool's guard.
+//
+// Around h, add does what no handler may forget:
+//   - an error result (from the parse or from h) also carries the argument
+//     notes, so a misspelt parameter name is explained exactly when the call
+//     fails because of it;
+//   - a successful result of a write tool always has a "notes" member: the
+//     handler's own, or the argument notes if it left it out.
 func (d *toolDef) add(s *server.MCPServer, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
-	addTool(s, d.mcpTool(), func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	addToolWithHint(s, d.mcpTool(), capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		a, err := d.parse(req)
 		if err != nil {
-			return errorResult(err.Error()), nil
+			return errorResult(withNotes(err.Error(), a)), nil
 		}
-		return h(ctx, a), nil
+		res := h(ctx, a)
+		if res == nil {
+			return nil, nil
+		}
+		switch {
+		case res.IsError:
+			return errorResult(withNotes(text0(res), a)), nil
+		case d.writes:
+			return ensureNotes(res, a), nil
+		}
+		return res, nil
 	})
+}
+
+// withNotes appends the argument notes to an error message.
+func withNotes(msg string, a *args) string {
+	if a == nil || a.notes.Len() == 0 {
+		return msg
+	}
+	b, _ := json.Marshal(a.notes)
+	var items []string
+	_ = json.Unmarshal(b, &items)
+	var extra []string
+	for _, n := range items {
+		if !strings.Contains(msg, n) {
+			extra = append(extra, n)
+		}
+	}
+	if len(extra) == 0 {
+		return msg
+	}
+	return msg + " Note: " + strings.Join(extra, " ")
+}
+
+// text0 is the joined text of a result.
+func text0(res *mcp.CallToolResult) string {
+	var sb strings.Builder
+	for _, c := range res.Content {
+		if tc, ok := c.(mcp.TextContent); ok {
+			sb.WriteString(tc.Text)
+			sb.WriteByte(' ')
+		}
+	}
+	return strings.TrimSpace(sb.String())
+}
+
+// ensureNotes gives the JSON object in res a "notes" member (the argument
+// notes) when it has none. A result that is not a JSON object is left alone.
+func ensureNotes(res *mcp.CallToolResult, a *args) *mcp.CallToolResult {
+	if len(res.Content) != 1 {
+		return res
+	}
+	tc, ok := res.Content[0].(mcp.TextContent)
+	if !ok {
+		return res
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal([]byte(tc.Text), &obj) != nil || obj == nil {
+		return res
+	}
+	if _, has := obj["notes"]; has {
+		return res
+	}
+	b, _ := json.Marshal(a.Notes())
+	obj["notes"] = b
+	return jsonResult(obj)
 }
 
 // filterParams returns the standard note filters, in a fixed order, limited to

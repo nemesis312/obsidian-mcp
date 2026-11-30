@@ -21,7 +21,10 @@ import (
 )
 
 func init() {
-	declareSweep("search_notes", sweepConfig{Defaults: map[string]any{"query": "A"}, Echoed: []string{"query"}, NeedsArgs: true})
+	declareSweep("search_notes", sweepConfig{
+		Defaults: map[string]any{"query": "A"}, Echoed: []string{"query"}, NeedsArgs: true,
+		ChainArgs: map[string]any{"query": "widget", "limit": 10}, ItemsKey: "results",
+	})
 	declareSweep("get_vault_overview", sweepConfig{})
 }
 
@@ -267,11 +270,11 @@ func TestSearchNotesLimitAndArguments(t *testing.T) {
 	}
 	// A typo is ignored and named.
 	out = e.search(map[string]any{"query": "needle", "limt": 3})
-	if out.Limit != 10 || !containsNote(out.Notes, `Unknown parameter "limt" was ignored. Did you mean limit?`) {
+	if out.Limit != 10 || !containsNote(out.Notes, `"limt" is not a parameter of this tool and was ignored. Did you mean limit?`) {
 		t.Errorf("typo: limit=%d notes=%v", out.Limit, out.Notes)
 	}
 	out = e.search(map[string]any{"query": "needle", "Limit": 4, "unrelated": "x"})
-	if out.Limit != 4 || !containsNote(out.Notes, "was read as limit") || !containsNote(out.Notes, `"unrelated" was ignored`) {
+	if out.Limit != 4 || !containsNote(out.Notes, "was read as limit") || !containsNote(out.Notes, `"unrelated" is not a parameter of this tool and was ignored`) {
 		t.Errorf("variants: limit=%d notes=%v", out.Limit, out.Notes)
 	}
 
@@ -409,9 +412,16 @@ func TestVaultOverviewTool(t *testing.T) {
 		t.Errorf("relations=%+v projects=%+v", out.Relations, out.Projects)
 	}
 	joined := strings.Join(out.Hints, " ")
-	for _, tool := range []string{"search_notes", "query_graph", "get_neighbors", "get_orphaned_notes", "list_unresolved_links", "get_notes_by_tag"} {
+	for _, tool := range []string{"search_notes", "get_orphaned_notes", "get_notes_by_tag"} {
 		if !strings.Contains(joined, tool) {
 			t.Errorf("hints do not name %s: %v", tool, out.Hints)
+		}
+	}
+	// A hint names only tools that are registered (the others appear once they are).
+	e2 := newEnv(t)
+	for _, tool := range knownToolNames {
+		if e2.s.GetTool(tool) == nil && strings.Contains(joined, tool) {
+			t.Errorf("a hint names %s, which is not registered: %v", tool, out.Hints)
 		}
 	}
 	if out.Notes == nil || len(out.Notes) != 0 {
@@ -481,10 +491,7 @@ var legacyObjectInputs = map[string]bool{"create_note.frontmatter": true, "updat
 
 func TestToolSchemasFlat(t *testing.T) {
 	for _, tool := range listedTools(t) {
-		b, err := json.Marshal(tool.InputSchema)
-		if err != nil {
-			t.Fatal(err)
-		}
+		b := []byte(rawSchemaJSON(t, tool))
 		var schema struct {
 			Type       string                    `json:"type"`
 			Required   []string                  `json:"required"`
@@ -545,28 +552,34 @@ func TestToolSchemasFlat(t *testing.T) {
 	}
 }
 
-var writeToolNames = map[string]bool{
-	"append_to_note": true, "create_note": true, "delete_note": true, "edit_section": true,
-	"move_note": true, "patch_note": true, "rename_tag": true, "update_frontmatter": true,
-}
-
-func TestReadToolsAreAnnotated(t *testing.T) {
+// Every tool's hints are pinned to its declared kind: a read tool is read-only,
+// idempotent and not destructive; a write tool is none of read-only and
+// idempotent; a destructive one also says so. No tool is open-world.
+func TestToolAnnotationsPinned(t *testing.T) {
+	type hints struct{ readOnly, destructive, idempotent bool }
+	want := map[toolKind]hints{
+		kindRead:        {true, false, true},
+		kindWrite:       {false, false, false},
+		kindDestructive: {false, true, false},
+	}
 	reads := 0
 	for _, tool := range listedTools(t) {
-		a := tool.Annotations
-		if writeToolNames[tool.Name] {
-			if a.ReadOnlyHint == nil || *a.ReadOnlyHint {
-				t.Errorf("%s writes and must not claim read-only", tool.Name)
-			}
-			if a.DestructiveHint == nil || a.OpenWorldHint == nil || *a.OpenWorldHint {
-				t.Errorf("%s: destructive and open-world hints must be explicit: %+v", tool.Name, a)
-			}
+		cfg, ok := sweepDecl[tool.Name]
+		if !ok {
+			t.Errorf("%s is not declared in the sweep, so its kind is unknown", tool.Name)
 			continue
 		}
-		reads++
-		if a.ReadOnlyHint == nil || !*a.ReadOnlyHint || a.IdempotentHint == nil || !*a.IdempotentHint ||
-			a.DestructiveHint == nil || *a.DestructiveHint || a.OpenWorldHint == nil || *a.OpenWorldHint {
-			t.Errorf("%s: a read tool must carry readOnly, idempotent, not destructive, not open-world: %+v", tool.Name, a)
+		if cfg.Kind == kindRead {
+			reads++
+		}
+		a := tool.Annotations
+		if a.ReadOnlyHint == nil || a.DestructiveHint == nil || a.IdempotentHint == nil || a.OpenWorldHint == nil {
+			t.Errorf("%s: every hint must be explicit: %+v", tool.Name, a)
+			continue
+		}
+		got := hints{*a.ReadOnlyHint, *a.DestructiveHint, *a.IdempotentHint}
+		if got != want[cfg.Kind] || *a.OpenWorldHint {
+			t.Errorf("%s: hints %+v (open world %v), want %+v for its kind", tool.Name, got, *a.OpenWorldHint, want[cfg.Kind])
 		}
 	}
 	if reads < 16 {
@@ -584,9 +597,9 @@ func TestDescriptionsStateLimits(t *testing.T) {
 	}
 	for _, tool := range listedTools(t) {
 		desc := tool.Description
-		for name, def := range tool.InputSchema.Properties {
+		for name, def := range toolSchema(tool).Properties {
 			p, _ := def.(map[string]any)
-			max, ok := p["maximum"].(int)
+			max, ok := asInt(p["maximum"])
 			if !ok {
 				continue
 			}
@@ -594,12 +607,12 @@ func TestDescriptionsStateLimits(t *testing.T) {
 				if !strings.Contains(desc, strconv.Itoa(max)) && !strings.Contains(desc, withComma(max)) {
 					t.Errorf("%s: the description must name the cap of %s (%d): %q", tool.Name, name, max, desc)
 				}
-				if def, ok := p["default"].(int); ok && !strings.Contains(desc, strconv.Itoa(def)) && !strings.Contains(desc, withComma(def)) {
+				if def, ok := asInt(p["default"]); ok && !strings.Contains(desc, strconv.Itoa(def)) && !strings.Contains(desc, withComma(def)) {
 					t.Errorf("%s: the description must name the default of %s (%d)", tool.Name, name, def)
 				}
 			}
 		}
-		if _, ok := tool.InputSchema.Properties["cursor"]; ok && !strings.Contains(desc, "next_cursor") {
+		if _, ok := toolSchema(tool).Properties["cursor"]; ok && !strings.Contains(desc, "next_cursor") {
 			t.Errorf("%s: a paged tool must say how to get the next page (next_cursor)", tool.Name)
 		}
 		for _, banned := range []string{"Claude", "Anthropic", "OpenAI", "GPT", "Cursor IDE", "```"} {
@@ -677,20 +690,6 @@ func goSources(t *testing.T) map[string]string {
 	return out
 }
 
-// Every tool goes through addTool (and so through the cap guard and the panic
-// guard): a handler registered with s.AddTool directly would not.
-func TestEveryToolIsRegisteredThroughTheGuard(t *testing.T) {
-	raw := regexp.MustCompile(`\bs\.AddTool\(|\.AddTools\(`)
-	for f, src := range goSources(t) {
-		if f == "respond.go" {
-			continue
-		}
-		if loc := raw.FindStringIndex(src); loc != nil {
-			t.Errorf("%s registers a tool without addTool: %q", f, src[loc[0]:min(loc[1]+40, len(src))])
-		}
-	}
-}
-
 // stdout carries only JSON-RPC: no tool code may print to it.
 func TestToolsNeverWriteToStdout(t *testing.T) {
 	bad := regexp.MustCompile(`\bfmt\.Print(ln|f)?\(|os\.Stdout|\bprintln\(|\bprint\(`)
@@ -751,7 +750,7 @@ func TestWireFormat(t *testing.T) {
 	}
 	// Numbers and booleans as strings, an array as a comma-separated string, an unknown parameter.
 	text, isErr := call(map[string]any{"query": "needle", "limit": "5", "tags": "a,b", "match": "ALL", "zzz": true})
-	if isErr || !strings.Contains(text, `"limit":5`) || !strings.Contains(text, "Unknown parameter") {
+	if isErr || !strings.Contains(text, `"limit":5`) || !strings.Contains(text, "is not a parameter of this tool") {
 		t.Errorf("string-typed arguments: isErr=%v %s", isErr, text)
 	}
 	if text, isErr := call(map[string]any{"query": "needle", "limit": "five"}); !isErr || !strings.Contains(text, "limit: must be a whole number") {

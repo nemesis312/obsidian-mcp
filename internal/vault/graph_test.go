@@ -433,7 +433,7 @@ func TestReadNoteSymlinkFlipAfterValidate(t *testing.T) {
 	}
 
 	dir := filepath.Join(v.Root(), "dir")
-	readNoteHook = func() {
+	readNoteHook.set(func() {
 		if err := os.Rename(dir, dir+"-old"); err != nil {
 			t.Error(err)
 			return
@@ -441,8 +441,8 @@ func TestReadNoteSymlinkFlipAfterValidate(t *testing.T) {
 		if err := os.Symlink(outside, dir); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { readNoteHook = nil })
+	})
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	got, err := v.ReadNote("dir/n.md")
 	if err == nil || strings.Contains(got, "SECRET") {
 		t.Fatalf("ReadNote after flip = %q, %v; want an error and no outside content", got, err)

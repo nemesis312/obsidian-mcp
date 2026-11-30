@@ -2,6 +2,8 @@ package tools
 
 import (
 	"context"
+	"reflect"
+	"sync/atomic"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -14,4 +16,46 @@ func AddToolForTest(s *server.MCPServer, name string, text func() string) {
 		func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			return mcp.NewToolResultText(text()), nil
 		})
+}
+
+// IsGuardedHandler reports whether h is the guard closure addTool installs: the
+// code pointer of every handler registered through addTool is the same, and
+// differs from any handler registered by hand.
+func IsGuardedHandler(h server.ToolHandlerFunc) bool {
+	ref := guard(server.NewMCPServer("x", "0"), mcp.Tool{}, capHint{}, nil)
+	return reflect.ValueOf(h).Pointer() == reflect.ValueOf(ref).Pointer()
+}
+
+// CapHintTexts returns the over-cap hints of the v1 tools, with the tools each
+// names (Needs), for the test that every tool name in a text exists.
+func CapHintTexts() map[string][]string {
+	out := map[string][]string{}
+	for _, h := range capHints {
+		out[h.Text] = h.Needs
+	}
+	return out
+}
+
+// AddProbeWriteTool registers "probe_write", a tool declared with
+// newWriteTool whose action (counted in acted) must never run unguarded:
+// guards are dry_run, expected_version (the current version is "v1") and mode.
+// It is the model a converted write tool follows, and the subject of the
+// guard tests. content is raw text.
+func AddProbeWriteTool(s *server.MCPServer, acted *atomic.Int64) {
+	newWriteTool("probe_write", "Probe: writes content to a note unless dry_run is true.", true,
+		reqStrParam("path", "Note path."),
+		boolParam("dry_run", "When true, change nothing and report what would happen.", false).guard(),
+		strParam("expected_version", "Version the note must have.").guard(),
+		enumParam("mode", "How to write.", "append", "append", "replace").guard(),
+		strParam("content", "Text to write, kept exactly.").rawText(),
+	).add(s, func(_ context.Context, a *args) *mcp.CallToolResult {
+		if a.Bool("dry_run") {
+			return jsonResult(map[string]any{"dry_run": true, "would_write": a.Str("path")})
+		}
+		if v := a.Str("expected_version"); v != "" && v != "v1" {
+			return errorResult("version conflict: the note is at version v1")
+		}
+		acted.Add(1)
+		return jsonResult(map[string]any{"success": true, "content_bytes": len(a.Str("content"))})
+	})
 }

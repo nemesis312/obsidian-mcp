@@ -53,49 +53,110 @@ func quietLog(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 }
 
-func sizedTool(name string, n int) (mcp.Tool, server.ToolHandlerFunc) {
-	t := readOnly(mcp.Tool{Name: name, Description: "d", InputSchema: mcp.ToolInputSchema{Type: "object", Properties: map[string]any{
-		"limit":  map[string]any{"type": "integer", "default": 10},
-		"offset": map[string]any{"type": "integer", "default": 0},
-		"query":  map[string]any{"type": "string"},
-	}}})
-	return t, func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		return mcp.NewToolResultText(strings.Repeat("a", n)), nil
+// textOfWireSize returns text made of fill whose result weighs exactly size
+// bytes on the wire, or fails when no such text exists.
+func textOfWireSize(t *testing.T, fill string, size int) string {
+	t.Helper()
+	overhead := wireSize(mcp.NewToolResultText(""))
+	per := wireLen(fill)
+	if (size-overhead)%per != 0 {
+		t.Fatalf("cannot reach %d with %q", size, fill)
 	}
+	text := strings.Repeat(fill, (size-overhead)/per)
+	if got := wireSize(mcp.NewToolResultText(text)); got != size {
+		t.Fatalf("built %d bytes, want %d", got, size)
+	}
+	return text
 }
 
 func TestAddToolGuard(t *testing.T) {
 	s := server.NewMCPServer("t", "0")
-	for name, n := range map[string]int{"big": 200 * 1024, "fits": 90 * 1024, "exact": HardCapBytes, "over_by_one": HardCapBytes + 1} {
-		tool, h := sizedTool(name, n)
-		addTool(s, tool, h)
-	}
-	if res := callRaw(t, s, "fits", nil); res.IsError || len(text(res)) != 90*1024 {
-		t.Errorf("a 90 KB result must pass untouched: isError=%v len=%d", res.IsError, len(text(res)))
-	}
-	if res := callRaw(t, s, "exact", nil); res.IsError {
-		t.Errorf("a result of exactly HardCapBytes must pass: %s", text(res))
-	}
-	for _, name := range []string{"big", "over_by_one"} {
-		res := callRaw(t, s, name, nil)
-		msg := text(res)
-		if !res.IsError {
-			t.Fatalf("%s: a result over the cap must become an error", name)
+	tool := readOnly(mcp.Tool{Name: "any", Description: "d", InputSchema: mcp.ToolInputSchema{Type: "object", Properties: map[string]any{
+		"limit":  map[string]any{"type": "integer", "default": 10},
+		"offset": map[string]any{"type": "integer", "default": 0},
+	}}})
+	var out string
+	addTool(s, tool, func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultText(out), nil
+	})
+	try := func(text string) *mcp.CallToolResult { out = text; return callRaw(t, s, "any", nil) }
+
+	// The cap is on the wire: exactly HardCapBytes passes, one more does not,
+	// whichever characters the text holds.
+	for name, fill := range map[string]string{"plain": "a", "angle": "<", "ampersand": "&", "quote": `"`, "backslash": `\`, "newline": "\n", "control": "\x01", "non-BMP": "😀", "two-byte": "é", "line sep": "\u2028"} {
+		per := wireLen(fill)
+		// a text of exactly the cap (when reachable) passes; the cap plus up to per bytes does not
+		under := strings.Repeat(fill, (HardCapBytes-wireSize(mcp.NewToolResultText("")))/per)
+		if w := wireSize(mcp.NewToolResultText(under)); w > HardCapBytes {
+			t.Fatalf("%s: test text is %d bytes", name, w)
 		}
-		if len(msg) > 1024 {
-			t.Errorf("%s: the error is %d bytes, want a short message", name, len(msg))
+		if res := try(under); res.IsError {
+			t.Errorf("%s: %d wire bytes (%d text bytes) must pass: %s", name, wireSize(mcp.NewToolResultText(under)), len(under), text(res))
 		}
-		for _, want := range []string{"102400", "limit (default 10)", "smaller"} {
-			if !strings.Contains(msg, want) {
-				t.Errorf("%s: error %q does not say %q", name, msg, want)
-			}
-		}
-		if strings.Contains(msg, "offset") {
-			t.Errorf("%s: the advice must not suggest lowering offset: %q", name, msg)
+		if res := try(under + fill); !res.IsError {
+			t.Errorf("%s: %d wire bytes must be refused", name, wireSize(mcp.NewToolResultText(under+fill)))
 		}
 	}
-	if res := callRaw(t, s, "big", nil); !strings.Contains(text(res), fmt.Sprint(200*1024)) {
-		t.Errorf("the error must name the size: %s", text(res))
+	// 100 KB of "<" is 6 times that on the wire: refused though it is only 102,400 text bytes.
+	if res := try(strings.Repeat("<", HardCapBytes)); !res.IsError || !strings.Contains(text(res), "614") {
+		t.Errorf("100 KB of < must be refused, naming its wire size: %s", text(res))
+	}
+	// A text of runes under the cap in runes but over in bytes is refused (a rune-counting guard would pass it).
+	if res := try(strings.Repeat("😀", HardCapBytes/3)); !res.IsError {
+		t.Error("the cap counts bytes, not runes")
+	}
+	if res := try(strings.Repeat("a", 90*1024)); res.IsError {
+		t.Errorf("a 90 KB result must pass untouched: %s", text(res))
+	}
+	res := try(strings.Repeat("a", 200*1024))
+	msg := text(res)
+	if !res.IsError || len(msg) > 1024 {
+		t.Fatalf("a result over the cap must become a short error: %d bytes", len(msg))
+	}
+	for _, want := range []string{"The response of any would be", "bytes, over the limit of 102400", "not returned", "limit (default 10)", "smaller"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("error %q does not say %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "offset") {
+		t.Errorf("the advice must not suggest lowering offset: %q", msg)
+	}
+	// _meta counts too.
+	meta := mcp.NewToolResultText("x")
+	meta.Meta = &mcp.Meta{AdditionalFields: map[string]any{"pad": strings.Repeat("m", 2*HardCapBytes)}}
+	addTool(s, readOnly(mcp.Tool{Name: "meta", InputSchema: mcp.ToolInputSchema{Type: "object"}}), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) { return meta, nil })
+	if res := callRaw(t, s, "meta", nil); !res.IsError {
+		t.Error("_meta must count toward the cap")
+	}
+}
+
+func TestWireLenMatchesEncoding(t *testing.T) {
+	samples := []string{"", "plain", `<>&"\`, "line\nbreak\ttab\r", "\x00\x01\x1f\x7f", "é€😀", "\u2028\u2029", "bad\xffutf8\xc0", strings.Repeat("<", 100)}
+	alphabet := []rune("a<>&\"\\\n\x01é€😀\u2028")
+	for i := 0; i < 2000; i++ {
+		var sb strings.Builder
+		for j := 0; j < 20; j++ {
+			sb.WriteRune(alphabet[(i*7+j*13)%len(alphabet)])
+		}
+		samples = append(samples, sb.String())
+	}
+	for _, s := range samples {
+		b, _ := json.Marshal(s)
+		if got := wireLen(s); got != len(b)-2 {
+			t.Fatalf("wireLen(%q) = %d, json.Marshal says %d", s, got, len(b)-2)
+		}
+	}
+}
+
+func TestEveryErrorResultIsCleaned(t *testing.T) {
+	s := server.NewMCPServer("t", "0")
+	addTool(s, readOnly(mcp.Tool{Name: "e", InputSchema: mcp.ToolInputSchema{Type: "object"}}), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultError("note not found: x\x1b[31m\u202eevil; did you mean: ansi\x1b[31mred.md?"), nil
+	})
+	res := callRaw(t, s, "e", nil)
+	msg := text(res)
+	if !res.IsError || strings.ContainsAny(msg, "\x1b\u202e") || !strings.Contains(msg, "did you mean: ansi [31mred.md") {
+		t.Errorf("a short error must be cleaned too: isError=%v %q", res.IsError, msg)
 	}
 }
 
@@ -249,18 +310,35 @@ func TestCleanTextAndQuote(t *testing.T) {
 
 func TestFitItems(t *testing.T) {
 	items := []string{strings.Repeat("a", 100), strings.Repeat("b", 100), strings.Repeat("c", 100)}
-	if kept, dropped := fitItems(items, 1000); len(kept) != 3 || dropped != 0 {
+	if kept, dropped := fitItems(append([]string(nil), items...), 1000, nil); len(kept) != 3 || dropped != 0 {
 		t.Errorf("all fit: kept %d dropped %d", len(kept), dropped)
 	}
-	kept, dropped := fitItems(items, 250)
+	kept, dropped := fitItems(append([]string(nil), items...), 250, nil)
 	if len(kept) != 2 || dropped != 1 {
 		t.Errorf("kept %d dropped %d, want 2 and 1", len(kept), dropped)
 	}
-	if b, _ := json.Marshal(kept); len(b) > 250 {
-		t.Errorf("kept items are %d bytes, over the budget", len(b))
+	// The contract: a non-empty list always keeps its first item, so a cursor
+	// built from len(kept) always advances.
+	for _, budget := range []int{-1, 0, 1, 10, 50} {
+		kept, dropped := fitItems(append([]string(nil), items...), budget, nil)
+		if len(kept) != 1 || dropped != 2 {
+			t.Errorf("budget %d: kept %d dropped %d, want 1 and 2", budget, len(kept), dropped)
+		}
 	}
-	if kept, dropped := fitItems(items, 10); len(kept) != 0 || dropped != 3 {
-		t.Errorf("nothing fits: kept %d dropped %d", len(kept), dropped)
+	if kept, dropped := fitItems([]string(nil), 10, nil); len(kept) != 0 || dropped != 0 {
+		t.Errorf("empty list: %d %d", len(kept), dropped)
+	}
+	// An oversized first item is shrunk when it can be.
+	type item struct{ Key, Big string }
+	big := []item{{"k", strings.Repeat("x", 5000)}, {"k2", "y"}}
+	kept2, _ := fitItems(big, 1000, func(i item) item { i.Big = ""; return i })
+	if len(kept2) < 1 || kept2[0].Big != "" {
+		t.Errorf("shrink: %+v", kept2)
+	}
+	// Items are measured as escaped text: 100 quotes cost 200 bytes in the text and 400 on the wire.
+	quotes := []string{strings.Repeat(`"`, 100), strings.Repeat(`"`, 100)}
+	if kept, _ := fitItems(quotes, 500, nil); len(kept) != 1 {
+		t.Errorf("wire units: kept %d of two 400-byte items under a budget of 500", len(kept))
 	}
 }
 

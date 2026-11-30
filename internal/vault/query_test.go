@@ -52,8 +52,8 @@ func queryFixture(t *testing.T) *Vault {
 func countWalks(t *testing.T, fn func()) int {
 	t.Helper()
 	var n atomic.Int32
-	statWalkHook = func() { n.Add(1) }
-	defer func() { statWalkHook = nil }()
+	statWalkHook.set(func() { n.Add(1) })
+	defer func() { statWalkHook.set(nil) }()
 	fn()
 	return int(n.Load())
 }
@@ -365,12 +365,12 @@ func TestSearchCancelled(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
-	readNoteHook = func() {
+	readNoteHook.set(func() {
 		if reads.Add(1) == 2 {
 			cancel()
 		}
-	}
-	t.Cleanup(func() { readNoteHook = nil })
+	})
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	if _, err := v.Search(ctx, SearchRequest{Query: "cancelword", Limit: 5}); !errors.Is(err, context.Canceled) {
 		t.Errorf("cancelled between reads: %v", err)
 	}
@@ -559,8 +559,8 @@ func TestOverviewNoReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
-	readNoteHook = func() { reads.Add(1) }
-	t.Cleanup(func() { readNoteHook = nil })
+	readNoteHook.set(func() { reads.Add(1) })
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	ov, err := v.Overview(index.Filter{}, 5)
 	if err != nil {
 		t.Fatal(err)

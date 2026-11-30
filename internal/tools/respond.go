@@ -20,8 +20,11 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
-// HardCapBytes is the most text any tool result may hold. addTool enforces it
-// for every tool: a handler cannot return more.
+// HardCapBytes is the most a tool result may weigh ON THE WIRE: the size of the
+// JSON-RPC "result" member as the server writes it (see wireSize in display.go,
+// which also records what mcp-go v1.5.0 does when it encodes a response). addTool
+// enforces it for every tool: a handler cannot return more, whatever the
+// characters in the text. Handlers budget in the same units (wireLen, fitItems).
 const HardCapBytes = 100 * 1024
 
 // maxErrorBytes bounds the text of an error result.
@@ -34,23 +37,87 @@ func ServerOptions() []server.ServerOption {
 	return []server.ServerOption{server.WithToolCapabilities(false), server.WithRecovery()}
 }
 
+// capHint is what to tell a caller whose response was too big when the tool has
+// no parameter that limits its size. Needs lists the tools the text names: it
+// is shown only when every one of them is registered on the server.
+type capHint struct {
+	Text  string
+	Needs []string
+}
+
+// capHints are the hints of the tools registered with addTool (the v1 tools).
+// A tool declared with newReadTool or newWriteTool sets its own with .hint().
+// Entries go away as Tasks 9 and 10 give those tools limits.
+var capHints = map[string]capHint{
+	"list_vault_files":    {"Use search_notes with a folder filter to look at part of the vault, or get_vault_overview for counts.", []string{"search_notes", "get_vault_overview"}},
+	"get_link_graph":      {"Use get_vault_overview for the shape of the vault, or get_outgoing_links and get_backlinks on one note.", []string{"get_vault_overview", "get_outgoing_links", "get_backlinks"}},
+	"get_note":            {"This note is too large to return whole. Use search_notes to find the passage you need.", []string{"search_notes"}},
+	"get_notes_by_tag":    {"Use search_notes with the tags filter, which pages.", []string{"search_notes"}},
+	"list_all_tags":       {"Use get_vault_overview for the most used tags.", []string{"get_vault_overview"}},
+	"get_orphaned_notes":  {"Use get_vault_overview for the number of orphans, or search_notes with a folder filter.", []string{"get_vault_overview", "search_notes"}},
+	"search_vault":        {"Use search_notes, which pages and takes filters.", []string{"search_notes"}},
+	"get_backlinks":       {"Use search_notes to narrow down which notes matter.", []string{"search_notes"}},
+	"get_outgoing_links":  {"Use search_notes to narrow down which notes matter.", []string{"search_notes"}},
+	"get_linked_mentions": {"Use search_notes with the note's name as the query.", []string{"search_notes"}},
+	"get_canvas":          {"The canvas is too large to return whole. Use list_canvases to check its size.", []string{"list_canvases"}},
+	"list_canvases":       {"Use search_notes or get_vault_overview to look at less at a time.", []string{"search_notes", "get_vault_overview"}},
+}
+
 // addTool registers h as tool t behind the response guard. EVERY tool must be
-// registered through it (or through toolDef.add, which calls it):
+// registered through it (or through toolDef.add, which calls it): a test
+// checks the code pointer of every registered handler and scans the module for
+// any other registration call.
 //
 //   - a panic in h becomes an error result that names the tool and nothing
 //     else (the panic value and the stack go to stderr, never to the client);
 //   - a Go error from h becomes the same generic error result;
-//   - a result over HardCapBytes is replaced by an error result that says how
-//     big it was and which parameters to lower. The guard never cuts JSON in
-//     the middle: it fails closed. A handler that wants a partial answer must
-//     trim itself (fitItems) and say so in its notes;
-//   - an error result longer than maxErrorBytes is cut, and its text is made
-//     safe (no control or bidi characters).
+//   - a result over HardCapBytes on the wire is replaced by an error result that
+//     says how big it was, names the tool and says which parameters to lower
+//     or what to call instead. The guard never cuts JSON in the middle: it fails
+//     closed. A handler that wants a partial answer trims itself (fitItems) and
+//     says so in its notes;
+//   - every error result is cleaned (no control or bidi characters) and bounded.
+//
+// It also rewrites the input schema so that an empty "required" array is not
+// sent (draft-04 validators refuse it; mcp-go always writes one).
 func addTool(s *server.MCPServer, t mcp.Tool, h server.ToolHandlerFunc) {
-	s.AddTool(t, guard(t, h))
+	hint := capHints[t.Name]
+	s.AddTool(normalizeSchema(t), guard(s, t, hint, h))
 }
 
-func guard(t mcp.Tool, h server.ToolHandlerFunc) server.ToolHandlerFunc {
+// addToolWithHint is addTool with the hint of a toolDef.
+func addToolWithHint(s *server.MCPServer, t mcp.Tool, hint capHint, h server.ToolHandlerFunc) {
+	s.AddTool(normalizeSchema(t), guard(s, t, hint, h))
+}
+
+// normalizeSchema moves t's input schema to RawInputSchema without an empty
+// "required" key. Tests read it back with toolSchema.
+func normalizeSchema(t mcp.Tool) mcp.Tool {
+	if t.RawInputSchema != nil {
+		return t
+	}
+	b, err := json.Marshal(t.InputSchema)
+	if err != nil {
+		return t
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(b, &m) != nil {
+		return t
+	}
+	if string(m["required"]) == "[]" {
+		delete(m, "required")
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return t
+	}
+	t.RawInputSchema = raw
+	t.InputSchema = mcp.ToolInputSchema{}
+	return t
+}
+
+func guard(s *server.MCPServer, t mcp.Tool, hint capHint, h server.ToolHandlerFunc) server.ToolHandlerFunc {
+	advice := narrowAdvice(s, t, hint)
 	return func(ctx context.Context, req mcp.CallToolRequest) (res *mcp.CallToolResult, err error) {
 		defer func() {
 			if r := recover(); r != nil {
@@ -67,7 +134,7 @@ func guard(t mcp.Tool, h server.ToolHandlerFunc) server.ToolHandlerFunc {
 			log.Printf("obsidian-mcp: tool %s returned no result", t.Name)
 			return internalFailure(t), nil
 		}
-		return capResult(t, res), nil
+		return capResult(t, res, advice()), nil
 	}
 }
 
@@ -81,61 +148,72 @@ func internalFailure(t mcp.Tool) *mcp.CallToolResult {
 	return mcp.NewToolResultError(msg)
 }
 
-// capResult enforces HardCapBytes (and maxErrorBytes for errors) on res.
-func capResult(t mcp.Tool, res *mcp.CallToolResult) *mcp.CallToolResult {
-	size := 0
-	for _, c := range res.Content {
-		if tc, ok := c.(mcp.TextContent); ok {
-			size += len(tc.Text)
-		} else {
-			b, _ := json.Marshal(c)
-			size += len(b)
-		}
-	}
-	if res.StructuredContent != nil {
-		b, _ := json.Marshal(res.StructuredContent)
-		size += len(b)
-	}
+// capResult enforces the rules of addTool on res.
+func capResult(t mcp.Tool, res *mcp.CallToolResult, advice string) *mcp.CallToolResult {
 	if res.IsError {
-		if size > maxErrorBytes || res.StructuredContent != nil {
-			var sb strings.Builder
-			for _, c := range res.Content {
-				if tc, ok := c.(mcp.TextContent); ok {
-					sb.WriteString(tc.Text)
-					sb.WriteByte(' ')
-				}
+		var sb strings.Builder
+		for _, c := range res.Content {
+			if tc, ok := c.(mcp.TextContent); ok {
+				sb.WriteString(tc.Text)
+				sb.WriteByte(' ')
 			}
-			return errorResult(sb.String())
 		}
-		return res
+		return errorResult(sb.String())
 	}
-	if size <= HardCapBytes {
-		return res
+	if size := wireSize(res); size > HardCapBytes {
+		return errorResult(fmt.Sprintf(
+			"The response of %s would be %d bytes, over the limit of %d bytes, so it was not returned. %s",
+			t.Name, size, HardCapBytes, advice))
 	}
-	return errorResult(fmt.Sprintf(
-		"The response would be %d bytes, over the limit of %d bytes, so it was not returned. %s",
-		size, HardCapBytes, narrowAdvice(t)))
+	return res
 }
 
-// narrowAdvice says which numeric parameters of t to lower.
-func narrowAdvice(t mcp.Tool) string {
-	var names []string
+// narrowAdvice builds the advice of the over-cap message of t, lazily because
+// it looks at the tools registered on s at the time of the call.
+func narrowAdvice(s *server.MCPServer, t mcp.Tool, hint capHint) func() string {
+	var params []string
 	for name, def := range t.InputSchema.Properties {
 		m, ok := def.(map[string]any)
 		if !ok || m["type"] != "integer" || name == "offset" {
 			continue
 		}
 		if d, ok := m["default"].(int); ok {
-			names = append(names, fmt.Sprintf("%s (default %d)", name, d))
+			params = append(params, fmt.Sprintf("%s (default %d)", name, d))
 		} else {
-			names = append(names, name)
+			params = append(params, name)
 		}
 	}
-	sort.Strings(names)
-	if len(names) == 0 {
-		return "Narrow the request with a more specific argument and call again."
+	sort.Strings(params)
+	return func() string {
+		var parts []string
+		if len(params) > 0 {
+			parts = append(parts, "Call again with a smaller "+strings.Join(params, ", ")+", or add filters.")
+		} else {
+			parts = append(parts, t.Name+" has no parameter that limits the size of its response.")
+		}
+		have := func(names []string) bool {
+			for _, n := range names {
+				if s.GetTool(n) == nil {
+					return false
+				}
+			}
+			return true
+		}
+		if hint.Text != "" && have(hint.Needs) {
+			parts = append(parts, hint.Text)
+		} else if len(params) == 0 {
+			var alt []string
+			for _, n := range []string{"search_notes", "get_vault_overview"} {
+				if s.GetTool(n) != nil {
+					alt = append(alt, n)
+				}
+			}
+			if len(alt) > 0 {
+				parts = append(parts, "Use "+strings.Join(alt, " or ")+" to look at less at a time.")
+			}
+		}
+		return strings.Join(parts, " ")
 	}
-	return "Call again with a smaller " + strings.Join(names, ", ") + ", or add filters."
 }
 
 // errorResult is an error result whose text is safe to show and bounded.
@@ -334,20 +412,38 @@ func quote(s string) string {
 	return strconv.Quote(cleanText(s, maxQuotedBytes))
 }
 
-// fitItems keeps the leading items of a list whose JSON, added up, fits in
-// budget bytes, and returns the number it had to drop. It is how a handler
-// trims a list itself: record the drop in the notes ("N more were left out
-// to stay under the size limit; pass next_cursor ..."). Item sizes are
-// measured by encoding each one, so it costs one encode per kept item.
-func fitItems[T any](items []T, budget int) (kept []T, dropped int) {
+// fitItems keeps the leading items of a list whose JSON fits in budget bytes
+// ON THE WIRE (see wireLen: the items are text inside the result, so they are
+// measured as escaped text), and returns how many it dropped. It is how a
+// handler trims a list itself: record the drop in the notes and continue after
+// the last kept item.
+//
+// Contract: it always keeps at least one item of a non-empty list, so a cursor
+// built from "the number of items kept" always advances. When the first item
+// alone is over the budget, shrink (when not nil) is applied to it to remove its
+// optional fields, and it is kept either way (the guard then refuses a response
+// that is really too big; items are bounded by the display limits, so that does
+// not happen). A caller must not treat len(kept) == 0 as possible for a
+// non-empty list.
+func fitItems[T any](items []T, budget int, shrink func(T) T) (kept []T, dropped int) {
+	if len(items) == 0 {
+		return items, 0
+	}
 	used := 2 // [ ]
 	for i, it := range items {
 		b, err := json.Marshal(it)
 		if err != nil {
-			return items[:i], len(items) - i
+			b = nil
 		}
-		used += len(b) + 1
-		if used > budget {
+		size := wireLen(string(b)) + 1
+		if i == 0 && used+size > budget && shrink != nil {
+			it = shrink(it)
+			items[0] = it
+			b, _ = json.Marshal(it)
+			size = wireLen(string(b)) + 1
+		}
+		used += size
+		if used > budget && i > 0 {
 			return items[:i], len(items) - i
 		}
 	}

@@ -378,8 +378,8 @@ func TestQueryGraphNoFileReadsForNonSeeds(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
-	readNoteHook = func() { reads.Add(1) }
-	t.Cleanup(func() { readNoteHook = nil })
+	readNoteHook.set(func() { reads.Add(1) })
+	t.Cleanup(func() { readNoteHook.set(nil) })
 
 	r, err := v.QueryGraph(context.Background(), GraphQueryRequest{Seeds: []string{"Hub Topic"}, Depth: 2, MaxTokens: MaxQueryTokens})
 	if err != nil || len(r.Nodes) < 20 {

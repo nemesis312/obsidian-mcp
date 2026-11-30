@@ -210,12 +210,12 @@ func TestMentionsIsCleanAndCancellable(t *testing.T) {
 	}
 	c, cancel := context.WithCancel(ctx)
 	var n atomic.Int32
-	readNoteHook = func() {
+	readNoteHook.set(func() {
 		if n.Add(1) == 2 {
 			cancel()
 		}
-	}
-	t.Cleanup(func() { readNoteHook = nil })
+	})
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	if _, err := v.Mentions(c, "Clean Name", 0, 100); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v", err)
 	}
@@ -235,8 +235,8 @@ func TestMentionsSkipsLinkersWithoutReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	var reads atomic.Int32
-	readNoteHook = func() { reads.Add(1) }
-	t.Cleanup(func() { readNoteHook = nil })
+	readNoteHook.set(func() { reads.Add(1) })
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	p, err := v.Mentions(context.Background(), "Hot Topic", 0, 10)
 	if err != nil || strings.Join(mentionPaths(p), ",") != "free.md" {
 		t.Fatalf("%+v, %v", p, err)

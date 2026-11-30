@@ -25,7 +25,29 @@ type sweepConfig struct {
 	// NeedsArgs says the tool refuses a call with no arguments although none is
 	// marked required (it needs one of several, such as a query or a filter).
 	NeedsArgs bool
+	// Kind is what the tool does to the vault (see the kind constants); the
+	// annotation test pins its hints to it. The default is a read tool.
+	Kind toolKind
+	// ChainArgs and ItemsKey are required of a tool that has a cursor parameter:
+	// ChainArgs are valid arguments that make the tool return more than one page
+	// on the hostile vault (seedHostileVault), ItemsKey the member of the
+	// response that holds the page's items. TestPagedToolsMakeProgress follows
+	// the cursor chain with them; TestCursorIsBoundToEveryParameter replays the
+	// cursor with each parameter changed.
+	ChainArgs map[string]any
+	ItemsKey  string
+	// CursorFree names parameters a cursor stays valid across (notInCursor).
+	CursorFree []string
 }
+
+// toolKind says what a tool may do, for the annotation hints.
+type toolKind int
+
+const (
+	kindRead        toolKind = iota // readOnly, idempotent, not destructive
+	kindWrite                       // changes notes, does not overwrite or delete existing content
+	kindDestructive                 // may overwrite or delete
+)
 
 // sweepDecl holds the declaration of every tool the sweep covers. A tool file
 // declares its tools from an init function of its own test file:
@@ -47,19 +69,23 @@ func declareSweep(name string, c sweepConfig) {
 
 func init() {
 	for _, name := range []string{
-		"append_to_note", "create_note", "delete_note", "get_backlinks", "get_canvas",
-		"get_frontmatter", "get_link_graph", "get_linked_mentions", "get_note",
+		"get_backlinks", "get_canvas", "get_frontmatter", "get_link_graph", "get_linked_mentions", "get_note",
 		"get_note_metadata", "get_notes_by_tag", "get_orphaned_notes", "get_outgoing_links",
-		"list_all_tags", "list_canvases", "list_vault_files", "patch_note", "rename_tag",
-		"search_vault", "update_frontmatter",
+		"list_all_tags", "list_canvases", "list_vault_files", "search_vault",
 	} {
 		declareSweep(name, sweepConfig{})
 	}
+	for _, name := range []string{"append_to_note", "create_note"} {
+		declareSweep(name, sweepConfig{Kind: kindWrite})
+	}
+	for _, name := range []string{"delete_note", "patch_note", "rename_tag", "update_frontmatter"} {
+		declareSweep(name, sweepConfig{Kind: kindDestructive})
+	}
 	declareSweep("edit_section", sweepConfig{
 		Defaults: map[string]any{"path": "A", "heading": "A", "mode": "append", "content": "x"},
-		Echoed:   []string{"heading"},
+		Echoed:   []string{"heading"}, Kind: kindDestructive,
 	})
-	declareSweep("move_note", sweepConfig{Defaults: map[string]any{"path": "A", "new_path": "moved", "dry_run": true}})
+	declareSweep("move_note", sweepConfig{Defaults: map[string]any{"path": "A", "new_path": "moved", "dry_run": true}, Kind: kindDestructive})
 }
 
 // minSweptTools is the least number of tools the sweep must cover; it only
@@ -118,7 +144,7 @@ func sweepArgs(name string, schema mcp.ToolInputSchema) map[string]any {
 func atMaximum(args map[string]any, schema mcp.ToolInputSchema) map[string]any {
 	for p, def := range schema.Properties {
 		if m, ok := def.(map[string]any); ok && m["type"] == "integer" {
-			if max, ok := m["maximum"].(int); ok {
+			if max, ok := asInt(m["maximum"]); ok {
 				args[p] = max
 			}
 		}
@@ -189,7 +215,7 @@ func TestNoToolOutputContainsAbsolutePath(t *testing.T) {
 	}
 
 	for _, name := range got {
-		schema := probe.s.GetTool(name).Tool.InputSchema
+		schema := toolSchema(probe.s.GetTool(name).Tool)
 		cfg := sweepDecl[name]
 		_, deep := sweepDefaults(name)
 

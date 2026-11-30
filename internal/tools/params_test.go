@@ -107,7 +107,7 @@ func TestStringsArgForms(t *testing.T) {
 	}
 	same("array", []any{"a", "b"}, "a", "b")
 	same("typed array", []string{"a", "b"}, "a", "b")
-	same("numbers and booleans", []any{2024, true, "x"}, "2024", "true", "x")
+	same("numbers", []any{2024, "x"}, "2024", "x")
 	same("comma string", "a, b ,c", "a", "b", "c")
 	same("empties and dupes", " a,, a ,b,", "a", "b")
 	same("json array string", `["a","b c"]`, "a", "b c")
@@ -115,7 +115,10 @@ func TestStringsArgForms(t *testing.T) {
 	same("one item", "solo", "solo")
 	same("broken json is comma text", "[draft, final", "[draft", "final")
 	same("order is kept", []any{"z", "a", "m"}, "z", "a", "m")
-	for _, bad := range []any{[]any{"a", map[string]any{"x": 1}}, map[string]any{"a": 1}, 5.5, []any{[]any{"a"}}} {
+	if _, err := get([]any{"a", nil}); err == nil || !strings.Contains(err.Error(), "tags must not contain null") {
+		t.Errorf("null items must be refused and named: %v", err)
+	}
+	for _, bad := range []any{[]any{"a", map[string]any{"x": 1}}, []any{"a", true}, map[string]any{"a": 1}, 5.5, []any{[]any{"a"}}} {
 		if _, err := get(bad); err == nil || !strings.Contains(err.Error(), "tags must be an array of strings, or one comma-separated string") {
 			t.Errorf("%v: want the accepted forms, got %v", bad, err)
 		}
@@ -203,8 +206,8 @@ func TestTextArgForms(t *testing.T) {
 	if a.Str("query") != "hello" || a.Str("body") != "  keep  " || a.Str("tag") != "2024" {
 		t.Errorf("text forms: %q %q %q", a.Str("query"), a.Str("body"), a.Str("tag"))
 	}
-	if mustParse(t, d, map[string]any{"path": "x", "tag": true}).Str("tag") != "true" {
-		t.Error("a boolean is read as its text")
+	if _, err := parseArgs(t, d, map[string]any{"path": "x", "tag": true}); err == nil || !strings.Contains(err.Error(), "tag must be text; true and false are not text") {
+		t.Errorf("a boolean is not text: %v", err)
 	}
 	for _, bad := range []any{map[string]any{"a": 1}, []any{"a"}, 1.5} {
 		if _, err := parseArgs(t, d, map[string]any{"path": "x", "query": bad}); err == nil || !strings.Contains(err.Error(), "query must be text") {
@@ -228,7 +231,7 @@ func TestUnknownParameters(t *testing.T) {
 	d := testDef(strParam("query", "q"), limitParam(10, 50), intParam("max_tokens", "m", 2000, 100, 8000), cursorParam())
 	notes := func(in map[string]any) string { return strings.Join(noteList(mustParse(t, d, in)), " | ") }
 
-	if got := notes(map[string]any{"limt": 3}); !strings.Contains(got, `Unknown parameter "limt" was ignored. Did you mean limit?`) {
+	if got := notes(map[string]any{"limt": 3}); !strings.Contains(got, `"limt" is not a parameter of this tool and was ignored. Did you mean limit?`) {
 		t.Errorf("a typo must name the right parameter: %q", got)
 	}
 	if a := mustParse(t, d, map[string]any{"limt": 3}); a.Int("limit") != 10 {
@@ -237,25 +240,32 @@ func TestUnknownParameters(t *testing.T) {
 	if got := notes(map[string]any{"curser": "x"}); !strings.Contains(got, "Did you mean cursor?") {
 		t.Errorf("cursor typo: %q", got)
 	}
-	if got := notes(map[string]any{"foo": 1}); !strings.Contains(got, `Unknown parameter "foo" was ignored. This tool takes: cursor, limit, max_tokens, query.`) {
+	if got := notes(map[string]any{"foo": 1}); !strings.Contains(got, `"foo" is not a parameter of this tool and was ignored. This tool takes: cursor, limit, max_tokens, query.`) {
 		t.Errorf("a plain unknown must list the parameters: %q", got)
 	}
 	// Case and separator variants are read as the declared name.
-	for _, k := range []string{"Limit", "LIMIT", " limit "} {
+	for _, k := range []string{"Limit", "LIMIT"} {
 		a := mustParse(t, d, map[string]any{k: "7"})
 		if a.Int("limit") != 7 || !strings.Contains(strings.Join(noteList(a), " "), "was read as limit") {
 			t.Errorf("%q must be read as limit with a note: %v", k, noteList(a))
 		}
 	}
-	for _, k := range []string{"maxTokens", "max-tokens", "MAX_TOKENS", "Max Tokens"} {
+	for _, k := range []string{"maxTokens", "max-tokens", "MAX_TOKENS"} {
 		if a := mustParse(t, d, map[string]any{k: 300}); a.Int("max_tokens") != 300 {
 			t.Errorf("%q must be read as max_tokens", k)
 		}
 	}
 	// The exact name wins over a variant.
 	a := mustParse(t, d, map[string]any{"limit": 5, "Limit": 9})
-	if a.Int("limit") != 5 || !strings.Contains(strings.Join(noteList(a), " "), `"Limit" was ignored`) {
+	if a.Int("limit") != 5 || !strings.Contains(strings.Join(noteList(a), " "), `is not a parameter of this tool and was ignored`) {
 		t.Errorf("exact name must win: limit=%d notes=%v", a.Int("limit"), noteList(a))
+	}
+	// A key with a space or any other non-identifier character is never folded into a declared name.
+	for _, k := range []string{" limit ", "li mit", "Max Tokens", "lim\u00eft"} {
+		a := mustParse(t, d, map[string]any{k: 3})
+		if a.Int("limit") != 10 || strings.Contains(strings.Join(noteList(a), " "), "was read as") {
+			t.Errorf("%q must not be read as a declared parameter: %v", k, noteList(a))
+		}
 	}
 	// A name that is not a plain identifier (a path, control characters) is never repeated.
 	for _, k := range []string{"/Users/me/vault/A.md", `C:\Windows\win.ini`, "a\x1b[31mb", strings.Repeat("x", 100), "ünï"} {

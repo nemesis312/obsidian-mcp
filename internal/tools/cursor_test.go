@@ -194,13 +194,43 @@ func TestCursorBoundToRequest(t *testing.T) {
 
 func TestNoteIfChanged(t *testing.T) {
 	var n Notes
-	n.noteIfChanged(cursor{}, 5)
-	n.noteIfChanged(cursor{Set: true, Total: 5}, 5)
+	n.noteIfChanged(cursor{}, 5, 7)
+	n.noteIfChanged(cursor{Set: true, Total: 5, Gen: 7}, 5, 7)
+	n.noteIfChanged(cursor{Set: true, Total: 5}, 5, 7) // a cursor with no generation is not compared
+	n.noteIfChanged(cursor{Set: true, Total: 5, Gen: 7}, 5, 0)
 	if n.Len() != 0 {
 		t.Errorf("no note without a change: %d", n.Len())
 	}
-	n.noteIfChanged(cursor{Set: true, Total: 5}, 6)
+	n.noteIfChanged(cursor{Set: true, Total: 5, Gen: 7}, 6, 7)
 	if n.Len() != 1 {
 		t.Error("a changed total must be noted")
+	}
+	var g Notes
+	g.noteIfChanged(cursor{Set: true, Total: 5, Gen: 7}, 5, 8)
+	if g.Len() != 1 {
+		t.Error("a changed generation with the same total must be noted")
+	}
+	if b, _ := json.Marshal(g); !strings.Contains(string(b), "may repeat or skip") || !strings.Contains(string(b), "without cursor") {
+		t.Errorf("the note must say what may happen and what to do: %s", b)
+	}
+}
+
+func TestCursorCarriesGeneration(t *testing.T) {
+	s, err := encodeCursor("t", "fp", cursor{Off: 5, After: "a.md", Total: 9, Gen: 1234567890123})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeCursor(s, "t", "fp")
+	if err != nil || got.Gen != 1234567890123 || got.After != "a.md" {
+		t.Errorf("got %+v %v", got, err)
+	}
+	// The generation is under the checksum: changing it is refused.
+	b, _ := base64.RawURLEncoding.DecodeString(s)
+	edited := strings.Replace(string(b), `"g":1234567890123`, `"g":1234567890124`, 1)
+	if edited == string(b) {
+		t.Fatal("test cursor has no g field")
+	}
+	if _, err := decodeCursor(base64.RawURLEncoding.EncodeToString([]byte(edited)), "t", "fp"); err == nil {
+		t.Error("an edited generation must be refused")
 	}
 }

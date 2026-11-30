@@ -140,6 +140,10 @@ type SearchPage struct {
 	LimitClamped bool `json:"limit_clamped,omitempty"`
 	NextOffset   int  `json:"next_offset,omitempty"`
 	HasMore      bool `json:"has_more,omitempty"`
+	// Generation is the index generation the results were read at (see
+	// index.Generation); a caller that pages stores it to detect that the vault
+	// changed between pages.
+	Generation uint64 `json:"generation"`
 	// SnippetReads and SnippetBytes are the note heads read for this page.
 	// SnippetsCapped is true when MaxSnippetBytes cut the reads: some hits got
 	// their summary (reason read_budget) or a shortened head.
@@ -259,7 +263,7 @@ func (v *Vault) Search(ctx context.Context, r SearchRequest) (SearchPage, error)
 	page := SearchPage{
 		Total: res.Total, Terms: res.Terms, DroppedTerms: res.DroppedTerms, QueryTruncated: res.QueryTruncated,
 		Order: res.Order, PagingLimited: res.PagingLimited, Offset: r.Offset, Limit: limit, LimitClamped: clamped,
-		PartialDocs: ix.SearchStats().PartialDocs,
+		PartialDocs: ix.SearchStats().PartialDocs, Generation: ix.Generation(),
 	}
 	if end := r.Offset + len(res.Hits); end < min(res.Total, index.MaxSearchDepth) {
 		page.NextOffset, page.HasMore = end, true
@@ -719,4 +723,26 @@ func (v *Vault) ListNotesPage(f index.Filter, after string, limit int) (paths []
 		next = rest[len(rest)-1]
 	}
 	return rest, total, next, nil
+}
+
+// IndexGeneration is the current index generation (see index.Generation)
+// without refreshing: 0 when no query has built the index yet. A tool that
+// pages a list should prefer the Generation its query returned.
+func (v *Vault) IndexGeneration() uint64 {
+	if ix := v.idx.Load(); ix != nil {
+		return ix.Generation()
+	}
+	return 0
+}
+
+// HasNote reports whether path is a note of the index as it is now, without
+// refreshing (call it right after a query, which refreshed). It is how a paged
+// tool says whether the last note it returned still exists.
+func (v *Vault) HasNote(path string) bool {
+	ix := v.idx.Load()
+	if ix == nil {
+		return false
+	}
+	_, ok := ix.Canonical(path)
+	return ok
 }
