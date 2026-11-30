@@ -68,6 +68,46 @@ func TestSnippet(t *testing.T) {
 			t.Errorf("cjk: %q", got)
 		}
 	})
+	t.Run("skips frontmatter", func(t *testing.T) {
+		if got, ok := search.Snippet("---\ntitle: secret foo\n---\nbody text", []string{"secret"}, 50); ok || got != "" {
+			t.Errorf("matched inside frontmatter: %q", got)
+		}
+		got, ok := search.Snippet("\uFEFF---\r\ntitle: secret\r\n---\r\nthe secret body", []string{"secret"}, 50)
+		if !ok || got != "the **secret** body" {
+			t.Errorf("got %q, %v", got, ok)
+		}
+		// An unterminated block is not frontmatter.
+		if got, ok := search.Snippet("---\ntitle: secret foo", []string{"secret"}, 50); !ok || !strings.Contains(got, "**secret**") {
+			t.Errorf("unterminated: %q, %v", got, ok)
+		}
+	})
+	t.Run("empty terms are ignored", func(t *testing.T) {
+		if got, ok := search.Snippet("abc", []string{""}, 10); ok || got != "" {
+			t.Errorf("got %q, %v", got, ok)
+		}
+		got, ok := search.Snippet("abc def", []string{"", "def"}, 20)
+		if !ok || got != "abc **def**" {
+			t.Errorf("got %q, %v", got, ok)
+		}
+	})
+	t.Run("existing asterisks cannot fake markers", func(t *testing.T) {
+		got, ok := search.Snippet("bold **foo** text and *foo* and foo*bar", []string{"foo"}, 100)
+		if !ok || strings.Count(got, "**") != 6 || strings.Contains(got, "****") {
+			t.Errorf("got %q", got)
+		}
+		if want := "bold **foo** text and **foo** and **foo** bar"; got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
+	t.Run("a word wider than the window keeps balanced markers", func(t *testing.T) {
+		got, ok := search.Snippet("see extraordinary things", []string{"extraordinary"}, 5)
+		if !ok || got != "**extra**" {
+			t.Errorf("got %q, %v", got, ok)
+		}
+		if got, _ := search.Snippet("ñandúñandú", []string{"nandunandu"}, 3); got != "**ñan**" {
+			t.Errorf("got %q", got)
+		}
+	})
 	t.Run("no match", func(t *testing.T) {
 		if got, ok := search.Snippet("nothing here", []string{"absent"}, 200); ok || got != "" {
 			t.Errorf("got %q, %v", got, ok)
@@ -103,17 +143,23 @@ func TestSnippet(t *testing.T) {
 
 func FuzzSnippet(f *testing.F) {
 	f.Add("The Apagón happened twice.", "apagon", 50)
+	f.Add("abc", ",", 10)
+	f.Add("---\na: foo\n---\nfoo", "foo,", 20)
 	f.Add("refreshToken 今日は\xff**x**", "token 日", 10)
 	f.Add(strings.Repeat("ñ", 300), "ñ", 20)
 	f.Fuzz(func(t *testing.T, body, query string, max int) {
 		max = min(max, 2000)
 		q, _ := search.ParseQuery(query, false)
+		search.Snippet(body, strings.Split(query, ","), max) // raw terms: empty, unfolded, repeated
 		got, ok := search.Snippet(body, q.Terms, max)
 		if !utf8.ValidString(got) {
 			t.Fatalf("invalid UTF-8: %q", got)
 		}
 		if !ok && got != "" {
 			t.Fatalf("no match but %q", got)
+		}
+		if strings.Count(got, "**")%2 != 0 {
+			t.Fatalf("unbalanced markers: %q", got)
 		}
 		// maxRunes of text plus 4 marker bytes per highlighted word (at most one per rune).
 		if n := utf8.RuneCountInString(got); n > max+4*max && n > 0 {

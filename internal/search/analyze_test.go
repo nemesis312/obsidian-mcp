@@ -2,12 +2,14 @@ package search_test
 
 import (
 	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
+	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
@@ -173,8 +175,8 @@ func TestExtractHeadings(t *testing.T) {
 	}
 	start := time.Now()
 	got := search.ExtractHeadings(strings.Repeat("# h\n", 100_000))
-	if len(got) != 100_000 {
-		t.Errorf("100,000 headings gave %d", len(got))
+	if len(got) != search.MaxHeadings {
+		t.Errorf("100,000 headings gave %d, want the cap %d", len(got), search.MaxHeadings)
 	}
 	if d := time.Since(start); d > scaled(time.Second) {
 		t.Errorf("100,000 headings took %v", d)
@@ -212,4 +214,75 @@ func FuzzParseQuery(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestStripFrontmatter(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"plain", "---\ntitle: x\n---\nbody\n", "body\n"},
+		{"crlf", "---\r\ntitle: x\r\n---\r\nbody", "body"},
+		{"bom", "\uFEFF---\ntitle: x\n---\nbody", "body"},
+		{"spaces on delimiters", "--- \ntitle: x\n ---\nbody", "body"},
+		{"empty block", "---\n---\nbody", "body"},
+		{"closing last line", "---\na: 1\n---", ""},
+		{"unterminated", "---\ntitle: x\nbody", "---\ntitle: x\nbody"},
+		{"two lines only", "---\n---", "---\n---"},
+		{"no frontmatter", "# Title\n---\nx\n---\n", "# Title\n---\nx\n---\n"},
+		{"not at the start", "\n---\na: 1\n---\nbody", "\n---\na: 1\n---\nbody"},
+		{"empty", "", ""},
+		{"no newline", "---", "---"},
+	}
+	for _, c := range cases {
+		if got := search.StripFrontmatter(c.in); got != c.want {
+			t.Errorf("%s: StripFrontmatter(%q) = %q, want %q", c.name, c.in, got, c.want)
+		}
+	}
+	// The same decision as the markdown package.
+	for _, c := range cases {
+		if c.name == "bom" {
+			continue
+		}
+		_, body, err := markdown.ParseFrontmatter(c.in)
+		if err == nil && search.StripFrontmatter(c.in) != body && c.name != "closing last line" {
+			t.Errorf("%s: differs from markdown.ParseFrontmatter body %q", c.name, body)
+		}
+	}
+}
+
+func TestAnalyzeIgnoresFrontmatterText(t *testing.T) {
+	c := search.NewCorpus(search.Limits{})
+	c.Put("n", search.Analyze(search.Fields{Body: "---\ntitle: secretword\n---\nvisible text"}))
+	if _, total := c.Search(terms("secretword"), nil, 5); total != 0 {
+		t.Error("frontmatter text was indexed as body")
+	}
+	if _, total := c.Search(terms("visible"), nil, 5); total != 1 {
+		t.Error("body text lost")
+	}
+}
+
+// ExtractHeadings must not amplify a hostile note: the old MaskCode-based scan
+// allocated about 90 times the input.
+func TestExtractHeadingsMemory(t *testing.T) {
+	cases := map[string]string{
+		"inline spans":    strings.Repeat("`a` ", 2<<20),
+		"unclosed span":   strings.Repeat("`a ", 2<<20),
+		"double backtick": strings.Repeat("`` ` ", 2<<20),
+		"100k headings":   strings.Repeat("# h\n", 100_000),
+		"fence noise":     strings.Repeat("```\n# x\n", 200_000),
+	}
+	for name, body := range cases {
+		var m1, m2 runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m1)
+		got := search.ExtractHeadings(body)
+		runtime.ReadMemStats(&m2)
+		alloc := m2.TotalAlloc - m1.TotalAlloc
+		// The result holds one string header (16 bytes) per heading; allow 4x the input.
+		if limit := uint64(4*len(body)) + 1<<20; alloc > limit {
+			t.Errorf("%s: allocated %d bytes for %d bytes of input (limit %d)", name, alloc, len(body), limit)
+		}
+		_ = got
+	}
+	if got := search.ExtractHeadings("```\n" + strings.Repeat("# x\n", 10) + "```\n"); len(got) != 0 {
+		t.Errorf("headings inside fences: %q", got)
+	}
 }

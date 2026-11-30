@@ -27,10 +27,20 @@ type docInfo struct {
 	key    string
 	length uint32
 	terms  []uint32 // ids of the terms the document holds, for removal
+	// partial: the document is indexed in part, because Analyze capped it or the
+	// corpus term cap dropped some of its terms.
+	partial bool
 }
 
-// Corpus is an inverted index with BM25 scoring. It is not safe for concurrent
-// use: the Index that owns it holds its lock.
+// Corpus is an inverted index with BM25 scoring. Search and Stats only read, so
+// any number of them may run together under a read lock; Put and Delete write
+// and need the write lock. The Index that owns the corpus holds that lock.
+//
+// When the corpus holds Limits.MaxTerms terms, a term not yet in it is not
+// indexed and its document counts as partial (Stats.PartialDocs); the document
+// length used by BM25 still counts the dropped tokens. Deleting documents frees
+// term slots, but a document already indexed keeps what it lost: a full rebuild
+// (a new corpus filled again) restores it.
 type Corpus struct {
 	maxTerms  int
 	termID    map[string]uint32
@@ -42,7 +52,7 @@ type Corpus struct {
 	freeDocs  []uint32
 	totalLen  int64
 	postings  int
-	dropped   int
+	partialN  int // documents with partial true
 }
 
 // NewCorpus returns an empty corpus.
@@ -67,11 +77,12 @@ func (c *Corpus) Put(key string, p Prepared) {
 		c.docs = append(c.docs, docInfo{})
 	}
 	ids := make([]uint32, 0, len(p.terms))
+	partial := p.Partial
 	for _, t := range p.terms {
 		tid, ok := c.termID[t.term]
 		if !ok {
 			if len(c.termID) >= c.maxTerms {
-				c.dropped++
+				partial = true
 				continue
 			}
 			tid = c.newTerm(t.term)
@@ -79,7 +90,10 @@ func (c *Corpus) Put(key string, p Prepared) {
 		c.insert(tid, posting{doc: id, tf: t.tf, mask: t.mask})
 		ids = append(ids, tid)
 	}
-	c.docs[id] = docInfo{key: key, length: p.length, terms: ids}
+	c.docs[id] = docInfo{key: key, length: p.length, terms: ids, partial: partial}
+	if partial {
+		c.partialN++
+	}
 	c.byKey[key] = id
 	c.totalLen += int64(p.length)
 }
@@ -117,6 +131,9 @@ func (c *Corpus) Delete(key string) {
 		}
 	}
 	c.totalLen -= int64(d.length)
+	if d.partial {
+		c.partialN--
+	}
 	c.docs[id] = docInfo{}
 	delete(c.byKey, key)
 	c.freeDocs = append(c.freeDocs, id)
@@ -152,7 +169,7 @@ func (c *Corpus) insert(tid uint32, p posting) {
 type Hit struct {
 	Key    string
 	Score  float64
-	Fields uint8 // mask of the fields the query terms were found in
+	Fields Field // mask of the fields the query terms were found in
 }
 
 type acc struct {
@@ -167,6 +184,9 @@ type acc struct {
 // every term. top <= 0 returns no hits but still counts.
 func (c *Corpus) Search(q Query, accept func(key string) bool, top int) (hits []Hit, total int) {
 	terms := distinct(q.Terms)
+	if len(terms) > MaxQueryTerms {
+		terms = terms[:MaxQueryTerms]
+	}
 	if len(terms) == 0 || len(c.byKey) == 0 {
 		return nil, 0
 	}
@@ -227,7 +247,7 @@ func (c *Corpus) Search(q Query, accept func(key string) bool, top int) (hits []
 	sort.Slice(h.items, func(i, j int) bool { return h.less(h.items[j], h.items[i]) })
 	hits = make([]Hit, len(h.items))
 	for i, doc := range h.items {
-		hits[i] = Hit{Key: c.docs[doc].key, Score: float64(accs[doc].score), Fields: accs[doc].mask}
+		hits[i] = Hit{Key: c.docs[doc].key, Score: float64(accs[doc].score), Fields: Field(accs[doc].mask)}
 	}
 	return hits, total
 }
@@ -303,9 +323,14 @@ func (h *topHeap) offer(doc uint32) {
 }
 
 // Stats describes the size of a Corpus.
-type Stats struct{ Docs, Terms, Postings, DroppedTerms int }
+type Stats struct {
+	Docs, Terms, Postings int
+	// PartialDocs is the number of documents currently indexed in part: Analyze
+	// capped them (Prepared.Partial) or the corpus term cap dropped terms.
+	PartialDocs int
+}
 
-// Stats returns the current size of c. DroppedTerms is cumulative.
+// Stats returns the current size of c.
 func (c *Corpus) Stats() Stats {
-	return Stats{Docs: len(c.byKey), Terms: len(c.termID), Postings: c.postings, DroppedTerms: c.dropped}
+	return Stats{Docs: len(c.byKey), Terms: len(c.termID), Postings: c.postings, PartialDocs: c.partialN}
 }

@@ -18,6 +18,7 @@ type piece struct {
 	start, end int
 	rs, re     int
 	cjk        bool
+	compound   bool // the whole of a camelCase word: its parts follow
 }
 
 const (
@@ -132,10 +133,32 @@ func (s *scanner) flush(end, runes int) {
 	}
 	raw := s.text[start:end]
 	base := piece{raw: raw, start: start, end: end, rs: s.runRune, re: runes}
-	s.yield(base)
-	if !s.camel {
-		return
+	var cuts []int
+	if s.camel {
+		cuts = camelCuts(raw)
 	}
+	base.compound = len(cuts) > 0
+	s.yield(base)
+	prev := 0
+	for _, c := range cuts {
+		part := base
+		part.compound = false
+		part.raw = raw[prev:c]
+		s.yield(part)
+		prev = c
+	}
+	if len(cuts) > 0 {
+		part := base
+		part.compound = false
+		part.raw = raw[prev:]
+		s.yield(part)
+	}
+}
+
+// camelCuts returns the byte offsets inside raw where a camelCase word splits
+// into parts ("refreshToken" at 7, "HTTPServer" at 4).
+func camelCuts(raw string) []int {
+	var cuts []int
 	cut := 0
 	var p1, p2 uint8
 	for i, r := range raw {
@@ -143,27 +166,20 @@ func (s *scanner) flush(end, runes int) {
 			continue
 		}
 		c := runeClass(r)
-		split := ((p1 == clsLower || p1 == clsOther) && c == clsUpper) ||
-			(p1 == clsUpper && p2 == clsUpper && c == clsLower && cut < lastStart(raw, i))
-		if split {
-			at := i
-			if c == clsLower { // acronym then word: "HTTPServer" splits before the last capital
-				at = lastStart(raw, i)
+		switch {
+		case (p1 == clsLower || p1 == clsOther) && c == clsUpper:
+			if i > cut {
+				cuts, cut = append(cuts, i), i
 			}
-			if at > cut {
-				part := base
-				part.raw = raw[cut:at]
-				s.yield(part)
-				cut = at
+		case p1 == clsUpper && p2 == clsUpper && c == clsLower:
+			// acronym then word: "HTTPServer" splits before the last capital
+			if at := lastStart(raw, i); at > cut {
+				cuts, cut = append(cuts, at), at
 			}
 		}
 		p2, p1 = p1, c
 	}
-	if cut > 0 {
-		part := base
-		part.raw = raw[cut:]
-		s.yield(part)
-	}
+	return cuts
 }
 
 // lastStart returns the byte offset of the rune that precedes the rune at i.

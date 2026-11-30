@@ -56,7 +56,7 @@ func TestBM25(t *testing.T) {
 		if !reflect.DeepEqual(order(hits), []string{"tags", "headings", "body"}) {
 			t.Fatalf("order = %v", order(hits))
 		}
-		wantMask := []uint8{uint8(search.FieldTags), uint8(search.FieldHeadings), uint8(search.FieldBody)}
+		wantMask := []search.Field{search.FieldTags, search.FieldHeadings, search.FieldBody}
 		for i, h := range hits {
 			if h.Fields != wantMask[i] {
 				t.Errorf("%s: mask %04b, want %04b", h.Key, h.Fields, wantMask[i])
@@ -69,7 +69,7 @@ func TestBM25(t *testing.T) {
 			"body":  {Title: "other", Body: "zebra filler"},
 		})
 		hits, _ := c.Search(terms("zebra"), nil, 10)
-		if order(hits)[0] != "alias" || hits[0].Fields != uint8(search.FieldTitle) {
+		if order(hits)[0] != "alias" || hits[0].Fields != search.FieldTitle {
 			t.Errorf("hits = %+v", hits)
 		}
 	})
@@ -224,26 +224,139 @@ func TestCorpusIncrementalEqualsRebuild(t *testing.T) {
 
 func TestCorpusTermCap(t *testing.T) {
 	c := search.NewCorpus(search.Limits{MaxTerms: 1000})
-	for d := 0; d < 30; d++ {
+	put := func(d int) {
 		var b strings.Builder
 		for i := 0; i < 100; i++ {
 			fmt.Fprintf(&b, "tok%dx%d ", d, i)
 		}
 		c.Put(fmt.Sprintf("d%d", d), search.Analyze(search.Fields{Body: b.String()}))
 	}
+	for d := 0; d < 30; d++ {
+		put(d)
+	}
 	st := c.Stats()
-	if st.Terms > 1000 || st.DroppedTerms < 2000 || st.Docs != 30 {
-		t.Errorf("stats = %+v", st)
+	if st.Terms > 1000 || st.Docs != 30 || st.PartialDocs != 20 {
+		t.Errorf("stats = %+v, want 20 partial documents", st)
+	}
+	// Re-putting an unchanged note does not inflate the count.
+	for i := 0; i < 5; i++ {
+		put(25)
+	}
+	if got := c.Stats().PartialDocs; got != 20 {
+		t.Errorf("PartialDocs after re-puts = %d, want 20", got)
 	}
 	// A term already in the corpus keeps working.
 	if _, total := c.Search(terms("tok0x0"), nil, 5); total != 1 {
 		t.Errorf("indexed term lost: total %d", total)
+	}
+	// The count follows the documents: deleting partial ones lowers it.
+	c.Delete("d29")
+	c.Delete("d28")
+	if got := c.Stats().PartialDocs; got != 18 {
+		t.Errorf("PartialDocs after deletes = %d, want 18", got)
 	}
 	// Removing documents frees terms for new ones.
 	c.Delete("d0")
 	c.Put("new", search.Analyze(search.Fields{Body: "freshword"}))
 	if _, total := c.Search(terms("freshword"), nil, 5); total != 1 {
 		t.Errorf("freed term slot not reused")
+	}
+	// A rebuild restores full indexing.
+	fresh := search.NewCorpus(search.Limits{})
+	fresh.Put("d29", search.Analyze(search.Fields{Body: "tok29x1 tok29x2"}))
+	if fresh.Stats().PartialDocs != 0 {
+		t.Error("fresh corpus is degraded")
+	}
+	// A document that Analyze capped counts too.
+	var big strings.Builder
+	for i := 0; i < search.MaxTermsPerDoc+10; i++ {
+		fmt.Fprintf(&big, "bg%d ", i)
+	}
+	fresh.Put("big", search.Analyze(search.Fields{Body: big.String()}))
+	if got := fresh.Stats().PartialDocs; got != 1 {
+		t.Errorf("PartialDocs with a capped note = %d, want 1", got)
+	}
+}
+
+// A term's field weight is pinned by an exact tie: a note with the term once in
+// a field of weight w scores exactly like one with the term w times in the body
+// and the same token count.
+func TestFieldWeights(t *testing.T) {
+	cases := []struct {
+		name   string
+		field  search.Fields
+		repeat int
+	}{
+		{"title is 5", search.Fields{Title: "zebra", Body: "f1 f2 f3 f4"}, 5},
+		{"alias is 5", search.Fields{Aliases: []string{"zebra"}, Body: "f1 f2 f3 f4"}, 5},
+		{"tags is 3", search.Fields{Tags: []string{"zebra"}, Body: "f1 f2"}, 3},
+		{"headings is 2", search.Fields{Headings: []string{"zebra"}, Body: "f1"}, 2},
+	}
+	for _, c := range cases {
+		body := search.Fields{Body: strings.TrimSpace(strings.Repeat("zebra ", c.repeat))}
+		cp := newCorpus(map[string]search.Fields{"field": c.field, "body": body})
+		hits, _ := cp.Search(terms("zebra"), nil, 2)
+		if len(hits) != 2 || hits[0].Score != hits[1].Score {
+			t.Errorf("%s: scores differ: %+v", c.name, hits)
+		}
+	}
+}
+
+func TestFieldsMaskIsUnion(t *testing.T) {
+	c := newCorpus(map[string]search.Fields{
+		"a": {Title: "alpha", Tags: []string{"gamma"}, Headings: []string{"delta"}, Body: "beta"},
+	})
+	hits, _ := c.Search(terms("alpha", "beta"), nil, 1)
+	if len(hits) != 1 || hits[0].Fields != search.FieldTitle|search.FieldBody {
+		t.Errorf("mask = %04b", hits[0].Fields)
+	}
+	hits, _ = c.Search(terms("beta", "alpha", "gamma", "delta"), nil, 1)
+	if hits[0].Fields != search.FieldTitle|search.FieldTags|search.FieldHeadings|search.FieldBody {
+		t.Errorf("mask = %04b", hits[0].Fields)
+	}
+	if got := search.FieldNames(hits[0].Fields); !reflect.DeepEqual(got, []string{"title", "tags", "headings", "body"}) {
+		t.Errorf("names = %v", got)
+	}
+}
+
+func TestCamelQueryFindsBothSpellings(t *testing.T) {
+	c := newCorpus(map[string]search.Fields{
+		"compound": {Body: "the refreshToken expires"},
+		"split":    {Body: "refresh the token now"},
+		"other":    {Body: "unrelated words"},
+	})
+	for _, q := range []string{"refreshToken", "refresh token", "RefreshToken"} {
+		for _, all := range []bool{false, true} {
+			pq, _ := search.ParseQuery(q, all)
+			hits, total := c.Search(pq, nil, 10)
+			got := order(hits)
+			sort.Strings(got)
+			if total != 2 || !reflect.DeepEqual(got, []string{"compound", "split"}) {
+				t.Errorf("query %q all=%v: %v (terms %v)", q, all, got, pq.Terms)
+			}
+		}
+	}
+	// A compound uses its parts, not three slots.
+	if pq, _ := search.ParseQuery("refreshToken", true); !reflect.DeepEqual(pq.Terms, []string{"refresh", "token"}) {
+		t.Errorf("terms = %v", pq.Terms)
+	}
+	// When no part survives the term rules, the whole word is the term.
+	if pq, _ := search.ParseQuery("aB", false); !reflect.DeepEqual(pq.Terms, []string{"ab"}) {
+		t.Errorf("aB terms = %v", pq.Terms)
+	}
+}
+
+func TestSearchTermsBeyondCap(t *testing.T) {
+	var ts []string
+	var body []string
+	for i := 0; i < 300; i++ {
+		ts = append(ts, fmt.Sprintf("term%dx", i))
+		body = append(body, ts[i])
+	}
+	c := newCorpus(map[string]search.Fields{"a": {Body: strings.Join(body[:search.MaxQueryTerms], " ")}})
+	hits, total := c.Search(search.Query{Terms: ts, All: true}, nil, 5)
+	if total != 1 || len(hits) != 1 {
+		t.Errorf("total %d hits %d", total, len(hits))
 	}
 }
 

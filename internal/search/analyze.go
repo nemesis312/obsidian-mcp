@@ -3,8 +3,6 @@ package search
 import (
 	"strings"
 	"unicode/utf8"
-
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 )
 
 // Limits of the analysis and of a query.
@@ -13,6 +11,7 @@ const (
 	MaxQueryTerms  = 16
 	MaxBodyBytes   = 1 << 20
 	MaxTermsPerDoc = 20000
+	MaxHeadings    = 10000 // ExtractHeadings returns at most this many
 )
 
 // Field names a part of a note. The values are bit flags, so a set of fields
@@ -35,20 +34,22 @@ const (
 
 // FieldNames returns the names ("title", "tags", "headings", "body") of the
 // fields in mask, in that order.
-func FieldNames(mask uint8) []string {
+func FieldNames(mask Field) []string {
 	var out []string
 	for _, f := range []struct {
 		f Field
 		n string
 	}{{FieldTitle, "title"}, {FieldTags, "tags"}, {FieldHeadings, "headings"}, {FieldBody, "body"}} {
-		if mask&uint8(f.f) != 0 {
+		if mask&f.f != 0 {
 			out = append(out, f.n)
 		}
 	}
 	return out
 }
 
-// Fields is the text of one note, split by the part that gives it weight.
+// Fields is the text of one note, split by the part that gives it weight. Body
+// may be the whole file: Analyze drops a leading frontmatter block (see
+// StripFrontmatter), so frontmatter text is never indexed as body.
 type Fields struct {
 	Title    string
 	Aliases  []string
@@ -90,7 +91,7 @@ func Analyze(f Fields) Prepared {
 	for _, s := range f.Headings {
 		a.text(s, weightHeadings, FieldHeadings)
 	}
-	body := f.Body
+	body := StripFrontmatter(f.Body)
 	if len(body) > MaxBodyBytes {
 		body = cutBody(body)
 		a.partial = true
@@ -120,7 +121,7 @@ func (a *analyzer) text(s string, weight uint32, f Field) {
 	if s == "" {
 		return
 	}
-	tokenize(s, func(b []byte, t string) {
+	tokenize(s, func(_ piece, b []byte, t string) {
 		a.length++
 		var i int
 		var ok bool
@@ -162,7 +163,7 @@ func (a *analyzer) text(s string, weight uint32, f Field) {
 // 256 bytes is dropped before any folding, and a term over 64 bytes is dropped.
 // A term may share memory with text.
 func Tokenize(text string, emit func(term string)) {
-	tokenize(text, func(b []byte, s string) {
+	tokenize(text, func(_ piece, b []byte, s string) {
 		if s == "" {
 			s = string(b)
 		}
@@ -173,11 +174,11 @@ func Tokenize(text string, emit func(term string)) {
 // tokenize is Tokenize without the allocation for a term that needs only ASCII
 // lowercasing: emit gets either s (non-empty) or b, a buffer valid until emit
 // returns.
-func tokenize(text string, emit func(b []byte, s string)) {
+func tokenize(text string, emit func(p piece, b []byte, s string)) {
 	var buf [maxTermBytes]byte
 	scan(text, func(p piece) {
 		if p.cjk {
-			emit(nil, p.raw)
+			emit(p, nil, p.raw)
 			return
 		}
 		raw := p.raw
@@ -200,7 +201,7 @@ func tokenize(text string, emit func(b []byte, s string)) {
 			}
 			if ascii {
 				if !upper {
-					emit(nil, raw)
+					emit(p, nil, raw)
 					return
 				}
 				for i := 0; i < len(raw); i++ {
@@ -210,7 +211,7 @@ func tokenize(text string, emit func(b []byte, s string)) {
 					}
 					buf[i] = c
 				}
-				emit(buf[:len(raw)], "")
+				emit(p, buf[:len(raw)], "")
 				return
 			}
 		}
@@ -221,16 +222,63 @@ func tokenize(text string, emit func(b []byte, s string)) {
 		if t[0] >= utf8.RuneSelf && utf8.RuneCountInString(t) < 2 {
 			return
 		}
-		emit(nil, t)
+		emit(p, nil, t)
 	})
 }
 
+// StripFrontmatter returns s without a leading frontmatter block: a first line
+// that is "---" (a leading BOM, CRLF and surrounding spaces are tolerated), then
+// any lines, then a closing line "---". It follows markdown.ParseFrontmatter:
+// the file needs at least three lines, and a block that is never closed is not
+// frontmatter, so s is returned unchanged. The cost is linear and nothing is
+// copied.
+func StripFrontmatter(s string) string {
+	t := strings.TrimPrefix(s, "\uFEFF")
+	nl := strings.IndexByte(t, '\n')
+	if nl < 0 || strings.TrimSpace(t[:nl]) != "---" {
+		return s
+	}
+	pos := nl + 1
+	for line := 1; pos <= len(t); line++ {
+		end := strings.IndexByte(t[pos:], '\n')
+		last := end < 0
+		if last {
+			end = len(t) - pos
+		}
+		if strings.TrimSpace(t[pos:pos+end]) == "---" {
+			if last {
+				if line == 1 {
+					return s // two lines only: not frontmatter
+				}
+				return ""
+			}
+			return t[pos+end+1:]
+		}
+		if last {
+			break
+		}
+		pos += end + 1
+	}
+	return s
+}
+
 // ExtractHeadings returns the text of the ATX headings of body, outside fenced
-// code. It is a linear scan: markdown.Headings finds section ends in quadratic
-// time, which a note with 100,000 headings would turn into a stall.
+// code, as sub-strings of body. Input past MaxBodyBytes is ignored and at most
+// MaxHeadings headings are returned, which bounds the result. It is one
+// linear pass that allocates only the result: it tracks fences line by line and
+// never builds a masked copy of the note (markdown.MaskCode costs about 90x the
+// input on a hostile note), and it does not use markdown.Headings, whose
+// section-end scan is quadratic with 100,000 headings.
 func ExtractHeadings(body string) []string {
-	masked := markdown.MaskCode(body)
+	if len(body) > MaxBodyBytes {
+		body = cutBody(body)
+		if nl := strings.LastIndexByte(body, '\n'); nl >= 0 {
+			body = body[:nl]
+		}
+	}
 	var out []string
+	var fenceChar byte
+	fenceLen := 0
 	for pos := 0; pos < len(body); {
 		end := strings.IndexByte(body[pos:], '\n')
 		if end < 0 {
@@ -238,32 +286,72 @@ func ExtractHeadings(body string) []string {
 		} else {
 			end += pos
 		}
-		if h, ok := atxHeading(masked[pos:end], body[pos:end]); ok {
-			out = append(out, h)
-		}
+		line := body[pos:end]
 		pos = end + 1
+		stripped := strings.TrimLeft(line, " ")
+		indent := len(line) - len(stripped)
+		trimmed := strings.TrimRight(stripped, "\r")
+		if fenceLen > 0 {
+			if indent < 4 && closesFence(trimmed, fenceChar, fenceLen) {
+				fenceLen = 0
+			}
+			continue
+		}
+		if c, n := opensFence(trimmed); indent < 4 && n >= 3 {
+			fenceChar, fenceLen = c, n
+			continue
+		}
+		if h, ok := atxHeading(line); ok {
+			out = append(out, h)
+			if len(out) == MaxHeadings {
+				break
+			}
+		}
 	}
 	return out
 }
 
-// atxHeading reports the heading text of one line. masked decides whether the
-// line is a heading (code is blanked); line supplies the text.
-func atxHeading(masked, line string) (string, bool) {
+// opensFence reports the fence character and length when s opens a fenced block.
+func opensFence(s string) (byte, int) {
+	if s == "" || (s[0] != '`' && s[0] != '~') {
+		return 0, 0
+	}
+	c := s[0]
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	if c == '`' && strings.Contains(s[n:], "`") {
+		return 0, 0 // a backtick info string cannot hold a backtick: inline code
+	}
+	return c, n
+}
+
+func closesFence(s string, c byte, minLen int) bool {
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	return n >= minLen && strings.TrimSpace(s[n:]) == ""
+}
+
+// atxHeading reports the heading text of one line.
+func atxHeading(line string) (string, bool) {
 	i := 0
-	for i < len(masked) && masked[i] == ' ' {
+	for i < len(line) && line[i] == ' ' {
 		i++
 	}
 	if i > 3 {
 		return "", false
 	}
 	j := i
-	for j < len(masked) && masked[j] == '#' {
+	for j < len(line) && line[j] == '#' {
 		j++
 	}
 	if n := j - i; n < 1 || n > 6 {
 		return "", false
 	}
-	if j < len(masked) && masked[j] != ' ' && masked[j] != '\t' && masked[j] != '\r' {
+	if j < len(line) && line[j] != ' ' && line[j] != '\t' && line[j] != '\r' {
 		return "", false
 	}
 	text := strings.TrimRight(line[j:], " \t\r")
@@ -286,7 +374,10 @@ type QueryInfo struct {
 	Truncated bool // the query was longer than MaxQueryBytes and was cut
 }
 
-// ParseQuery tokenizes q with the same rules as the documents. A query over
+// ParseQuery tokenizes q with the same rules as the documents, except that a
+// camelCase word contributes only its parts: documents index a compound whole
+// and as parts, so "refreshToken" finds both a note that spells it so and one
+// that writes "refresh token", under any and all, and uses fewer term slots. A query over
 // MaxQueryBytes is cut on a rune boundary and keeps at most MaxQueryTerms
 // distinct terms. There are no operators, quotes or wildcards.
 func ParseQuery(q string, all bool) (Query, QueryInfo) {
@@ -301,7 +392,7 @@ func ParseQuery(q string, all bool) (Query, QueryInfo) {
 	}
 	out := Query{All: all}
 	seen := make(map[string]struct{}, MaxQueryTerms)
-	Tokenize(q, func(t string) {
+	tokenizeQuery(q, func(t string) {
 		if _, dup := seen[t]; dup {
 			return
 		}
@@ -313,4 +404,35 @@ func ParseQuery(q string, all bool) (Query, QueryInfo) {
 		}
 	})
 	return out, info
+}
+
+// tokenizeQuery is Tokenize for a query: a camelCase word emits its parts, or
+// itself when none of its parts survives the term rules.
+func tokenizeQuery(text string, emit func(term string)) {
+	var pend string
+	pendStart, havePend, partSeen := 0, false, false
+	settle := func() {
+		if havePend && !partSeen {
+			emit(pend)
+		}
+		havePend = false
+	}
+	tokenize(text, func(p piece, b []byte, s string) {
+		if s == "" {
+			s = string(b)
+		}
+		if havePend && !(p.start == pendStart && !p.compound) {
+			settle()
+		}
+		switch {
+		case p.compound:
+			pend, pendStart, havePend, partSeen = s, p.start, true, false
+		case havePend: // a part of the pending word
+			partSeen = true
+			emit(s)
+		default:
+			emit(s)
+		}
+	})
+	settle()
 }

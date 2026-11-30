@@ -14,7 +14,11 @@ type match struct {
 
 // Snippet returns the window of body, at most maxRunes runes, that holds the
 // most distinct query terms (the first such window on a tie), with every match
-// wrapped in "**". terms must be folded, as ParseQuery returns them. The cut
+// wrapped in "**". A leading frontmatter block of body is skipped (see
+// StripFrontmatter), so pass the raw note text. Asterisks in the window are
+// dropped, so a "**" in the output is always a marker, and the markers are
+// balanced. Empty terms are ignored. terms must be folded, as ParseQuery
+// returns them. The cut
 // never splits a rune or a word, and whitespace (CRLF included) collapses to
 // one space. matched is false when no term occurs in body. The cost is linear
 // in len(body) and the memory is bounded by maxRunes.
@@ -22,9 +26,13 @@ func Snippet(body string, terms []string, maxRunes int) (text string, matched bo
 	if maxRunes <= 0 || len(terms) == 0 {
 		return "", false
 	}
+	body = StripFrontmatter(body)
 	idx := make(map[string]int, len(terms))
 	var sig [maxTermBytes + 1][utf8.RuneSelf]bool // (length, first byte) of the ASCII terms
 	for _, t := range terms {
+		if t == "" {
+			continue
+		}
 		if _, dup := idx[t]; dup {
 			continue
 		}
@@ -34,6 +42,9 @@ func Snippet(body string, terms []string, maxRunes int) (text string, matched bo
 		}
 	}
 	nterms := len(idx)
+	if nterms == 0 {
+		return "", false
+	}
 	lookup := func(p piece) (int, bool) {
 		raw := p.raw
 		if p.cjk {
@@ -121,7 +132,7 @@ func Snippet(body string, terms []string, maxRunes int) (text string, matched bo
 			_, w := utf8.DecodeRuneInString(body[b:])
 			b += w
 		}
-		a = best.start
+		return "**" + collapse(body[best.start:b]) + "**", true
 	}
 	// Do not split a word at either end, but never cut into the match itself.
 	for a > 0 && a < best.start && insideWord(body, a) {
@@ -159,13 +170,14 @@ func insideWord(s string, i int) bool {
 	return isWordChar(before) && isWordChar(at)
 }
 
-// collapse trims s and replaces every run of white space by one space.
+// collapse trims s and replaces every run of white space and asterisks by one
+// space, so a "**" in the result can only be a highlight marker.
 func collapse(s string) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	space := false
 	for _, r := range s {
-		if unicode.IsSpace(r) {
+		if r == '*' || unicode.IsSpace(r) {
 			space = b.Len() > 0
 			continue
 		}
