@@ -61,7 +61,7 @@ func TestReadToolsOn10kVault(t *testing.T) {
 		t.Errorf("search_vault the: count %d total %d", jint(t, o, "count"), jint(t, o, "total"))
 	}
 	text, _ := e.call("search_vault", map[string]any{"query": "the", "limit": 200})
-	t.Logf("search_vault at limit 200: %d bytes on the wire", wireBytes(t, text))
+	t.Logf("search_vault at limit 200: %d bytes on the wire", readWireBytes(t, text))
 
 	if len(st.Hubs) == 0 {
 		t.Fatal("the generated vault has no hub")

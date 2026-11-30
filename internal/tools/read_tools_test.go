@@ -30,7 +30,7 @@ func init() {
 }
 
 // wireBytes is the size on the wire of a successful tool result with this text.
-func wireBytes(t testing.TB, text string) int {
+func readWireBytes(t testing.TB, text string) int {
 	t.Helper()
 	b, err := json.Marshal(mcp.NewToolResultText(text))
 	if err != nil {
@@ -45,7 +45,7 @@ func (e *env) obj(name string, args map[string]any) map[string]json.RawMessage {
 	if isErr {
 		e.t.Fatalf("%s(%v): %s", name, summarize(args), text)
 	}
-	if n := wireBytes(e.t, text); n > tools.HardCapBytes {
+	if n := readWireBytes(e.t, text); n > tools.HardCapBytes {
 		e.t.Fatalf("%s(%v) is %d bytes on the wire, over the cap", name, summarize(args), n)
 	}
 	var o map[string]json.RawMessage
@@ -415,7 +415,7 @@ func (e *env) part(args map[string]any) notePart {
 		Path: jstr(e.t, o, "path"), Version: jstr(e.t, o, "version"), Content: jstr(e.t, o, "content"),
 		TotalBytes: jint(e.t, o, "total_bytes"), ReturnedBytes: jint(e.t, o, "returned_bytes"), Offset: jint(e.t, o, "offset"),
 		Truncated: jbool(e.t, o, "truncated"), NextOffset: jint(e.t, o, "next_offset"), Invalid: jint(e.t, o, "invalid_utf8_bytes"),
-		Notes: jstrs(e.t, o, "notes"), Wire: wireBytes(e.t, text), Keys: keysOf(o),
+		Notes: jstrs(e.t, o, "notes"), Wire: readWireBytes(e.t, text), Keys: keysOf(o),
 	}
 }
 
@@ -771,8 +771,8 @@ func TestGetFrontmatterTooLarge(t *testing.T) {
 	}
 	for _, name := range []string{"edge", "sixk"} {
 		out, isErr := e.call("get_frontmatter", map[string]any{"path": name})
-		if isErr || wireBytes(t, out) > tools.HardCapBytes {
-			t.Errorf("%s: isErr=%v, %d bytes on the wire", name, isErr, wireBytes(t, out))
+		if isErr || readWireBytes(t, out) > tools.HardCapBytes {
+			t.Errorf("%s: isErr=%v, %d bytes on the wire", name, isErr, readWireBytes(t, out))
 		}
 	}
 	if out, isErr := e.call("get_frontmatter", map[string]any{"path": "keys"}); !isErr || strings.Contains(out, "The response of") {
@@ -858,7 +858,7 @@ func TestGetNoteMetadataWorstCaseSize(t *testing.T) {
 	}
 	text, _ := e.call("get_note_metadata", map[string]any{"path": "hub"})
 	t.Logf("worst case: %d bytes on the wire, %d outgoing, %d backlinks listed, frontmatter_too_large=%v",
-		wireBytes(t, text), len(jstrs(t, o, "outgoing")), len(jstrs(t, o, "backlinks")), jbool(t, o, "frontmatter_too_large"))
+		readWireBytes(t, text), len(jstrs(t, o, "outgoing")), len(jstrs(t, o, "backlinks")), jbool(t, o, "frontmatter_too_large"))
 }
 
 // ---------------------------------------------------------------------------
