@@ -351,53 +351,36 @@ func (v *Vault) ReadNoteRange(ctx context.Context, arg string, offset, max int) 
 		return snap, 0, false, err
 	}
 	readNoteHook.run()
-	f, _, closeAll, err := v.openRegular("read note", rel, safePath)
-	if err != nil {
-		return snap, 0, false, notFoundAs(arg, err)
-	}
-	defer closeAll()
 
 	// Keep [lo, hi): up to 3 bytes before the window (to tell whether offset
 	// falls inside a character) and one byte after it (to tell whether the
 	// cut falls inside one).
 	lo := max0(offset - (utf8.UTFMax - 1))
 	hi := offset + max + 1
-	win := make([]byte, 0, hi-lo)
-	h := sha256.New()
-	buf := make([]byte, 64<<10)
-	var pos int64
-	for {
-		if err := ctx.Err(); err != nil {
+	var (
+		win     []byte
+		version string
+	)
+	for attempt := 0; ; attempt++ {
+		var changed bool
+		win, size, version, changed, err = v.rangePass(ctx, arg, rel, safePath, lo, hi)
+		if err != nil {
 			return snap, 0, false, err
 		}
-		n, rerr := f.Read(buf)
-		if n > 0 {
-			h.Write(buf[:n])
-			a, b := int64(lo), int64(hi)
-			if pos > a {
-				a = pos
-			}
-			if end := pos + int64(n); end < b {
-				b = end
-			}
-			if a < b {
-				win = append(win, buf[a-pos:b-pos]...)
-			}
-			pos += int64(n)
-		}
-		if rerr == io.EOF {
+		if !changed {
 			break
 		}
-		if rerr != nil {
-			return snap, 0, false, v.fsError("read note", rel, rerr)
+		if attempt > 0 {
+			return snap, 0, false, errChangedWhileRead(rel)
 		}
 	}
-	size = int(pos)
-	version := "sha256:" + hex.EncodeToString(h.Sum(nil)[:8])
 
 	if offset > size || offset == size && size > 0 {
 		if offset == size {
 			return snap, size, false, argErrorf("offset %d is at the end of the note (size %d bytes): there is nothing left to read. Use an offset below %d", offset, size, size)
+		}
+		if size == 0 {
+			return snap, 0, false, argErrorf("the note is empty (0 bytes), so offset %d is past its end. Use offset 0", offset)
 		}
 		return snap, size, false, argErrorf("offset %d is past the end of the note (size %d bytes). Use an offset between 0 and %d", offset, size, max0(size-1))
 	}
@@ -419,6 +402,89 @@ func (v *Vault) ReadNoteRange(ctx context.Context, arg string, offset, max int) 
 		truncated = true
 	}
 	return NoteSnapshot{Path: rel, Content: string(avail[:cut]), Version: version}, size, truncated, nil
+}
+
+// MaxNoteBytes is the largest note get_note and get_note_metadata read. Every
+// call hashes the whole note (that is the version a write tool checks), so this
+// keeps one call to a few tens of milliseconds and reading a note to the end
+// linear enough to finish. A larger note is refused up front, with its size and
+// this limit, instead of being read.
+const MaxNoteBytes = 64 << 20
+
+// FrontmatterHeadBytes is how much of the start of a note is read to find its
+// frontmatter: the longest frontmatter markdown.ParseFrontmatter accepts, plus
+// room for a byte order mark, the two --- lines and blank space.
+const FrontmatterHeadBytes = markdown.MaxFrontmatterBytes + 64<<10
+
+// errChangedWhileRead is the failure for a note that changed size while it was
+// read, twice in a row.
+func errChangedWhileRead(rel string) error {
+	return fmt.Errorf("read note %s: the note changed while it was being read. Try again in a moment", filepath.ToSlash(rel))
+}
+
+// errNoteTooBig is the refusal of a note over MaxNoteBytes.
+func errNoteTooBig(rel string, size int64) error {
+	return argErrorf("the note %s is %d bytes, over the %d bytes (%d MiB) this server reads from one note, because every call computes the version over the whole note. Its frontmatter can still be read with get_frontmatter and its links with get_outgoing_links and get_backlinks. To read its text, split it into smaller notes",
+		filepath.ToSlash(rel), size, int64(MaxNoteBytes), MaxNoteBytes>>20)
+}
+
+// readNoteAfterStreamHook, when set by a test, runs after a pass has read the
+// whole note and before its size is checked against the file.
+var readNoteAfterStreamHook testHook
+
+// rangePass streams the note once: every byte goes through the hash of the
+// version, and the bytes in [lo, hi) of the file are kept. size and version are
+// those of the bytes read. changed is true when the file's size at the end
+// differs from the bytes read (it was modified during the read), so the pass is
+// not trustworthy and the caller may try again.
+func (v *Vault) rangePass(ctx context.Context, arg, rel, safePath string, lo, hi int) (win []byte, size int, version string, changed bool, err error) {
+	f, _, closeAll, err := v.openRegular("read note", rel, safePath)
+	if err != nil {
+		return nil, 0, "", false, notFoundAs(arg, err)
+	}
+	defer closeAll()
+	if info, serr := f.Stat(); serr == nil && info.Size() > MaxNoteBytes {
+		return nil, 0, "", false, errNoteTooBig(rel, info.Size())
+	}
+	win = make([]byte, 0, hi-lo)
+	h := sha256.New()
+	buf := make([]byte, 64<<10)
+	var pos int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, "", false, err
+		}
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			h.Write(buf[:n])
+			a, b := int64(lo), int64(hi)
+			if pos > a {
+				a = pos
+			}
+			if end := pos + int64(n); end < b {
+				b = end
+			}
+			if a < b {
+				win = append(win, buf[a-pos:b-pos]...)
+			}
+			pos += int64(n)
+			if pos > MaxNoteBytes {
+				return nil, 0, "", false, errNoteTooBig(rel, pos)
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return nil, 0, "", false, v.fsError("read note", rel, rerr)
+		}
+	}
+	readNoteAfterStreamHook.run()
+	info, serr := f.Stat()
+	if serr != nil {
+		return nil, 0, "", false, v.fsError("read note", rel, serr)
+	}
+	return win, int(pos), "sha256:" + hex.EncodeToString(h.Sum(nil)[:8]), info.Size() != pos, nil
 }
 
 func max0(n int) int {
@@ -670,20 +736,28 @@ func (v *Vault) GetFrontmatter(arg string) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	content, err := v.ReadNote(rel)
+	head, partial, err := v.ReadNoteHead(rel, FrontmatterHeadBytes)
 	if err != nil {
 		return nil, err
 	}
+	return ParseFrontmatterHead(head, partial)
+}
 
-	fm, _, err := markdown.ParseFrontmatter(content)
+// ParseFrontmatterHead parses the frontmatter in head, the first bytes of a
+// note (partial is true when the note continues after them). A head that ends
+// before the closing --- of a frontmatter block is refused instead of parsed
+// as a truncated block. A note without frontmatter gives an empty map.
+func ParseFrontmatterHead(head string, partial bool) (map[string]interface{}, error) {
+	fm, _, err := markdown.ParseFrontmatter(head)
 	if err != nil {
+		if partial && fm == nil && strings.Contains(err.Error(), "unclosed frontmatter") {
+			return nil, fmt.Errorf("frontmatter too large or not closed: the closing --- was not found in the first %d bytes of the note (a frontmatter is at most %d bytes)", len(head), markdown.MaxFrontmatterBytes)
+		}
 		return nil, err
 	}
-
-	if fm == nil {
+	if fm == nil || fm.Data == nil {
 		return make(map[string]interface{}), nil
 	}
-
 	return fm.Data, nil
 }
 

@@ -6,18 +6,27 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 	"github.com/nemesis312/obsidian-mcp/internal/search"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
+
+// plural returns the count and the noun form that goes with it: "1 note",
+// "2 notes".
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return fmt.Sprintf("%d %s", n, one)
+	}
+	return fmt.Sprintf("%d %s", n, many)
+}
 
 // notePathDesc describes the "path" argument of every tool that takes an
 // existing note.
@@ -30,8 +39,9 @@ const (
 	getNoteDefaultBytes = 64 * 1024
 	getNoteMaxBytes     = 90000
 	getNoteMinBytes     = 16
-	// getNoteMaxOffset is the largest offset accepted (a note is never that long).
-	getNoteMaxOffset = math.MaxInt32
+	// getNoteMaxOffset is the largest offset accepted: no note this server
+	// reads is longer (vault.MaxNoteBytes), so every next_offset is accepted.
+	getNoteMaxOffset = vault.MaxNoteBytes
 
 	searchVaultDefaultLimit = 50
 	searchVaultMaxLimit     = vault.MaxSearchVaultResults
@@ -122,7 +132,7 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 			"Returns at most 200 paths by default and 1,000 at most (limit). "+
 			"folder limits the list to one folder and its subfolders. "+
 			"The response has files, count (paths in this response), total (all paths that match) and truncated. "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged; repeat until next_cursor is absent. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; repeat until next_cursor is absent. "+
 			"A path may be passed to get_note. "+
 			"To find notes by words, use search_notes. For counts and a map of the vault, use get_vault_overview.",
 		params...,
@@ -153,19 +163,47 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 		if total == 0 && f.Folder != "" {
 			n.Add("No notes found in this folder. The folder is relative to the vault root, for example projects/api. Call list_vault_files without folder to see the vault.")
 		}
-		tooLong := addPathNotes(&c, &n)
 		nextCursor := ""
 		if more {
-			nextCursor = a.NextCursor(&n, cursor{After: next, Total: total, Gen: gen})
-			if nextCursor != "" {
-				n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next paths.")
-			}
+			files, nextCursor = keysetPage(a, &n, paths, files, next, total, gen)
+		}
+		tooLong := addPathNotes(&c, &n)
+		if nextCursor != "" {
+			n.Add("More paths follow: call list_vault_files again with the same arguments and cursor set to next_cursor, unchanged.")
 		}
 		return jsonResult(listFilesResponse{
 			Files: files, Count: len(files), Total: total, Truncated: more, NextCursor: nextCursor,
 			PathsTooLong: tooLong, Notes: n,
 		})
 	})
+}
+
+// keysetPage issues the cursor that continues after the last of files, a page
+// of the sorted list paths (files is paths, possibly cut short for size and
+// with long paths clipped for display); next is the key of its last path. When
+// that key is too long to fit in a cursor (a path longer than any note the
+// tools address), the page gives up its last path, so the cursor points at the
+// one before it and the page that follows starts with the long path. A page that
+// cannot shrink further says exactly how to read the rest. It returns the files
+// to send and the cursor ("" only when no cursor can be made).
+func keysetPage(a *args, n *Notes, paths, files []string, next string, total int, gen uint64) ([]string, string) {
+	dropped := 0
+	for {
+		s, err := encodeCursor(a.def.name, a.fingerprint(), cursor{After: next, Total: total, Gen: gen})
+		if err == nil {
+			if dropped > 0 {
+				n.Addf("%s of this page were left for the next page, because their paths are too long to continue from.", plural(dropped, "path", "paths"))
+			}
+			return files, s
+		}
+		if len(files) <= 1 {
+			n.Add("There are more paths, but the one returned is too long (over about 3,000 bytes) for a cursor to continue after it. To list the rest, call list_vault_files with folder set to each other folder of the vault (get_vault_overview lists them), or rename the note.")
+			return files, ""
+		}
+		files = files[:len(files)-1]
+		next = paths[len(files)-1]
+		dropped++
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -178,6 +216,7 @@ type noteResult struct {
 	PathTooLong      bool   `json:"path_too_long,omitempty"`
 	Version          string `json:"version"`
 	Content          string `json:"content"`
+	Size             int    `json:"size"` // the same number as total_bytes: the key the plan names
 	TotalBytes       int    `json:"total_bytes"`
 	ReturnedBytes    int    `json:"returned_bytes"`
 	Offset           int    `json:"offset"`
@@ -251,12 +290,15 @@ func cutByWire(s string, budget int) (n, invalid int) {
 
 func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("get_note",
-		"Read one note. Returns path, version, content, total_bytes, returned_bytes, offset, truncated and notes. "+
+		"Read one note. Returns path, version, content, size (the whole note in bytes; total_bytes has the same value), returned_bytes, offset, truncated and notes. "+
 			"The content is at most 65,536 bytes by default (max_bytes; 90,000 at most), and fewer when the text has many quotes, line breaks or < > & characters, which take more room in the response. "+
 			"A short note comes back whole. "+
 			"For a longer one, truncated is true and next_offset is where the next part starts: call get_note again with the same path and offset set to next_offset, and repeat until truncated is false (next_offset is then absent). "+
-			"The parts do not overlap and join into the exact note. offset counts bytes, not characters: send only 0 or a next_offset value. "+
-			"version is the version of the whole note, the same on every part. If it changes between parts, the note was edited: start again from offset 0. "+
+			"The parts do not overlap and, for a note that is valid UTF-8, join into the exact note. "+
+			"Bytes that are not valid UTF-8 are shown as the replacement character U+FFFD and counted in invalid_utf8_bytes, so the parts of such a note do not reproduce it exactly; offsets still count the original bytes. "+
+			"offset counts bytes, not characters: send only 0 or a next_offset value. "+
+			"version is the version of the whole note, the same on every part; it is computed over the whole note on every call. If it changes between parts, the note was edited: start again from offset 0. "+
+			"Notes up to 64 MiB (67,108,864 bytes) can be read. A larger note is refused with an error that gives its size, because the version of the whole note is computed on each call; use get_frontmatter for its frontmatter and get_outgoing_links and get_backlinks for its links. "+
 			"Pass the version of the first part as expected_version on the next parts to get an error when that happens. "+
 			"Pass version as expected_version when you replace or delete the note. "+
 			"To find a passage in a long note without reading it all, use search_notes. To read only the frontmatter, use get_frontmatter.",
@@ -279,7 +321,7 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 		n := a.Notes()
 		c.addNotes(&n)
 		res := noteResult{
-			Path: path, PathTooLong: long, Version: snap.Version, TotalBytes: size, Offset: offset, Notes: n,
+			Path: path, PathTooLong: long, Version: snap.Version, Size: size, TotalBytes: size, Offset: offset, Notes: n,
 		}
 
 		// The room for content is what is left of the cap after everything
@@ -339,6 +381,10 @@ func noteWireCut(n *Notes, returned, requested int) {
 
 // noteInvalid says that bytes of the text could not be shown.
 func noteInvalid(n *Notes, invalid int) {
+	if invalid == 1 {
+		n.Add("1 byte of this part is not valid UTF-8 text. It is shown as the replacement character (U+FFFD), so this text does not reproduce it. offset and next_offset still count the original bytes.")
+		return
+	}
 	n.Addf("%d bytes of this part are not valid UTF-8 text. They are shown as the replacement character (U+FFFD), so this text does not reproduce them. offset and next_offset still count the original bytes.", invalid)
 }
 
@@ -356,15 +402,39 @@ type searchVaultResponse struct {
 	Notes        Notes    `json:"notes"`
 }
 
+// noWordsMessage says why a query has no searchable words, from what the query
+// holds (it does not repeat the query). Words are runs of letters or digits of
+// at least 2 characters; each Han, Hiragana or Katakana character is one.
+func noWordsMessage(query string) string {
+	hasAlnum := false
+	for _, r := range query {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			hasAlnum = true
+			break
+		}
+	}
+	var why string
+	switch {
+	case strings.TrimSpace(query) == "":
+		why = "The query is empty or only spaces."
+	case !hasAlnum:
+		why = "The query holds only symbols or punctuation, which are ignored."
+	default:
+		why = "Every word in the query is a single letter or digit, or too long to search (over 64 bytes), and those are ignored."
+	}
+	return why + " Search needs words of at least 2 letters or digits (each Chinese or Japanese character also counts as a word). Send plain words, for example query=\"refresh token\". To list notes without words, use list_vault_files."
+}
+
 func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("search_vault",
 		"Find notes that contain every word of a query, best match first. This is the simple search: it returns note paths only. "+
 			"Matching is by whole word, ignoring case and accents (apagon finds apagón). Every word must appear in the note. "+
 			"There is no stemming, so authen does not find authentication. "+
-			"Punctuation and one-letter words are ignored, so C++ is not searchable. "+
+			"A word is a run of letters or digits of at least 2 characters; punctuation, symbols and one-letter words are ignored, so C++ is not searchable. Each Chinese or Japanese character (Han, Hiragana, Katakana) counts as a word by itself. "+
 			"Returns at most 50 paths by default and 200 at most (limit). "+
 			"The response has matches (paths, best first), count (paths in this response), total (all notes that match), truncated and terms (the words searched). "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. At most the first 1,000 matches can be paged to. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; when it is absent there is nothing more to page. "+
+			"Only the first 1,000 matches can be paged to: if truncated is true and next_cursor is absent, more than 1,000 notes match, and the notes say to narrow the query or use search_notes with filters (folder, tags, dates). "+
 			"A path may be passed to get_note. "+
 			"For snippets, filters (folder, tags, dates) or notes that match only some of the words, use search_notes.",
 		reqStrParam("query", "Words to search for, for example: refresh token. Up to 16 distinct words and 512 bytes are used."),
@@ -379,11 +449,8 @@ func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 			return errorResult(fmt.Sprintf("cursor points past the first %d matches, which is as far as results can be paged. Use more specific words, then call again without cursor.", index.MaxSearchDepth))
 		}
 		query := a.Str("query")
-		if strings.TrimSpace(query) == "" {
-			return errorResult("query must not be empty. Send the words to search for, for example query=\"refresh token\". To list notes without words, use list_vault_files.")
-		}
 		if q, _ := search.ParseQuery(query, true); len(q.Terms) == 0 {
-			return errorResult("The query has no searchable words. Search matches whole words of at least 2 letters or digits and ignores symbols, so C++ finds nothing. Use plain words.")
+			return errorResult(noWordsMessage(query))
 		}
 		page, err := v.Search(ctx, vault.SearchRequest{
 			Query: query, All: true, Limit: a.Int("limit"), Offset: cur.Off, NoSnippets: true,
@@ -420,7 +487,11 @@ func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 			n.Addf("More than %d notes match, and only the first %d can be paged to. Use more specific words, or use search_notes with filters such as folder, tags or since.", index.MaxSearchDepth, index.MaxSearchDepth)
 		}
 		if page.PartialDocs > 0 {
-			n.Addf("%d notes in the vault are very large and only partly searched, so a search can miss words in them.", page.PartialDocs)
+			if page.PartialDocs == 1 {
+				n.Add("1 note in the vault is very large and only partly searched, so a search can miss words in it.")
+			} else {
+				n.Addf("%d notes in the vault are very large and only partly searched, so a search can miss words in them.", page.PartialDocs)
+			}
 		}
 		if page.Total == 0 {
 			n.Add("No note contains every word. Words are matched whole, with no stemming: try other word forms or fewer words, or use search_notes with match=any.")
@@ -449,25 +520,41 @@ func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
 // get_frontmatter and get_note_metadata
 
 // frontmatterJSON is the frontmatter as the compact JSON the tools return, or
-// the reason it cannot be returned: it cannot be written as JSON, or its text
-// is over limitBytes or takes more than limitWire bytes on the wire.
-func frontmatterJSON(fm map[string]any, limitBytes, limitWire int) (text string, tooLarge bool, err error) {
+// the reason it cannot be returned: it cannot be written as JSON (err), or its
+// text is over limitBytes or takes more than limitWire bytes on the wire (tooLarge
+// holds a sentence that names the limit that was exceeded and its size).
+func frontmatterJSON(fm map[string]any, limitBytes, limitWire int) (text string, tooLarge string, err error) {
 	res := jsonResult(fm)
 	if res.IsError {
-		return "", false, errors.New("the frontmatter holds a value that cannot be written as JSON")
+		return "", "", errors.New("the frontmatter holds a value that cannot be written as JSON")
 	}
 	text = text0(res)
-	if len(text) > limitBytes || wireLen(text) > limitWire {
-		return text, true, nil
+	// The wire limit is checked first: it is the smaller one wherever it applies,
+	// so the sentence names the limit that actually stopped the frontmatter.
+	if w := wireLen(text); w > limitWire {
+		return text, fmt.Sprintf("it is %s bytes as JSON and takes %s bytes in the response once quotes, line breaks and < > & characters are escaped, over the %s bytes that fit", commaInt(len(text)), commaInt(w), commaInt(limitWire)), nil
 	}
-	return text, false, nil
+	if len(text) > limitBytes {
+		return text, fmt.Sprintf("it is %s bytes as JSON, over the %s bytes that are returned", commaInt(len(text)), commaInt(limitBytes)), nil
+	}
+	return text, "", nil
+}
+
+// commaInt writes n with thousands separators, as the descriptions do.
+func commaInt(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("get_frontmatter",
 		"Read the YAML frontmatter of a note as one JSON object, with the keys the note has. "+
 			"A note without frontmatter returns {}. "+
-			"The frontmatter is returned only when it is at most 90,000 bytes as JSON and fits in the response; a larger one is an error, and the note can still be read with get_note. "+
+			"Only the start of the note is read, however long the note is. "+
+			"The frontmatter is returned when it is at most 90,000 bytes as JSON and fits in the response (about 100 KB once quotes, line breaks and < > & characters are escaped); otherwise the call is an error that says which limit was exceeded, and the note can still be read with get_note. "+
 			"To read the whole note, use get_note. For links and tags as well, use get_note_metadata.",
 		reqStrParam("path", notePathDesc),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
@@ -479,8 +566,8 @@ func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 		switch {
 		case err != nil:
 			return errorResult("get_frontmatter cannot return this note's frontmatter: " + err.Error() + ". Read the note with get_note to see the text.")
-		case tooLarge:
-			return errorResult(fmt.Sprintf("get_frontmatter cannot return this note's frontmatter: it is too large (%d bytes as JSON; the limit is %d bytes, and what is returned must fit in %d bytes after escaping). Read the start of the note with get_note: the frontmatter is the text between the first two --- lines.", len(text), maxFrontmatterBytes, HardCapBytes))
+		case tooLarge != "":
+			return errorResult("get_frontmatter cannot return this note's frontmatter: " + tooLarge + ". Read the start of the note with get_note: the frontmatter is the text between the first two --- lines.")
 		}
 		return mcp.NewToolResultText(text)
 	})
@@ -525,7 +612,9 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 			"Each list holds distinct paths, at most 50 by default and always (a link to a missing note shows its name). "+
 			"outgoing_total and backlinks_total give the full counts, and outgoing_truncated and backlinks_truncated are true when a list was cut. "+
 			"For the full lists in pages, use get_outgoing_links and get_backlinks. "+
-			"A frontmatter over 90,000 bytes, or too big for the response, is left out and frontmatter_too_large is true; read it with get_note. "+
+			fmt.Sprintf("The frontmatter is included when it fits beside the two link lists: its JSON may take at most %s bytes in the response, measured after escaping (quotes, backslashes, line breaks and < > & characters take 2 to 6 bytes each, so a plain-text frontmatter of about 60,000 bytes fits and one full of quotes or < > & does not). ", commaInt(metaFrontmatterBudget))+
+			"A larger frontmatter is left out and frontmatter_too_large is true: read it with get_frontmatter, which returns it when it fits a response (up to 90,000 bytes as JSON, about 100 KB after escaping), and only if that also refuses, with get_note. "+
+			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter, get_outgoing_links and get_backlinks for it. ", commaInt(vault.MaxNoteBytes))+
 			"It does not return the note text: use get_note for that.",
 		reqStrParam("path", notePathDesc),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
@@ -534,22 +623,20 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 		if err != nil {
 			return prefixed(v, "failed to get metadata: ", err)
 		}
-		content, err := v.ReadNote(rel)
+		// One bounded pass gives the version of the whole note and the head that
+		// holds the frontmatter; memory does not depend on the size of the note.
+		snap, _, headCut, err := v.ReadNoteRange(ctx, rel, 0, vault.FrontmatterHeadBytes)
 		if err != nil {
 			return prefixed(v, "failed to get metadata: ", err)
 		}
-		parsed, _, err := markdown.ParseFrontmatter(content)
+		fm, err := vault.ParseFrontmatterHead(snap.Content, headCut)
 		if err != nil {
 			return prefixed(v, "failed to get metadata: ", err)
-		}
-		fm := map[string]any{}
-		if parsed != nil && parsed.Data != nil {
-			fm = parsed.Data
 		}
 
 		n := a.Notes()
 		var c clipper
-		res := metadataResult{Version: vault.VersionOf([]byte(content))}
+		res := metadataResult{Version: snap.Version}
 		res.Path, res.PathTooLong = c.path(rel)
 
 		tos := make([]string, len(outEdges))
@@ -579,9 +666,9 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 		switch text, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, metaFrontmatterBudget); {
 		case err != nil:
 			n.Add("The frontmatter could not be written as JSON, so it is left out. Read the note with get_note to see the text.")
-		case tooLarge:
+		case tooLarge != "":
 			res.FrontmatterTooLarge = true
-			n.Addf("The frontmatter is too large to return here (%d bytes as JSON). Read the start of the note with get_note: the frontmatter is the text between the first two --- lines.", len(text))
+			n.Addf("The frontmatter is left out of this response because %s. Use get_frontmatter for the full frontmatter: it returns it when it fits a response. Only if that also refuses, read the start of the note with get_note: the frontmatter is the text between the first two --- lines.", tooLarge)
 		default:
 			res.Frontmatter = json.RawMessage(text)
 		}

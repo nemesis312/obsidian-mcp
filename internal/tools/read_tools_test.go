@@ -217,8 +217,8 @@ func TestSearchVaultSemanticsAndErrors(t *testing.T) {
 	}{
 		{"", "query is required"},
 		{"   ", "query is required"},
-		{"C++", "no searchable words"},
-		{"a b ?", "no searchable words"},
+		{"C++", "single letter or digit"},
+		{"a b ?", "single letter or digit"},
 	} {
 		text, isErr := e.call("search_vault", map[string]any{"query": c.q})
 		if !isErr || !strings.Contains(text, c.want) {
@@ -529,7 +529,7 @@ func TestGetNoteSmallNoteKeepsV1Members(t *testing.T) {
 	e := newEnv(t)
 	e.write("small.md", "hello\n")
 	p := e.part(map[string]any{"path": "small"})
-	if p.Keys != "content,notes,offset,path,returned_bytes,total_bytes,truncated,version" {
+	if p.Keys != "content,notes,offset,path,returned_bytes,size,total_bytes,truncated,version" {
 		t.Errorf("keys = %s", p.Keys)
 	}
 	if p.Content != "hello\n" || p.Truncated || p.TotalBytes != 6 || p.ReturnedBytes != 6 || p.Offset != 0 || len(p.Notes) != 0 {
@@ -885,7 +885,7 @@ func TestReadToolsSchemaAndDescriptions(t *testing.T) {
 		}
 	}
 	check("get_note", "max_bytes", 65536, 16, 90000)
-	check("get_note", "offset", 0, 0, 1<<31-1)
+	check("get_note", "offset", 0, 0, 64<<20)
 	check("list_vault_files", "limit", 200, 1, 1000)
 	check("search_vault", "limit", 50, 1, 200)
 	prop("list_vault_files", "folder")

@@ -139,7 +139,7 @@ func TestReadNoteRangeOffsets(t *testing.T) {
 		offset     int
 		want       string
 	}{
-		{"empty note, offset 1", "e.md", 1, "past the end"},
+		{"empty note, offset 1", "e.md", 1, "the note is empty (0 bytes)"},
 		{"offset at the end", "s.md", 8, "at the end of the note"},
 		{"offset past the end", "s.md", 99, "past the end"},
 		{"inside é", "s.md", 2, "inside a multi-byte character that starts at byte 1. Use offset 1"},

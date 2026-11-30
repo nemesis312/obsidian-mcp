@@ -1,15 +1,12 @@
 package tools
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"strconv"
 	"strings"
 )
 
@@ -26,7 +23,7 @@ import (
 //     compared with index strings, never opened.
 //
 // A cursor is NOT secret and is not opaque to a determined reader: it is base64
-// of a small JSON, so the key it carries (After, a note path) can be read by
+// of a small binary record (see marshal), so the key it carries (After, a note path) can be read by
 // whoever holds it. That is the caller's own data coming back to the caller,
 // and the checksum is there to catch corruption, not to hide anything or to
 // stop a deliberate forgery. A forged cursor can only choose where in the
@@ -42,12 +39,17 @@ import (
 
 // Bounds of a cursor.
 const (
-	// maxCursorBytes is the longest cursor accepted or issued.
-	maxCursorBytes = 1024
+	// maxCursorBytes is the longest cursor accepted or issued. The key is
+	// carried as raw bytes (no escaping), so the worst case is the key plus
+	// about 100 bytes of tool name, fingerprint, checksum and numbers, times 4/3
+	// for base64. The longest key a tool issues is the base64 of a 1,024-byte
+	// path with a short suffix (about 1,400 bytes), which makes a cursor of about
+	// 2,000 bytes; 4,096 leaves room for two such parts.
+	maxCursorBytes = 4096
 	// maxCursorOffset is the largest offset a cursor may hold. A tool with a
 	// smaller reach (search stops at index.MaxSearchDepth) checks its own.
 	maxCursorOffset = 1_000_000
-	cursorVersion   = 1
+	cursorVersion   = 2
 )
 
 // cursor is where the next page starts. Off is an offset, After the last key
@@ -67,16 +69,16 @@ type cursor struct {
 	Set   bool
 }
 
-// cursorWire is the JSON form inside the encoded cursor.
+// cursorWire is the decoded form of the record inside the encoded cursor.
 type cursorWire struct {
-	V int    `json:"v"`
-	T string `json:"t"`
-	F string `json:"f"`
-	O int    `json:"o"`
-	A string `json:"a,omitempty"`
-	N int    `json:"n"`
-	G uint64 `json:"g,omitempty"`
-	K string `json:"k"`
+	V int    // format version
+	T string // tool that issued it
+	F string // fingerprint of the request
+	O int    // offset
+	A string // last key served, raw bytes
+	N int    // total when issued
+	G uint64 // index generation
+	K string // checksum of the fields above
 }
 
 // fingerprint hashes the parts (length-prefixed, so no two lists of parts give
@@ -89,11 +91,81 @@ func fingerprint(parts ...string) string {
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+// checksum covers every field but K, in the length-prefixed binary form, so no
+// two different records (a key with NUL bytes included) share one.
 func (w cursorWire) checksum() string {
-	h := sha256.Sum256([]byte(strings.Join([]string{
-		"obsidian-mcp-cursor", strconv.Itoa(w.V), w.T, w.F, strconv.Itoa(w.O), w.A, strconv.Itoa(w.N), strconv.FormatUint(w.G, 10),
-	}, "\x00")))
+	w.K = ""
+	h := sha256.Sum256(append([]byte("obsidian-mcp-cursor\x00"), w.marshal()...))
 	return hex.EncodeToString(h[:4])
+}
+
+// marshal writes w as the binary record: version (uvarint), then tool,
+// fingerprint, offset (varint), key, total (varint), generation (uvarint) and
+// checksum, each text as a uvarint length and its raw bytes. The key is never
+// escaped, so any bytes (NUL, invalid UTF-8, control characters) round-trip
+// exactly and cost one byte each.
+func (w cursorWire) marshal() []byte {
+	b := binary.AppendUvarint(nil, uint64(w.V))
+	b = appendText(b, w.T)
+	b = appendText(b, w.F)
+	b = binary.AppendVarint(b, int64(w.O))
+	b = appendText(b, w.A)
+	b = binary.AppendVarint(b, int64(w.N))
+	b = binary.AppendUvarint(b, w.G)
+	return appendText(b, w.K)
+}
+
+func appendText(b []byte, s string) []byte {
+	b = binary.AppendUvarint(b, uint64(len(s)))
+	return append(b, s...)
+}
+
+// unmarshalCursor reads a record written by marshal. It fails on a cut record,
+// on bytes after it and on a number that does not fit.
+func unmarshalCursor(b []byte) (cursorWire, bool) {
+	var w cursorWire
+	ok := true
+	uvar := func() uint64 {
+		v, n := binary.Uvarint(b)
+		if n <= 0 {
+			ok = false
+			return 0
+		}
+		b = b[n:]
+		return v
+	}
+	svar := func() int64 {
+		v, n := binary.Varint(b)
+		if n <= 0 {
+			ok = false
+			return 0
+		}
+		b = b[n:]
+		return v
+	}
+	text := func() string {
+		n := uvar()
+		if !ok || n > uint64(len(b)) {
+			ok = false
+			return ""
+		}
+		s := string(b[:n])
+		b = b[n:]
+		return s
+	}
+	v := uvar()
+	w.T = text()
+	w.F = text()
+	o := svar()
+	w.A = text()
+	n := svar()
+	w.G = uvar()
+	w.K = text()
+	if !ok || len(b) != 0 || v > 1<<16 || o < -1<<40 || o > 1<<40 || n < -1<<40 || n > 1<<40 {
+		return cursorWire{}, false
+	}
+	w.V, w.O, w.N = int(v), int(o), int(n)
+	return w, true
 }
 
 // errCursorInvalid is shown for a cursor that is cut, edited or invented.
@@ -102,17 +174,16 @@ var errCursorInvalid = errors.New("cursor is not valid. Pass the next_cursor val
 // encodeCursor makes the cursor text for the request fp of tool. It fails when
 // the key is too long to fit in maxCursorBytes.
 func encodeCursor(tool, fp string, c cursor) (string, error) {
+	if c.Off < 0 || c.Total < 0 {
+		return "", errors.New("the continuation position is not valid")
+	}
 	w := cursorWire{V: cursorVersion, T: tool, F: fp, O: c.Off, A: c.After, N: c.Total, G: c.Gen}
 	w.K = w.checksum()
-	b, err := json.Marshal(w)
-	if err != nil {
-		return "", err
-	}
-	s := base64.RawURLEncoding.EncodeToString(b)
-	if len(s) > maxCursorBytes {
+	b := w.marshal()
+	if base64.RawURLEncoding.EncodedLen(len(b)) > maxCursorBytes {
 		return "", errors.New("the continuation key is too long to fit in a cursor")
 	}
-	return s, nil
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 // decodeCursor reads the cursor text s for the request fp of tool. An empty s
@@ -129,13 +200,8 @@ func decodeCursor(s, tool, fp string) (cursor, error) {
 	if err != nil {
 		return cursor{}, errCursorInvalid
 	}
-	dec := json.NewDecoder(bytes.NewReader(b))
-	dec.DisallowUnknownFields()
-	var w cursorWire
-	if err := dec.Decode(&w); err != nil {
-		return cursor{}, errCursorInvalid
-	}
-	if _, err := dec.Token(); err != io.EOF { // nothing may follow the object
+	w, ok := unmarshalCursor(b)
+	if !ok {
 		return cursor{}, errCursorInvalid
 	}
 	if w.V != cursorVersion || w.K != w.checksum() || w.O < 0 || w.O > maxCursorOffset || w.N < 0 {
@@ -163,7 +229,7 @@ func (a *args) Cursor() (cursor, error) {
 func (a *args) NextCursor(n *Notes, c cursor) string {
 	s, err := encodeCursor(a.def.name, a.fingerprint(), c)
 	if err != nil {
-		n.Add("There are more results but no cursor could be made for them. Narrow the request with a filter or a more specific query.")
+		n.Add("There are more results but no cursor could be made for them, because the position to continue from is too long to encode. Repeat the request with narrower arguments, using the filters this tool has (for example folder, tags or a more specific query), and read the results in parts.")
 		return ""
 	}
 	return s

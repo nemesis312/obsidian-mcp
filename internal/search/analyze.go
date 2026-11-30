@@ -2,6 +2,7 @@ package search
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -378,16 +379,12 @@ type QueryInfo struct {
 // camelCase word contributes only its parts: documents index a compound whole
 // and as parts, so "refreshToken" finds both a note that spells it so and one
 // that writes "refresh token", under any and all, and uses fewer term slots. A query over
-// MaxQueryBytes is cut on a rune boundary and keeps at most MaxQueryTerms
+// MaxQueryBytes is cut at a word boundary (see cutQuery) and keeps at most MaxQueryTerms
 // distinct terms. There are no operators, quotes or wildcards.
 func ParseQuery(q string, all bool) (Query, QueryInfo) {
 	var info QueryInfo
 	if len(q) > MaxQueryBytes {
-		n := MaxQueryBytes
-		for n > 0 && !utf8.RuneStart(q[n]) {
-			n--
-		}
-		q = q[:n]
+		q = cutQuery(q)
 		info.Truncated = true
 	}
 	out := Query{All: all}
@@ -404,6 +401,43 @@ func ParseQuery(q string, all bool) (Query, QueryInfo) {
 		}
 	})
 	return out, info
+}
+
+// cutQuery cuts q, which is over MaxQueryBytes, to at most MaxQueryBytes bytes
+// without leaving half a word: the cut is at the last place before the limit
+// where a word ends (whitespace, punctuation, or next to a character of a
+// script written without spaces, where each character is a term). A cut that
+// would fall inside a word drops that partial word, so "token token token ..."
+// never ends in "to". A query that is one unbroken word longer than the limit
+// is cut to nothing.
+func cutQuery(q string) string {
+	n := MaxQueryBytes
+	for n > 0 && !utf8.RuneStart(q[n]) {
+		n--
+	}
+	next, _ := utf8.DecodeRuneInString(q[n:])
+	if !isWordRune(next) {
+		return q[:n] // the word before the cut ends exactly there
+	}
+	for i := n; i > 0; {
+		r, size := utf8.DecodeLastRuneInString(q[:i])
+		if !isWordRune(r) || isSpacelessScript(r) || isSpacelessScript(next) {
+			return q[:i]
+		}
+		next = r
+		i -= size
+	}
+	return ""
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r)
+}
+
+// isSpacelessScript reports a character of a script written without spaces
+// between words, which the tokenizer takes one character at a time.
+func isSpacelessScript(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana)
 }
 
 // tokenizeQuery is Tokenize for a query: a camelCase word emits its parts, or

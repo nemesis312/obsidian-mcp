@@ -3,6 +3,8 @@ package tools
 import (
 	"encoding/base64"
 	"encoding/json"
+	"math"
+	"math/rand"
 	"strings"
 	"testing"
 )
@@ -39,8 +41,7 @@ func forge(w cursorWire) string {
 	if w.K == "" {
 		w.K = w.checksum()
 	}
-	b, _ := json.Marshal(w)
-	return base64.RawURLEncoding.EncodeToString(b)
+	return base64.RawURLEncoding.EncodeToString(w.marshal())
 }
 
 func TestCursorRejects(t *testing.T) {
@@ -51,8 +52,10 @@ func TestCursorRejects(t *testing.T) {
 		t.Fatal(err)
 	}
 	with := func(f func(*cursorWire)) string { w := good; f(&w); return forge(w) }
-	extra := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"t":"t","f":"` + fp + `","o":5,"n":0,"k":"` + good.checksum() + `","x":1}`))
-	trailing := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"t":"t","f":"` + fp + `","o":5,"n":0,"k":"` + good.checksum() + `"}{}`))
+	good.K = good.checksum()
+	trailing := base64.RawURLEncoding.EncodeToString(append(good.marshal(), 0))
+	// A cursor of the previous (JSON) encoding is refused as not valid, not a crash.
+	oldJSON := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"t":"t","f":"` + fp + `","o":5,"n":0,"k":"` + good.checksum() + `"}`))
 
 	invalid := map[string]string{
 		"not base64":      "!!!not base64!!!",
@@ -63,10 +66,10 @@ func TestCursorRejects(t *testing.T) {
 		"negative offset": with(func(w *cursorWire) { w.O = -1 }),
 		"offset too big":  with(func(w *cursorWire) { w.O = maxCursorOffset + 1 }),
 		"negative total":  with(func(w *cursorWire) { w.N = -1 }),
-		"bad version":     with(func(w *cursorWire) { w.V = 2 }),
+		"bad version":     with(func(w *cursorWire) { w.V = 1 }),
+		"old json":        oldJSON,
 		"bad checksum":    with(func(w *cursorWire) { w.K = "00000000" }),
-		"edited offset":   forge(cursorWire{V: 1, T: "t", F: fp, O: 6, K: good.checksum()}),
-		"extra field":     extra,
+		"edited offset":   forge(cursorWire{V: cursorVersion, T: "t", F: fp, O: 6, K: good.checksum()}),
 		"trailing data":   trailing,
 		"null":            base64.RawURLEncoding.EncodeToString([]byte("null")),
 	}
@@ -93,7 +96,7 @@ func TestCursorRejects(t *testing.T) {
 		t.Errorf("a cursor from another tool: %v", err)
 	}
 	// The tool name in a cursor is quoted and bounded, whatever it holds.
-	hostile := forge(cursorWire{V: 1, T: "a\x1b[31m" + strings.Repeat("z", 400), F: fp})
+	hostile := forge(cursorWire{V: cursorVersion, T: "a\x1b[31m" + strings.Repeat("z", 400), F: fp})
 	if _, err := decodeCursor(hostile, "t", fp); err == nil || strings.Contains(err.Error(), "\x1b") || len(err.Error()) > 300 {
 		t.Errorf("the tool name must be made safe: %v", err)
 	}
@@ -125,13 +128,13 @@ func TestCursorTamper(t *testing.T) {
 }
 
 func TestCursorKeyTooLong(t *testing.T) {
-	if _, err := encodeCursor("t", "fp", cursor{After: strings.Repeat("p", 2000)}); err == nil {
+	if _, err := encodeCursor("t", "fp", cursor{After: strings.Repeat("p", 5000)}); err == nil {
 		t.Fatal("a key that does not fit must fail to encode")
 	}
 	d := testDef(strParam("query", "q"), cursorParam())
 	a := mustParse(t, d, map[string]any{"query": "x"})
 	var n Notes
-	if s := a.NextCursor(&n, cursor{After: strings.Repeat("p", 2000)}); s != "" || n.Len() != 1 {
+	if s := a.NextCursor(&n, cursor{After: strings.Repeat("p", 5000)}); s != "" || n.Len() != 1 {
 		t.Errorf("an unmakeable cursor must be said in the notes, not hidden: %q %d", s, n.Len())
 	}
 }
@@ -225,12 +228,67 @@ func TestCursorCarriesGeneration(t *testing.T) {
 		t.Errorf("got %+v %v", got, err)
 	}
 	// The generation is under the checksum: changing it is refused.
-	b, _ := base64.RawURLEncoding.DecodeString(s)
-	edited := strings.Replace(string(b), `"g":1234567890123`, `"g":1234567890124`, 1)
-	if edited == string(b) {
-		t.Fatal("test cursor has no g field")
-	}
-	if _, err := decodeCursor(base64.RawURLEncoding.EncodeToString([]byte(edited)), "t", "fp"); err == nil {
+	w, _ := unmarshalCursor(mustB64(t, s))
+	w.G++
+	if _, err := decodeCursor(base64.RawURLEncoding.EncodeToString(w.marshal()), "t", "fp"); err == nil {
 		t.Error("an edited generation must be refused")
 	}
+}
+
+func mustB64(t *testing.T, s string) []byte {
+	t.Helper()
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Any key up to 1,024 bytes (and the encoded keys of the graph tools, which are
+// longer) round-trips byte for byte, whatever it holds, and always fits.
+func TestCursorRoundTripsRandomKeys(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	fp := fingerprint("q", "f")
+	tool := "get_link_graph_with_a_long_name_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+	for i := 0; i < 3000; i++ {
+		n := rng.Intn(1025)
+		if i%50 == 0 {
+			n = 1024
+		}
+		key := make([]byte, n)
+		switch i % 4 {
+		case 0:
+			rng.Read(key)
+		case 1:
+			for j := range key {
+				key[j] = "<>&\"\\\x00\n\u2028"[rng.Intn(9)]
+			}
+		case 2:
+			for j := range key {
+				key[j] = byte(rng.Intn(0x80))
+			}
+		default:
+			for j := range key {
+				key[j] = 0xff
+			}
+		}
+		in := cursor{Off: rng.Intn(maxCursorOffset), After: string(key), Total: rng.Intn(1 << 30), Gen: rng.Uint64()}
+		s, err := encodeCursor(tool, fp, in)
+		if err != nil {
+			t.Fatalf("a %d-byte key must fit a cursor: %v", n, err)
+		}
+		got, err := decodeCursor(s, tool, fp)
+		in.Set = true
+		if err != nil || got != in {
+			t.Fatalf("round trip of a %d-byte key: %+v %v", n, got, err)
+		}
+	}
+	// The worst case the tools issue: base64 of a 1,024-byte path, twice.
+	long := strings.Repeat("<", 1024)
+	key := encKey(long, long)
+	s, err := encodeCursor(tool, fp, cursor{After: key, Total: 1 << 30, Gen: math.MaxUint64})
+	if err != nil {
+		t.Fatalf("two encoded 1,024-byte paths must fit: %v (len %d)", err, len(key))
+	}
+	t.Logf("worst case: key %d bytes -> cursor %d bytes (limit %d)", len(key), len(s), maxCursorBytes)
 }
