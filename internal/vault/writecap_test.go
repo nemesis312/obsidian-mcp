@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -149,6 +150,43 @@ func TestFrontmatterTheReadSideRefusesIsNotWritten(t *testing.T) {
 	}
 	if _, serr := os.Stat(filepath.Join(v.Root(), "c.md")); !os.IsNotExist(serr) {
 		t.Errorf("a refused create left a file: %v", serr)
+	}
+}
+
+func TestWritesRefuseAReadOnlyNote(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("permissions are not enforced here")
+	}
+	v := newTestVault(t)
+	put(t, v, "ro.md", "# H\nbody\n")
+	p := filepath.Join(v.Root(), "ro.md")
+	if err := os.Chmod(p, 0o444); err != nil {
+		t.Fatal(err)
+	}
+	_, err := v.AppendToNote("ro.md", "more", "")
+	var ae *ArgError
+	if !errors.As(err, &ae) || !strings.Contains(err.Error(), "read-only") {
+		t.Fatalf("append: err = %v, want a read-only refusal", err)
+	}
+	if _, err := v.EditSection("ro.md", "H", SectionAppend, "more", ""); err == nil {
+		t.Error("edit_section changed a read-only note")
+	}
+	if _, err := v.UpdateFrontmatter("ro.md", map[string]any{"a": "b"}, ""); err == nil {
+		t.Error("update_frontmatter changed a read-only note")
+	}
+	if got := get(t, v, "ro.md"); got != "# H\nbody\n" {
+		t.Errorf("a refused write changed the note: %q", got)
+	}
+	info, err := os.Stat(p)
+	if err != nil || info.Mode().Perm() != 0o444 {
+		t.Errorf("mode = %v, %v: want it left at 0444", info.Mode().Perm(), err)
+	}
+	// Once writable again, the write goes through.
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := v.AppendToNote("ro.md", "more", ""); err != nil {
+		t.Errorf("append after chmod u+w: %v", err)
 	}
 }
 

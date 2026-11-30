@@ -684,6 +684,10 @@ func (v *Vault) writeNoteLocked(path, content string) error {
 		return v.fsError("create directory for", norm, err)
 	}
 	if err := writeFileAtomic(r, rel, []byte(content)); err != nil {
+		var ae *ArgError
+		if errors.As(err, &ae) {
+			return err // a refusal that already names the note
+		}
 		return v.fsError("write note", norm, err)
 	}
 	return nil

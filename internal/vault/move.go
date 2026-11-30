@@ -639,6 +639,10 @@ func (v *Vault) writeLinker(r *os.Root, l plannedNote) error {
 	}
 	beforeWrite(rel)
 	if err := writeFileAtomic(r, rel, []byte(l.content)); err != nil {
+		var ae *ArgError
+		if errors.As(err, &ae) {
+			return err
+		}
 		return v.fsError("write note", l.path, err)
 	}
 	return nil
