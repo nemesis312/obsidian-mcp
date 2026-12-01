@@ -72,12 +72,28 @@ func entryText(text string) string {
 // idempotent. The same text after another entry is not a repeat: it is a new
 // entry, because an agent can legitimately say the same thing again later.
 func RepeatsLastEntry(body, text string) bool {
+	body = normalizeLF(body)
+	return repeatsLastEntry(body, markdown.MaskCode(body), text)
+}
+
+// normalizeLF turns CRLF and a lone CR into "\n". A body with no CR is
+// returned as it is, with no copy.
+func normalizeLF(body string) string {
+	if !strings.Contains(body, "\r") {
+		return body
+	}
+	return strings.ReplaceAll(loneCRToLF(body), "\r\n", "\n")
+}
+
+// repeatsLastEntry is RepeatsLastEntry for a body already through
+// normalizeLF and its code-masked form, so a caller that needs the mask for
+// more than one question computes it once.
+func repeatsLastEntry(body, masked, text string) bool {
 	want := entryText(text)
 	if want == "" {
 		return false
 	}
-	body = strings.ReplaceAll(loneCRToLF(body), "\r\n", "\n")
-	secs, _ := sectionRanges(body, updatesHeading)
+	secs, _ := sectionRangesM(body, masked, updatesHeading)
 	if len(secs) == 0 {
 		return false
 	}
@@ -108,15 +124,21 @@ func RepeatsLastEntry(body, text string) bool {
 // "## Updates" exists it is always false: only the last entry counts then.
 // A body a human edited does not match.
 func RepeatsBody(body, text string) bool {
+	body = normalizeLF(body)
+	return repeatsBody(body, markdown.MaskCode(body), text)
+}
+
+// repeatsBody is RepeatsBody for a body already through normalizeLF and its
+// code-masked form.
+func repeatsBody(body, masked, text string) bool {
 	want := entryText(text)
 	if want == "" {
 		return false
 	}
-	body = strings.ReplaceAll(loneCRToLF(body), "\r\n", "\n")
-	if secs, _ := sectionRanges(body, updatesHeading); len(secs) > 0 {
+	if secs, _ := sectionRangesM(body, masked, updatesHeading); len(secs) > 0 {
 		return false
 	}
-	if secs, _ := sectionRanges(body, relatedHeading); len(secs) > 0 {
+	if secs, _ := sectionRangesM(body, masked, relatedHeading); len(secs) > 0 {
 		body = body[:strings.LastIndexByte(body[:secs[0][0]-1], '\n')+1]
 	}
 	if rest, ok := strings.CutPrefix(strings.TrimLeft(body, "\n"), "Derived from: "); ok {
@@ -125,6 +147,11 @@ func RepeatsBody(body, text string) bool {
 		} else {
 			body = ""
 		}
+	}
+	// entryText never shrinks text, so a body longer than the wanted text
+	// cannot match; saying so here spares a pass over a big body.
+	if len(strings.TrimSpace(body)) > len(want) {
+		return false
 	}
 	return entryText(body) == want
 }
@@ -178,10 +205,16 @@ func atxHeading(line string) (level int, text string, ok bool) {
 // one pass, so its cost is linear in the body. The second result is the
 // code-masked body it scanned.
 func sectionRanges(body, name string) ([][2]int, string) {
+	return sectionRangesM(body, markdown.MaskCode(body), name)
+}
+
+// sectionRangesM is sectionRanges with the code-masked body given (it must be
+// markdown.MaskCode(body)), so the mask can be shared.
+func sectionRangesM(body, masked, name string) ([][2]int, string) {
 	want := markdown.Key(name)
 	var out [][2]int
 	start := -1
-	masked := eachHeading(body, func(level int, text string, at, next int) {
+	eachHeading(body, masked, func(level int, text string, at, next int) {
 		if level > 2 {
 			return
 		}
@@ -203,9 +236,8 @@ func sectionRanges(body, name string) ([][2]int, string) {
 // in order, with its level, its text, the offset of its first line and the
 // offset after its last line (the underline of a setext heading). It follows
 // markdown.Headings line for line (the two are tested against each other) but
-// keeps no list of lines. It returns the code-masked body.
-func eachHeading(body string, fn func(level int, text string, at, next int)) string {
-	masked := markdown.MaskCode(body)
+// keeps no list of lines. masked must be markdown.MaskCode(body).
+func eachHeading(body, masked string, fn func(level int, text string, at, next int)) {
 	// lineAt returns the bounds of the line at pos: end excludes "\n" and a
 	// trailing "\r"; next is the start of the following line.
 	lineAt := func(pos int) (end, next int) {
@@ -247,7 +279,6 @@ func eachHeading(body string, fn func(level int, text string, at, next int)) str
 		pendingBlock = pendingBlock || opens
 		pos = next
 	}
-	return masked
 }
 
 // setextLevel returns 1 for a "===" underline, 2 for "---", 0 otherwise: a
@@ -420,13 +451,19 @@ func toEOL(s, eol string) string {
 // the end of body when there is none. A list item (add starting with "- ")
 // joins a list that ends the section with no blank line between them. Bytes
 // before and after the insertion are kept as they are.
-func addToSection(body, name, add string) string {
+//
+// masked is markdown.MaskCode(body) when the caller has it, else "".
+func addToSection(body, masked, name, add string) string {
 	eol := eolOf(body)
 	add = toEOL(add, eol)
 	if closed := closeFence(body); closed != body {
 		body = closed + eol // what follows must not be code
+		masked = ""
 	}
-	secs, _ := sectionRanges(body, name)
+	if masked == "" {
+		masked = markdown.MaskCode(body)
+	}
+	secs, _ := sectionRangesM(body, masked, name)
 	if len(secs) == 0 {
 		pre := body
 		if pre != "" {
@@ -480,7 +517,9 @@ func padBlank(s, eol string) string {
 
 // appendUpdate adds a dated entry at the end of the "## Updates" section of
 // body, creating the section at the end of the body when it is missing.
-func appendUpdate(body, entry string) string { return addToSection(body, updatesHeading, entry) }
+func appendUpdate(body, masked, entry string) string {
+	return addToSection(body, masked, updatesHeading, entry)
+}
 
 // hasLink reports whether the code-masked, lowercased body already links to
 // target, with or without a heading or alias.
@@ -495,8 +534,12 @@ func hasLink(maskedKey, target string) bool {
 // target that body does not link to yet. It returns body itself when there is
 // nothing to add.
 func addRelated(body string, targets []string) string {
+	if len(targets) == 0 {
+		return body // no mask of the whole body for nothing
+	}
 	var add strings.Builder
-	key := markdown.Key(markdown.MaskCode(body))
+	masked := markdown.MaskCode(body)
+	key := markdown.Key(masked)
 	for _, t := range targets {
 		if t != "" && !hasLink(key, t) {
 			add.WriteString("- " + RelationValue(t) + "\n")
@@ -505,5 +548,5 @@ func addRelated(body string, targets []string) string {
 	if add.Len() == 0 {
 		return body
 	}
-	return addToSection(body, relatedHeading, add.String())
+	return addToSection(body, masked, relatedHeading, add.String())
 }

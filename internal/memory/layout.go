@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -31,6 +32,8 @@ func NormalizeRoot(root string) (string, error) {
 			continue
 		case seg == "..":
 			return "", fmt.Errorf("memory root %q must not contain \"..\"", root)
+		case strings.HasPrefix(seg, "."):
+			return "", fmt.Errorf("memory root %q: a folder name must not start with \".\" (hidden folders are not indexed, so notes saved there are never found again)", root)
 		case strings.ContainsRune(seg, ':'):
 			return "", fmt.Errorf("memory root %q must not contain \":\"", root)
 		}
@@ -83,9 +86,31 @@ func LessonsPath(root, project string) string {
 	return rootOrDefault(root) + "/" + Slug(project) + "/lessons.md"
 }
 
+// clashSuffix is the 4 hex digits that tell attempt n of id apart: the hash of
+// the folded id, and for n > 0 of the id and n.
+func clashSuffix(id string, n int) string {
+	in := markdown.Key(id)
+	if n > 0 {
+		in += "\x00" + strconv.Itoa(n)
+	}
+	sum := sha256.Sum256([]byte(in))
+	return hex.EncodeToString(sum[:2])
+}
+
 // ClashPath returns path with "-" and 4 hex digits of the hash of id before
 // the ".md": the name to use when path is taken by a note of another identity.
-func ClashPath(path, id string) string {
-	sum := sha256.Sum256([]byte(markdown.Key(id)))
-	return strings.TrimSuffix(path, ".md") + "-" + hex.EncodeToString(sum[:2]) + ".md"
+func ClashPath(path, id string) string { return ClashPathN(path, id, 0) }
+
+// ClashPathN is ClashPath for attempt n (0, 1, 2...): when the clash path of
+// attempt n is taken too, the next attempt gives a different one.
+func ClashPathN(path, id string, n int) string {
+	return strings.TrimSuffix(path, ".md") + "-" + clashSuffix(id, n) + ".md"
+}
+
+// ClashID is the identity of the new note that is saved at ClashPathN(path,
+// id, n): id with the same "-" and 4 hex digits, so the id says where the note
+// is and no two clash notes share one. It is cut, when it must be, to stay a
+// valid id. id is the derived id the new note would have had.
+func ClashID(id string, n int) string {
+	return cutBytes(id, MaxIDBytes-5) + "-" + clashSuffix(id, n)
 }

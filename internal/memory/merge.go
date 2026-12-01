@@ -377,9 +377,20 @@ func PlanUpdate(s Save, existing string, fm map[string]any, now time.Time) (Plan
 			newBody = "\n" + newBody // keep the blank line after the frontmatter
 		}
 	} else {
-		if text := strings.TrimSpace(s.Content); text != "" && !RepeatsLastEntry(body, text) && !RepeatsBody(body, text) {
-			p.BodyAdd = UpdatesEntry(now, text)
-			newBody = appendUpdate(newBody, p.BodyAdd)
+		if text := strings.TrimSpace(s.Content); text != "" {
+			// One mask of the body answers both repeat questions and finds
+			// the Updates section; a body with CR line breaks is masked
+			// again by the append, which keeps those breaks.
+			lf := normalizeLF(body)
+			masked := markdown.MaskCode(lf)
+			if !repeatsLastEntry(lf, masked, text) && !repeatsBody(lf, masked, text) {
+				p.BodyAdd = UpdatesEntry(now, text)
+				shared := ""
+				if !strings.Contains(body, "\r") {
+					shared = masked
+				}
+				newBody = appendUpdate(newBody, shared, p.BodyAdd)
+			}
 		}
 		newBody = addRelated(newBody, s.Related)
 	}

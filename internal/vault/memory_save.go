@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/links"
@@ -47,7 +48,33 @@ const (
 	// maxUpdateHeadings is the most heading lines a note may have for an
 	// additive update; past it the "## Updates" search is not run.
 	maxUpdateHeadings = 10000
+	// maxLinkInputBytes bounds the summed text of related, supersedes and
+	// derived_from in one call (64 KiB).
+	maxLinkInputBytes = 64 << 10
+	// maxEchoBytes is the most of a caller's name that a result or a note
+	// repeats back; maxReasonBytes bounds a reason text.
+	maxEchoBytes   = 256
+	maxReasonBytes = 512
+	// maxClashTries is how many clash paths and ids are tried for one title.
+	maxClashTries = 16
 )
+
+// cutEcho cuts a name the caller sent to maxEchoBytes (on a rune boundary,
+// with "..." when it was cut) so a result never repeats a whole huge name.
+func cutEcho(s string) string { return cutText(s, maxEchoBytes) }
+
+func cutReason(s string) string { return cutText(s, maxReasonBytes) }
+
+func cutText(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	n := max
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n] + "..."
+}
 
 // knownTypes are the documented memory types; any other is accepted with a
 // note.
@@ -121,9 +148,19 @@ func (v *Vault) SaveMemory(ctx context.Context, r SaveRequest, expected string) 
 // checkSaveBounds refuses what is plainly over a cap before any lock, walk or
 // file is touched, so a hostile call costs nothing.
 func checkSaveBounds(r SaveRequest) error {
+	linkBytes := 0
+	for _, l := range [][]string{r.Related, r.Supersedes, r.DerivedFrom} {
+		for _, s := range l {
+			linkBytes += len(s)
+		}
+	}
 	switch {
 	case strings.TrimSpace(r.Project) == "":
 		return errors.New("project is required")
+	case r.ReplaceBody && strings.TrimSpace(r.Content) == "":
+		return errors.New("replace_body needs content; use delete_note to remove a note")
+	case linkBytes > maxLinkInputBytes:
+		return fmt.Errorf("related, supersedes and derived_from add up to %d bytes, at most 64 KiB are allowed", linkBytes)
 	case len(r.Content) > memory.MaxContentBytes:
 		return fmt.Errorf("content is %d bytes, at most %d are allowed", len(r.Content), memory.MaxContentBytes)
 	case len(r.Tags) > memory.MaxTags:
@@ -191,12 +228,21 @@ func (v *Vault) saveLocked(ctx context.Context, r SaveRequest, expected string) 
 	// The new note is on disk: from here a failure leaves a note that
 	// supersedes something not yet marked, which the same call completes.
 	m := v.NewReadOnlyMatcher()
+	seen := map[string]bool{} // each target is handled and listed once
 	for _, t := range targets {
 		if err := ctx.Err(); err != nil {
 			return res, written, err
 		}
+		key := t.path
 		if t.path == "" {
-			res.NotSuperseded = append(res.NotSuperseded, NotSuperseded{Path: t.given, Reason: t.why})
+			key = "\x00" + markdown.Key(t.given)
+		}
+		if t.given == "" && t.path == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if t.path == "" {
+			res.NotSuperseded = append(res.NotSuperseded, NotSuperseded{Path: cutEcho(t.given), Reason: cutReason(t.why)})
 			continue
 		}
 		if saveBetweenWritesHook != nil {
@@ -207,7 +253,7 @@ func (v *Vault) saveLocked(ctx context.Context, r SaveRequest, expected string) 
 		wrote, why := v.markSuperseded(ix, m, t.path, notePath)
 		switch {
 		case why != "":
-			res.NotSuperseded = append(res.NotSuperseded, NotSuperseded{Path: t.path, Reason: why})
+			res.NotSuperseded = append(res.NotSuperseded, NotSuperseded{Path: t.path, Reason: cutReason(why)})
 		default:
 			res.Superseded = append(res.Superseded, t.path)
 			if wrote {
@@ -228,6 +274,13 @@ func findMemory(ix *index.Index, r SaveRequest) (match string, clash bool, err e
 	}
 	derived := strings.TrimSpace(r.ID) == ""
 	paths := ix.ByIDMemory(id)
+	if derived {
+		// A clash note has the derived id plus the suffix of its clash path
+		// (memory.ClashID); the title tells which one is meant.
+		for n := 0; n < maxClashTries; n++ {
+			paths = append(paths, ix.ByIDMemory(memory.ClashID(id, n))...)
+		}
+	}
 	if derived && len(paths) > 0 {
 		// The derived id is 16 bits of hash, not proof: the note must also
 		// have the title that was sent.
@@ -299,11 +352,11 @@ func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult) []s
 			case links.Ambiguous:
 				st.why = fmt.Sprintf("the name matches %d notes (%s); pass a path", len(a.Candidates), listPaths(a.Candidates))
 				list[i] = t
-				res.Notes = append(res.Notes, fmt.Sprintf("%s target %q matches several notes; written as given", name, errText(t)))
+				res.Notes = append(res.Notes, fmt.Sprintf("%s target %q matches several notes; written as given", name, errText(cutEcho(t))))
 			default:
 				st.why = "no note with that name"
 				list[i] = t
-				res.Notes = append(res.Notes, fmt.Sprintf("%s target %q does not exist yet; written as given (a ghost link)", name, errText(t)))
+				res.Notes = append(res.Notes, fmt.Sprintf("%s target %q does not exist yet; written as given (a ghost link)", name, errText(cutEcho(t))))
 			}
 			out = append(out, st)
 		}
@@ -338,9 +391,29 @@ func (v *Vault) createMemory(ix *index.Index, r SaveRequest, now time.Time, clas
 		return "", err
 	}
 	if _, taken := ix.Canonical(p); taken || clash {
-		p = memory.ClashPath(p, id)
-		if _, taken := ix.Canonical(p); taken {
-			return "", fmt.Errorf("the place for this memory is taken: %s; save it with an id of its own", errText(p))
+		// A clash note is a new note: its path gets a suffix, and when the
+		// derived id is held by another title its id gets the same suffix,
+		// so the result's id finds this note again. The next attempt is
+		// tried when the path or the id of this one is taken too.
+		found := false
+		for n := 0; n < maxClashTries && !found; n++ {
+			cp, cid := memory.ClashPathN(p, id, n), id
+			if clash {
+				cid = memory.ClashID(id, n)
+			}
+			if _, taken := ix.Canonical(cp); taken || (clash && len(ix.ByIDAny(cid)) > 0) {
+				continue
+			}
+			p, found = cp, true
+			if cid != id {
+				id, r.ID = cid, cid
+				if _, content, err = memory.PlanCreate(r, now); err != nil {
+					return "", err
+				}
+			}
+		}
+		if !found {
+			return "", fmt.Errorf("the place for this memory is taken by %d other notes with the same name; give it a different title or an id of its own", maxClashTries)
 		}
 	}
 	norm, err := NormalizeNotePath(p)
