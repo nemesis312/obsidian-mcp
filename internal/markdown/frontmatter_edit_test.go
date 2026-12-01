@@ -177,9 +177,9 @@ func TestRefusedShapes(t *testing.T) {
 		updates       map[string]any
 		mention       string
 	}{
-		{"flow root", "---\n{a: 1}\n---\nbody\n", map[string]any{"a": 2}, "patch_note"},
-		{"flow root, no change", "---\n{a: 1}\n---\nbody\n", map[string]any{"a": 1}, "patch_note"},
-		{"list root", "---\n- a\n- b\n---\nbody\n", map[string]any{"a": 2}, "patch_note"},
+		{"flow root", "---\n{a: 1}\n---\nbody\n", map[string]any{"a": 2}, "not a block mapping"},
+		{"flow root, no change", "---\n{a: 1}\n---\nbody\n", map[string]any{"a": 1}, "not a block mapping"},
+		{"list root", "---\n- a\n- b\n---\nbody\n", map[string]any{"a": 2}, "not a block mapping"},
 		{"anchored and aliased", "---\nbase: &b\n  x: 1\nother: *b\n---\n", map[string]any{"base": "z"}, `"base"`},
 		{"alias key", "---\nbase: &b\n  x: 1\nother: *b\n---\n", map[string]any{"other": "z"}, `"other"`},
 		{"delete anchored", "---\nbase: &b\n  x: 1\nother: *b\n---\n", map[string]any{"base": nil}, `"base"`},

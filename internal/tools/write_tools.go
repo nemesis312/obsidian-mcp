@@ -252,7 +252,8 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 		"Merge fields into the frontmatter of an existing note and keep the body as it is. "+
 			"updates is an object of field names and values; a null value deletes the field. "+
 			"Only the fields named in updates change: the other fields keep their order, comments and quoting, and an update that changes nothing writes nothing (the version stays). "+
-			"New fields are added after the existing ones, in name order. A frontmatter written as a flow mapping or a list is refused: edit it with patch_note. "+
+			"New fields are added after the existing ones, in name order. A comment on the lines of a field that changes (a trailing comment, or one indented inside its value) is replaced with the old value; comments at column 0 stay. "+
+			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with patch_note. "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",

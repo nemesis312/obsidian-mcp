@@ -174,7 +174,11 @@ func keyText(n *yaml.Node) string {
 	if n.Kind != yaml.ScalarNode {
 		return "(not a string)"
 	}
-	v := n.Value
+	return keyName(n.Value)
+}
+
+// keyName is keyText for a key that is already a string.
+func keyName(v string) string {
 	if r := []rune(v); len(r) > 40 {
 		v = string(r[:40]) + "..."
 	}
