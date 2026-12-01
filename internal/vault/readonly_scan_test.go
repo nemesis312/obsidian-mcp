@@ -35,11 +35,11 @@ var writers = map[string]string{
 	// Exempt: writes that never touch vault content.
 	"(*writeGuard).openLockFile": "exempt: creates only the lock file in .obsidian-mcp, a protected segment never addressable as a note",
 	// Callers. The text says where the check is for each.
-	"(*Vault).writeNoteLocked": "checks the resolved path before MkdirAll, then pins and verifies the parent folder; the last line of defence for modifyNote and RenameTagContext",
-	"(*Vault).CreateNote":      "checks the lexical path before any write, and the resolved path again under the guard",
-	"(*Vault).DeleteNote":      "checks after addressing and again on the resolved path under the guard",
-	"(*Vault).applyMove":       "checks the source and the destination before the first write (task 3 adds the plan-time refusal and the skipped_read_only report)",
-	"(*Vault).writeLinker":     "checks each linker on its resolved path before writing it",
+	"(*Vault).writeNoteLocked":  "checks the resolved path before MkdirAll, then pins and verifies the parent folder; the last line of defence for modifyNote and RenameTagContext",
+	"(*Vault).createNoteLocked": "checks the resolved path before MkdirAll, then pins and verifies the parent folder; CreateNote and SaveMemory both create through it, and CreateNote also checks the lexical path before taking the guard",
+	"(*Vault).DeleteNote":       "checks after addressing and again on the resolved path under the guard",
+	"(*Vault).applyMove":        "checks the source and the destination before the first write (task 3 adds the plan-time refusal and the skipped_read_only report)",
+	"(*Vault).writeLinker":      "checks each linker on its resolved path before writing it",
 }
 
 // checkNames are the *Vault methods whose call, with its result used, is a

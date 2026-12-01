@@ -108,43 +108,19 @@ func (v *Vault) addressForWrite(arg string) (string, error) {
 // guard is released before the index is updated. An edit that returns the
 // content it was given writes nothing.
 func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) (string, error)) (NoteSnapshot, error) {
-	unchanged := false
-	snap, err := func() (NoteSnapshot, error) {
+	var snap NoteSnapshot
+	var unchanged bool
+	err := func() (err error) {
 		if writeLockHook != nil {
 			writeLockHook()
 		}
 		unlock, err := v.guard.lock()
 		if err != nil {
-			return NoteSnapshot{}, err
+			return err
 		}
 		defer unlock()
-		// The folder may have been retargeted while this call waited.
-		if err := v.checkWritable(rel); err != nil {
-			return NoteSnapshot{}, err
-		}
-		current, err := v.ReadNote(rel)
-		if err != nil {
-			return NoteSnapshot{}, notFoundAs(arg, err)
-		}
-		if expected != "" {
-			if cur := VersionOf([]byte(current)); cur != expected {
-				return NoteSnapshot{}, &ConflictError{Path: rel, Current: cur}
-			}
-		}
-		updated, err := edit(current)
-		if err != nil {
-			return NoteSnapshot{}, err
-		}
-		if updated == current {
-			// Nothing changed: no write, so the modification time and the
-			// version stay, and the index sees no event.
-			unchanged = true
-			return snapshot(rel, current), nil
-		}
-		if err := v.writeNoteLocked(rel, updated); err != nil {
-			return NoteSnapshot{}, err
-		}
-		return snapshot(rel, updated), nil
+		snap, unchanged, err = v.modifyNoteLocked(arg, rel, expected, edit)
+		return err
 	}()
 	if err != nil {
 		return NoteSnapshot{}, err
@@ -153,6 +129,40 @@ func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) 
 		v.indexUpdate(rel)
 	}
 	return snap, nil
+}
+
+// modifyNoteLocked is the read-check-write cycle of modifyNote for a caller
+// that already holds the write guard (SaveMemory): it re-reads rel, compares
+// its version with expected (when not empty) and writes edit's result.
+// unchanged reports that edit returned the content it was given, so nothing
+// was written. The caller updates the index after releasing the guard.
+func (v *Vault) modifyNoteLocked(arg, rel, expected string, edit func(current string) (string, error)) (snap NoteSnapshot, unchanged bool, err error) {
+	// The folder may have been retargeted while this call waited.
+	if err := v.checkWritable(rel); err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	current, err := v.ReadNote(rel)
+	if err != nil {
+		return NoteSnapshot{}, false, notFoundAs(arg, err)
+	}
+	if expected != "" {
+		if cur := VersionOf([]byte(current)); cur != expected {
+			return NoteSnapshot{}, false, &ConflictError{Path: rel, Current: cur}
+		}
+	}
+	updated, err := edit(current)
+	if err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	if updated == current {
+		// Nothing changed: no write, so the modification time and the
+		// version stay, and the index sees no event.
+		return snapshot(rel, current), true, nil
+	}
+	if err := v.writeNoteLocked(rel, updated); err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	return snapshot(rel, updated), false, nil
 }
 
 // CreateNote creates a new note, failing if it already exists. Frontmatter
@@ -211,52 +221,59 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 			return err
 		}
 		defer unlock()
-		// Resolve again under the guard: a symlinked folder may have been
-		// retargeted while this call waited.
-		safePath, err := v.resolveNote(norm)
-		if err != nil {
-			return err
-		}
-		if err := v.checkWritableResolved(out, safePath); err != nil {
-			return err
-		}
-		target, err := v.rootRel(safePath)
-		if err != nil {
-			return err
-		}
-		beforeWrite(target)
-		r, err := v.openRoot()
-		if err != nil {
-			return v.fsError("create note", out, err)
-		}
-		defer r.Close()
-		if err := v.chainOutside(r, filepath.Dir(target), out); err != nil {
-			return err
-		}
-		if err := r.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return v.fsError("create directory for", out, err)
-		}
-		pin, err := v.pinParent(r, target)
-		if err != nil {
-			return v.pinError("create note", out, err)
-		}
-		defer pin.Close()
-		if err := createExclusive(pin.root, pin.base, []byte(content), defaultNoteMode); err != nil {
-			if errors.Is(err, errNoteExists) {
-				return err
-			}
-			return v.fsError("create note", out, err)
-		}
-		if err := pin.recheck(); err != nil {
-			return refused(err, removeFile(pin.root, pin.base))
-		}
-		return nil
+		return v.createNoteLocked(norm, out, content)
 	}()
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
 	v.indexUpdate(out)
 	return snapshot(out, content), nil
+}
+
+// createNoteLocked publishes content as the new note norm (out is its
+// vault-relative "/" path) and fails with errNoteExists when it exists. The
+// caller holds the write guard and updates the index after releasing it.
+func (v *Vault) createNoteLocked(norm, out, content string) error {
+	// Resolve again under the guard: a symlinked folder may have been
+	// retargeted while this call waited.
+	safePath, err := v.resolveNote(norm)
+	if err != nil {
+		return err
+	}
+	if err := v.checkWritableResolved(out, safePath); err != nil {
+		return err
+	}
+	target, err := v.rootRel(safePath)
+	if err != nil {
+		return err
+	}
+	beforeWrite(target)
+	r, err := v.openRoot()
+	if err != nil {
+		return v.fsError("create note", out, err)
+	}
+	defer r.Close()
+	if err := v.chainOutside(r, filepath.Dir(target), out); err != nil {
+		return err
+	}
+	if err := r.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return v.fsError("create directory for", out, err)
+	}
+	pin, err := v.pinParent(r, target)
+	if err != nil {
+		return v.pinError("create note", out, err)
+	}
+	defer pin.Close()
+	if err := createExclusive(pin.root, pin.base, []byte(content), defaultNoteMode); err != nil {
+		if errors.Is(err, errNoteExists) {
+			return err
+		}
+		return v.fsError("create note", out, err)
+	}
+	if err := pin.recheck(); err != nil {
+		return refused(err, removeFile(pin.root, pin.base))
+	}
+	return nil
 }
 
 // AppendToNote appends content to the note arg addresses, after a newline

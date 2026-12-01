@@ -6,8 +6,10 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/memory"
 )
 
 // Vault represents an Obsidian vault with secure file operations
@@ -30,6 +32,12 @@ type Vault struct {
 	readOnly  []roFolder
 	roEntries []string // the settings the options gave, normalized by New
 	optErr    error
+
+	// memRoot is the normalized memory root (see WithMemoryRoot) and now the
+	// clock SaveMemory stamps notes with; both are set once, by New.
+	memRootSetting string
+	memRoot        string
+	now            func() time.Time
 }
 
 // New opens the vault at root. With no option it behaves as it always did.
@@ -56,8 +64,18 @@ func New(root string, opts ...Option) (*Vault, error) {
 	if v.optErr != nil {
 		return nil, v.optErr
 	}
+	// The one place the memory root is validated: a bad --memory-root stops
+	// the server instead of silently falling back to the default.
+	mr, err := memory.NormalizeRoot(v.memRootSetting)
+	if err != nil {
+		return nil, err
+	}
+	v.memRoot = mr
+	if v.now == nil {
+		v.now = time.Now
+	}
 	if len(v.roEntries) > 0 {
-		clean, _, err := NormalizeReadOnly(v.roEntries, "")
+		clean, _, err := NormalizeReadOnly(v.roEntries, v.memRoot)
 		if err != nil {
 			return nil, err
 		}
@@ -68,6 +86,22 @@ func New(root string, opts ...Option) (*Vault, error) {
 	}
 	return v, nil
 }
+
+// WithMemoryRoot sets the vault-relative folder save_memory files new notes
+// under (default "memory"). New validates it with memory.NormalizeRoot and
+// fails on an error; a read-only folder that contains it, or lies inside it,
+// is a New error too.
+func WithMemoryRoot(root string) Option {
+	return func(v *Vault) { v.memRootSetting = root }
+}
+
+// WithClock replaces the clock SaveMemory stamps notes with (tests).
+func WithClock(now func() time.Time) Option {
+	return func(v *Vault) { v.now = now }
+}
+
+// MemoryRoot returns the normalized memory root.
+func (v *Vault) MemoryRoot() string { return v.memRoot }
 
 func (v *Vault) Root() string {
 	return v.root
