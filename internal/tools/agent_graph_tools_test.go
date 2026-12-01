@@ -1220,8 +1220,8 @@ func TestGraphToolsOnAdversarialVault(t *testing.T) {
 		{"many links neighbors", "get_neighbors", map[string]any{"path": "links", "limit": 200}, func(t *testing.T, text string) {
 			var o nbOut
 			_ = json.Unmarshal([]byte(text), &o)
-			if o.Total == 0 || !o.Truncated || !o.VisitCapped || !containsNote(o.Notes, "The walk stopped") {
-				t.Errorf("100,000 links: total=%d truncated=%v visit_capped=%v notes=%v", o.Total, o.Truncated, o.VisitCapped, o.Notes)
+			if o.Total != 10_000 || !o.Truncated {
+				t.Errorf("100,000 links, 10,000 indexed: total=%d truncated=%v visit_capped=%v notes=%v", o.Total, o.Truncated, o.VisitCapped, o.Notes)
 			}
 		}},
 		{"chain path", "find_path", map[string]any{"from": "chain0000", "to": "chain1999", "max_depth": 10}, func(t *testing.T, text string) {

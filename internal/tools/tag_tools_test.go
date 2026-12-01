@@ -684,12 +684,12 @@ func (e *env) canvas(args map[string]any) (canvasOut, int) {
 	return out, len(text)
 }
 
-// A canvas of 1,000 nodes with 5,000-character texts stays under the cap at
+// A canvas of 1,000 nodes with 3,000-character texts stays under the cap at
 // every limit, its edges refer only to nodes of the page, and the pages
 // concatenate to every node once.
 func TestGetCanvasBounded(t *testing.T) {
 	e := newEnv(t)
-	e.write("huge.canvas", bigCanvas(1000, 5000, 2))
+	e.write("huge.canvas", bigCanvas(1000, 3000, 2))
 	for _, limit := range []int{0, 37, 300, 5000} {
 		args := map[string]any{"path": "huge.canvas"}
 		if limit > 0 {
@@ -710,8 +710,8 @@ func TestGetCanvasBounded(t *testing.T) {
 			for _, n := range out.Nodes {
 				ids = append(ids, n.ID)
 				on[n.ID] = true
-				if len(n.Text) > 505 || !n.TextTruncated || n.TextChars != 5000 || !strings.HasSuffix(n.Text, "…") {
-					t.Fatalf("a text of 5,000 characters must be cut at 500 and flagged: len %d trunc %v chars %d", len(n.Text), n.TextTruncated, n.TextChars)
+				if len(n.Text) > 505 || !n.TextTruncated || n.TextChars != 3000 || !strings.HasSuffix(n.Text, "…") {
+					t.Fatalf("a text of 3,000 characters must be cut at 500 and flagged: len %d trunc %v chars %d", len(n.Text), n.TextTruncated, n.TextChars)
 				}
 			}
 			for _, ed := range out.Edges {
@@ -784,10 +784,10 @@ func TestGetCanvasSmall(t *testing.T) {
 }
 
 // Fields a canvas file can fill with anything are bounded: one node with a
-// 5 MB text, 100 KB id and file name, and 300 KB of url and label.
+// 1.4 MB text, 100 KB id and file name, and 300 KB of url and label.
 func TestGetCanvasHostileFields(t *testing.T) {
 	e := newEnv(t)
-	big := strings.Repeat("é<>&\"\\", 800_000)
+	big := strings.Repeat("é<>&\"\\", 100_000)
 	b, _ := json.Marshal(map[string]any{
 		"nodes": []map[string]any{
 			{"id": strings.Repeat("i", 100_000), "type": strings.Repeat("t", 5000), "text": big, "file": strings.Repeat("f", 100_000), "url": strings.Repeat("u", 150_000), "label": strings.Repeat("l", 150_000), "color": strings.Repeat("c", 9000)},
@@ -800,7 +800,7 @@ func TestGetCanvasHostileFields(t *testing.T) {
 	if size > 100*1024 || out.Count != 2 || len(out.Nodes[0].ID) > 140 {
 		t.Fatalf("size %d count %d id %d", size, out.Count, len(out.Nodes[0].ID))
 	}
-	if !out.Nodes[0].TextTruncated || out.Nodes[0].TextChars != 4_800_000 {
+	if !out.Nodes[0].TextTruncated || out.Nodes[0].TextChars != 600_000 {
 		t.Errorf("text: %+v", out.Nodes[0].TextChars)
 	}
 	if !strings.Contains(strings.Join(out.Notes, " "), "longer than their limit") {

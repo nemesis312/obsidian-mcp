@@ -401,13 +401,13 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 			t.Errorf("took %v", time.Since(start))
 		}
 	})
-	t.Run("a note with 100,000 links pages", func(t *testing.T) {
-		// Each call copies the 100,000 links, so follow the first 10 pages.
+	t.Run("a note with 100,000 (10,000 indexed) links pages", func(t *testing.T) {
+		// Each call copies the 10,000 indexed links, so follow the first 10 pages.
 		args := map[string]any{"path": "adv-links/links.md", "limit": 500}
 		var got []string
 		for i := 0; i < 10; i++ {
 			p := e.page("get_outgoing_links", args)
-			if p.num("total") != 100_000 || p.num("count") != 500 || !p.flag("truncated") {
+			if p.num("total") != 10_000 || p.num("count") != 500 || !p.flag("truncated") {
 				t.Fatalf("page %d: total %d count %d", i, p.num("total"), p.num("count"))
 			}
 			got = append(got, collect(t, []gpage{p}, "links", "to")...)
@@ -452,10 +452,10 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 		}
 		want, _ := v.UnresolvedTargets(index.Filter{})
 		first := e.page("list_unresolved_links", map[string]any{"limit": 100})
-		if first.num("total") != len(want) || first.num("count") != 100 || len(want) < 100_000 {
+		if first.num("total") != len(want) || first.num("count") != 100 || len(want) < 10_000 {
 			t.Errorf("total %d (vault says %d), count %d", first.num("total"), len(want), first.num("count"))
 		}
-		// Follow the cursor a few pages (each call lists all 100,000 targets).
+		// Follow the cursor a few pages (each call lists all 10,000 targets).
 		cur := first.str("next_cursor")
 		seen := collect(t, []gpage{first}, "unresolved", "target")
 		for i := 0; i < 4; i++ {
