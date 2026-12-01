@@ -502,8 +502,7 @@ func TestQueryGraphToolQueryNotes(t *testing.T) {
 // every budget, with and without argument notes, except when even the first
 // seed does not fit (the vault's documented case, which says so).
 func TestQueryGraphToolBudget(t *testing.T) {
-	e := newEnv(t)
-	testvault.Generate(t, e.root, testvault.Options{Notes: 1500, Folders: 10, Seed: 7, Linked: true})
+	e := shared1500Env(t)
 	hub := hubOf(t, e)
 	queries := []map[string]any{
 		{"query": "token refresh"}, {"query": "session login"}, {"query": "design system"},
@@ -570,8 +569,7 @@ func TestQueryGraphToolBudget(t *testing.T) {
 // Argument notes are kept when there is room, and the vault's own "did not fit"
 // note names the budget the caller sent, not the smaller one the vault worked with.
 func TestQueryGraphToolNotesAndBudget(t *testing.T) {
-	e := newEnv(t)
-	testvault.Generate(t, e.root, testvault.Options{Notes: 1500, Folders: 10, Seed: 7, Linked: true})
+	e := shared1500Env(t)
 	seed := []any{hubOf(t, e)}
 
 	out, text := e.qg(map[string]any{"seeds": seed, "depth": 9, "fanout": 50, "max_tokens": 2000, "zz_unknown": 1})
@@ -941,8 +939,7 @@ func TestGetNeighborsHub(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes 10,000 notes")
 	}
-	e := newEnv(t)
-	testvault.Adversarial(t, e.root)
+	e := sharedAdversarialEnv(t)
 	limit := 20 * time.Second * raceFactor()
 	e.nb(map[string]any{"path": "hubnote", "limit": 1}) // builds the index
 
@@ -1147,8 +1144,7 @@ func TestGraphToolsOnAdversarialVault(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes the adversarial vault")
 	}
-	e := newEnv(t)
-	testvault.Adversarial(t, e.root)
+	e := sharedAdversarialEnv(t)
 	limit := 15 * time.Second * raceFactor()
 	e.nb(map[string]any{"path": "selfie"}) // builds the index
 
@@ -1284,8 +1280,7 @@ func TestGraphToolsOnGeneratedVault(t *testing.T) {
 	if testing.Short() {
 		t.Skip("generates 10,000 notes")
 	}
-	e := newEnv(t)
-	testvault.Generate(t, e.root, testvault.Options{Notes: 10000, Folders: 20, Seed: 3, Linked: true})
+	e := shared10kEnv(t)
 	hub := hubOf(t, e)
 	limit := 10 * time.Second * raceFactor()
 	e.call("get_neighbors", map[string]any{"path": hub, "limit": 1}) // builds the index
@@ -1555,19 +1550,13 @@ func TestQueryGraphToolLongSeeds(t *testing.T) {
 	if len(out.Seeds) != 1 || !containsNote(out.Notes, "read as seeds") {
 		t.Errorf("a renamed parameter must still work: %v %v", out.Seeds, out.Notes)
 	}
-	// Over 1,024 bytes: too_long for that seed, the rest are used.
+	// Over 1,024 bytes: the list is refused, naming the parameter and the limit.
 	tooLong := strings.Repeat("x", 1025)
-	out, _ = e.qg(map[string]any{"seeds": []any{"other", tooLong}, "depth": 1})
-	if len(out.SeedProblems) != 1 || out.SeedProblems[0].Reason != "too_long" || len(out.SeedProblems[0].Seed) > 300 || len(out.Seeds) != 1 {
-		t.Fatalf("too_long: %+v seeds=%v", out.SeedProblems, out.Seeds)
-	}
-	if !containsNote(out.Notes, "1 seed was not used") || !containsNote(out.Notes, "too_long") {
-		t.Errorf("notes: %v", out.Notes)
-	}
-	// Every seed too long is an error that says so.
-	msg := e.errOf("query_graph", map[string]any{"seeds": []any{tooLong}})
-	if !strings.Contains(msg, "1,024 bytes") {
-		t.Errorf("error: %s", msg)
+	for _, form := range []any{[]any{"other", tooLong}, "other," + tooLong, []any{tooLong}} {
+		msg := e.errOf("query_graph", map[string]any{"seeds": form})
+		if !strings.Contains(msg, "an item of seeds is longer than 1024 bytes") {
+			t.Errorf("error for %T: %s", form, msg)
+		}
 	}
 }
 

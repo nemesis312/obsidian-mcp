@@ -341,7 +341,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 				continue
 			}
 			if _, err := v.relArg(t); err != nil {
-				p := SeedProblem{Seed: errText(t), Reason: "invalid", Message: strings.TrimPrefix(err.Error(), "path_violation: ")}
+				p := SeedProblem{Seed: errText(t), Reason: "invalid", Message: err.Error()}
 				if errors.Is(err, ErrAbsolutePath) {
 					p.Seed = "" // never echo an absolute path
 				}

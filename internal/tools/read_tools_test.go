@@ -692,9 +692,8 @@ func TestGetNoteInvalidUTF8(t *testing.T) {
 // The adversarial vault: the 5 MB note is read to the end by following
 // next_offset, a 1 MB token is one line, and a symlink out of the vault is not read.
 func TestGetNoteAdversarialNotes(t *testing.T) {
-	root := t.TempDir()
-	cases := testvault.Adversarial(t, root)
-	e := newEnvAt(t, root)
+	e := sharedAdversarialEnv(t)
+	_, cases := sharedAdversarialVault(t)
 	byName := map[string]testvault.Case{}
 	for _, c := range cases {
 		byName[c.Name] = c
@@ -710,7 +709,7 @@ func TestGetNoteAdversarialNotes(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			e := &env{t: t, s: e.s, root: e.root}
-			raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(c.Path)))
+			raw, err := os.ReadFile(filepath.Join(e.root, filepath.FromSlash(c.Path)))
 			if err != nil {
 				t.Fatal(err)
 			}

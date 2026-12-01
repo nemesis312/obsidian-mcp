@@ -64,8 +64,10 @@ func TestAddressNote(t *testing.T) {
 		t.Errorf("AddressNote(Dup) = %v; want *AmbiguousNoteError with both candidates", err)
 	}
 
-	if _, err := v.AddressNote(".obsidian/x.md"); err == nil || !strings.Contains(err.Error(), "path_violation") {
-		t.Errorf("AddressNote(.obsidian/x.md) err = %v; want path_violation", err)
+	if _, err := v.AddressNote(".obsidian/x.md"); violationCode(err) != CodePathProtected {
+		t.Errorf("AddressNote(.obsidian/x.md) err = %v; want a protected-folder PathViolation", err)
+	} else if strings.Contains(err.Error(), "x.md") || strings.Contains(err.Error(), "path_violation") {
+		t.Errorf("the error repeats a path or shows a code: %v", err)
 	}
 
 	abs := []string{filepath.Join(v.Root(), "v1.2 notes.md"), v.Root()}

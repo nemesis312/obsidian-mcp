@@ -119,7 +119,7 @@ func registerListAllTags(s *server.MCPServer, v *vault.Vault) {
 			"Tags come from the frontmatter tags and tag fields and from inline #tags in the text; tags inside code blocks and code spans are ignored, and letters of any language are allowed (#acción). "+
 			"Case matters: #Project and #project are two different tags, and a nested tag such as a/b is listed on its own; its count covers only the notes that hold a/b itself. "+
 			"The response has tags (each with tag and count), count (tags returned), total (distinct tags in the vault), truncated and notes. "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more tags exist. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more tags exist. "+
 			"A tag longer than 64 bytes is shown cut, ending in …. "+
 			"The vault index keeps at most 20,000 distinct tags; notes beyond that are flagged in notes. "+
 			"To list the notes of one tag, call get_notes_by_tag.",
@@ -186,7 +186,7 @@ func registerGetNotesByTag(s *server.MCPServer, v *vault.Vault) {
 			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are ignored, and letters of any language are allowed. "+
 			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
 			"The response has tag, notes (the vault-relative paths; pass one to get_note), count (paths returned), total (all notes that hold the tag), truncated and messages (anything cut, ignored or out of date, in plain words). "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more notes exist. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more notes exist. "+
 			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags.",
 		reqStrParam("tag", "Tag name without the # sign, for example project/api. Letters, digits, _, - and / only. Case matters.").maxLen(tagArgMaxBytes),
 		limitParam(notesByTagDefault, notesByTagMax), cursorParam(),
@@ -367,7 +367,7 @@ func registerListCanvases(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("list_canvases",
 		"List the .canvas files of the vault, sorted by path. Returns at most 200 paths by default and 1,000 at most (limit). "+
 			"The response has canvases (vault-relative paths; pass one to get_canvas), count (paths returned), total (all canvas files), truncated and notes. "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more canvases exist.",
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more canvases exist.",
 		limitParam(canvasesDefaultLimit, canvasesMaxLimit), cursorParam(),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
@@ -493,7 +493,7 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 			"The response has nodes (id, type, position and size, and text, file, url or label as the node has them), edges, count (nodes returned), total (nodes in the canvas), edge_count and edges_total, truncated and notes. "+
 			"The text of a node is cut at 500 characters; a cut node has text_truncated true and text_chars (its full length). Open the file with get_note to read the rest when the canvas is stored as a note. "+
 			"edges lists the edges that start (fromNode) at a node of this page; each edge appears on exactly one page, and its toNode may be a node of another page. edge_count is the number listed here and edges_total all edges of the canvas. "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more nodes exist. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more nodes exist. "+
 			"Get the path from list_canvases. Only .canvas files are read.",
 		reqStrParam("path", "Vault-relative path of the .canvas file, from list_canvases."),
 		intParam("limit", "Most nodes to return in this call.", canvasNodesDefault, 1, canvasNodesMax),

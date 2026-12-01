@@ -259,7 +259,7 @@ func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
 			"Sorted by from. "+
 			"Returns 100 backlinks by default and 500 at most (limit). "+
 			"The response has path (the note that was addressed), count (returned), total (all backlinks), truncated and notes. "+
-			"Paging: when truncated is true, call again with the same path and cursor set to next_cursor, unchanged. "+
+			"Paging: when next_cursor is present, call again with the same path and cursor set to next_cursor, unchanged. "+
 			"To see what a note links to, use get_outgoing_links. To find notes by words, use search_notes.",
 		reqStrParam("path", notePathDesc),
 		intParam("limit", "Most backlinks to return in this call.", graphListDefault, 1, graphListMax),
@@ -344,7 +344,7 @@ func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
 			"The same target and relation is listed once. "+
 			"Returns 100 links by default and 500 at most (limit). "+
 			"The response has path (the note that was addressed), count (returned), total (all links), truncated and notes. "+
-			"Paging: when truncated is true, call again with the same path and cursor set to next_cursor, unchanged. "+
+			"Paging: when next_cursor is present, call again with the same path and cursor set to next_cursor, unchanged. "+
 			"To see which notes link to this one, use get_backlinks. To list every missing note, use list_unresolved_links.",
 		reqStrParam("path", notePathDesc),
 		intParam("limit", "Most links to return in this call.", graphListDefault, 1, graphListMax),
@@ -418,7 +418,7 @@ func registerGetOrphanedNotes(s *server.MCPServer, v *vault.Vault) {
 			"so a note in the folder that is linked from outside it is not an orphan. "+
 			"Returns 100 paths by default and 500 at most (limit). "+
 			"The response has orphans (paths, pass one to get_note), count (returned), total (all orphans in scope), folder, truncated and notes. "+
-			"Paging: when truncated is true, call again with the same folder and cursor set to next_cursor, unchanged. "+
+			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
 			"For the number of orphans without the list, use get_vault_overview. To see the links of one note, use get_backlinks and get_outgoing_links.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
@@ -519,7 +519,7 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			"candidates (notes that hold every word of a name), scanned (notes read, at most 400 per call), unreadable (notes that could not be read), "+
 			"has_more, scan_capped (the read limit of one call was reached), paging_limited (some candidates cannot be reached), "+
 			"stopped (why the scan ended: end, limit, read_cap, byte_cap or depth), truncated and notes. "+
-			"Paging: when has_more is true, call again with the same path and cursor set to next_cursor, unchanged; "+
+			"Paging: when next_cursor is present, call again with the same path and cursor set to next_cursor, unchanged (has_more is then true); "+
 			"a page can hold few or no mentions and still have a next_cursor when the read limit was reached. "+
 			"truncated is also true, with has_more false and no next_cursor, when paging_limited is true: the unreachable candidates cannot be paged to. "+
 			"A note found under two names (its file name and an alias) can be listed twice across pages. "+
@@ -687,7 +687,7 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			"edges have from, to, to_kind (note, attachment or ghost), kind (wikilink, embed or markdown), ambiguous and relation (typed links only). "+
 			"A note keeps at most 100 edges in a page. When it has more, its node has edges_truncated true and out_total with its real number of links; "+
 			"use get_outgoing_links on that note to page through all of them. "+
-			"Paging: while truncated is true, call again with the same folder and cursor set to next_cursor, unchanged; truncated true always comes with a next_cursor, even when the last path is too long to be a key (the cursor then counts notes). "+
+			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged; truncated true always comes with a next_cursor, even when the last path is too long to be a key (the cursor then counts notes). "+
 			"Each page costs one walk of the vault, so the whole graph is one walk per page. "+
 			"To rebuild the whole graph, join the edges of every page and merge the nodes by kind and id (a ghost can appear on several pages). "+
 			"For one note use get_backlinks or get_outgoing_links; for counts and hubs use get_vault_overview.",
@@ -872,7 +872,7 @@ func registerListUnresolvedLinks(s *server.MCPServer, v *vault.Vault) {
 			"links (how many links point to it, one per linking note and relation), "+
 			"sources (up to 5 notes that link it, pass one to get_note) and sources_total (how many distinct notes link it). "+
 			"The response has count (returned), total (all targets in scope), truncated and notes. "+
-			"Paging: when truncated is true, call again with the same folder and cursor set to next_cursor, unchanged. "+
+			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
 			"For the number of missing targets without the list, use get_vault_overview. To see every link of one note, use get_outgoing_links.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {

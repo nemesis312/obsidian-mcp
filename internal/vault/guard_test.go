@@ -338,8 +338,8 @@ func TestLockFileNeverListed(t *testing.T) {
 	}
 
 	_, err = v.security.ValidatePath(lockDirName + "/x.md")
-	if err == nil || !strings.Contains(err.Error(), "path_violation") {
-		t.Fatalf("ValidatePath(%s/x.md) = %v, want path_violation", lockDirName, err)
+	if violationCode(err) != CodePathProtected {
+		t.Fatalf("ValidatePath(%s/x.md) = %v, want a protected-folder PathViolation", lockDirName, err)
 	}
 }
 

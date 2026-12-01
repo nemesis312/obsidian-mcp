@@ -316,10 +316,9 @@ func TestLinkGraphTenThousandNotes(t *testing.T) {
 	if testing.Short() {
 		t.Skip("generates a 10,000-note vault")
 	}
-	root := t.TempDir()
-	st := testvault.Generate(t, root, testvault.Options{Notes: 10_000, Folders: 100, Seed: 1, Linked: true})
-	e := newEnvAt(t, root)
-	v := oracleVault(t, e)
+	e := shared10kEnv(t)
+	st := shared10k.stats
+	v := shared10k.oracleOf(t)
 	wantNodes, wantEdges := oracleGraph(t, v)
 
 	start := time.Now()
@@ -372,16 +371,17 @@ func TestLinkGraphTenThousandNotes(t *testing.T) {
 // ---- the adversarial vault ----
 
 func TestGraphToolsAdversarialVault(t *testing.T) {
-	root := t.TempDir()
-	testvault.Adversarial(t, root)
-	e := newEnvAt(t, root)
-	v := oracleVault(t, e)
+	e := sharedAdversarialEnv(t)
+	v := sharedAdv.oracleOf(t)
 
-	t.Run("hub backlinks page through 100 pages", func(t *testing.T) {
+	// Pages of the largest size (500): the default size of 100 would take 100
+	// calls, each with its own stat walk of the vault, for no extra coverage;
+	// the default limit pages are followed by TestRepeatedPagingIsStable.
+	t.Run("hub backlinks page through 20 pages", func(t *testing.T) {
 		start := time.Now()
-		pages := e.chain("get_backlinks", map[string]any{"path": "adv-hub/hubnote.md"}, 200)
-		if len(pages) != 100 {
-			t.Fatalf("%d pages, want 100", len(pages))
+		pages := e.chain("get_backlinks", map[string]any{"path": "adv-hub/hubnote.md", "limit": 500}, 200)
+		if len(pages) != 20 {
+			t.Fatalf("%d pages, want 20", len(pages))
 		}
 		got := collect(t, pages, "backlinks", "from")
 		_, edges, _ := v.NoteBacklinks("adv-hub/hubnote.md")

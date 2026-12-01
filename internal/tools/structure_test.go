@@ -24,7 +24,9 @@ func moduleSources(t *testing.T) map[string]*ast.File {
 			return err
 		}
 		if d.IsDir() {
-			if n := d.Name(); n == ".git" || n == "docs" || n == "testdata" {
+			// Hidden directories (.git, .claude/worktrees with agent
+			// checkouts of this module) are not part of the module.
+			if n := d.Name(); (strings.HasPrefix(n, ".") && p != root) || n == "docs" || n == "testdata" {
 				return filepath.SkipDir
 			}
 			return nil

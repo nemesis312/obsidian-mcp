@@ -14,9 +14,8 @@ func TestReadToolsOn10kVault(t *testing.T) {
 	if testing.Short() {
 		t.Skip("generates 10,000 notes")
 	}
-	root := t.TempDir()
-	st := testvault.Generate(t, root, testvault.Options{Notes: 10000, Folders: 100, Seed: 7, Linked: true})
-	e := newEnvAt(t, root)
+	e := shared10kEnv(t)
+	st := shared10k.stats
 	limit := 20.0
 	if testvault.RaceEnabled {
 		limit = 150

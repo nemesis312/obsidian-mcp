@@ -92,9 +92,9 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"Leave query empty and give a filter to list the filtered notes, newest first. "+
 			"Each result has path (pass it to get_note), title, score, matched_in (the fields where the words were found), snippet (matches are wrapped in ** **), snippet_from (body, or summary when the words matched only metadata), tags, project, type, status and updated. "+
 			"The response has total (all matches), returned, truncated and notes. "+
-			"Paging: when truncated is true, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
-			"To list files by folder, use list_vault_files.",
+			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()

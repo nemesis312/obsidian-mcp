@@ -45,24 +45,6 @@ type capHint struct {
 	Needs []string
 }
 
-// capHints are the hints of the tools registered with addTool (the v1 tools).
-// A tool declared with newReadTool or newWriteTool sets its own with .hint().
-// Entries go away as Tasks 9 and 10 give those tools limits.
-var capHints = map[string]capHint{
-	"list_vault_files":    {"Use search_notes with a folder filter to look at part of the vault, or get_vault_overview for counts.", []string{"search_notes", "get_vault_overview"}},
-	"get_link_graph":      {"Use get_vault_overview for the shape of the vault, or get_outgoing_links and get_backlinks on one note.", []string{"get_vault_overview", "get_outgoing_links", "get_backlinks"}},
-	"get_note":            {"This note is too large to return whole. Use search_notes to find the passage you need.", []string{"search_notes"}},
-	"get_notes_by_tag":    {"Use search_notes with the tags filter, which pages.", []string{"search_notes"}},
-	"list_all_tags":       {"Use get_vault_overview for the most used tags.", []string{"get_vault_overview"}},
-	"get_orphaned_notes":  {"Use get_vault_overview for the number of orphans, or search_notes with a folder filter.", []string{"get_vault_overview", "search_notes"}},
-	"search_vault":        {"Use search_notes, which pages and takes filters.", []string{"search_notes"}},
-	"get_backlinks":       {"Use search_notes to narrow down which notes matter.", []string{"search_notes"}},
-	"get_outgoing_links":  {"Use search_notes to narrow down which notes matter.", []string{"search_notes"}},
-	"get_linked_mentions": {"Use search_notes with the note's name as the query.", []string{"search_notes"}},
-	"get_canvas":          {"The canvas is too large to return whole. Use list_canvases to check its size.", []string{"list_canvases"}},
-	"list_canvases":       {"Use search_notes or get_vault_overview to look at less at a time.", []string{"search_notes", "get_vault_overview"}},
-}
-
 // addTool registers h as tool t behind the response guard. EVERY tool must be
 // registered through it (or through toolDef.add, which calls it): a test
 // checks the code pointer of every registered handler and scans the module for
@@ -81,8 +63,7 @@ var capHints = map[string]capHint{
 // It also rewrites the input schema so that an empty "required" array is not
 // sent (draft-04 validators refuse it; mcp-go always writes one).
 func addTool(s *server.MCPServer, t mcp.Tool, h server.ToolHandlerFunc) {
-	hint := capHints[t.Name]
-	s.AddTool(normalizeSchema(t), guard(s, t, hint, h))
+	s.AddTool(normalizeSchema(t), guard(s, t, capHint{}, h))
 }
 
 // addToolWithHint is addTool with the hint of a toolDef.

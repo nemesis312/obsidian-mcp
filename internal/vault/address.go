@@ -90,7 +90,7 @@ func (v *Vault) relArg(arg string) (string, error) {
 // in hidden folders stay addressable by path. Otherwise arg is resolved as a
 // [[arg]] link written at the vault root, against a refreshed link index:
 // several matches give an *AmbiguousNoteError, none a "note not found"
-// error with suggestions. A protected path gives its path_violation error.
+// error with suggestions. A protected path gives a *PathViolation (CodePathProtected).
 // The name lookup refreshes the index (one stat walk); a call that has
 // refreshed already uses addressNote with refresh false, so it walks once.
 func (v *Vault) AddressNote(arg string) (string, error) { return v.addressNote(arg, true) }
@@ -115,7 +115,7 @@ func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
 				}
 			}
 		case !errors.Is(err, errOutside) && !errors.Is(err, errInvalid):
-			return "", err // protected directory
+			return "", err // protected folder
 		}
 		// Outside or invalid: like any unknown name, "note not found".
 	}

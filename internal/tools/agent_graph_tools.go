@@ -68,7 +68,7 @@ func queryFilterParams() []param {
 func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 	params := []param{
 		strParam("query", "Words to search for. The 5 best matching notes become the start notes (seeds). Up to 16 distinct words and 512 bytes are used; punctuation separates words. Leave empty when you pass seeds."),
-		listParam("seeds", "Start notes: vault paths or note names, at most 20 (a longer list is cut to its first 20 and the response says how many were not used). Each item may be up to 1,024 bytes, the longest path a tool returns. When given, seeds replace the search for choosing start notes, and the folder, project, type and tags parameters are ignored.", vault.MaxQuerySeeds).truncating(),
+		listParam("seeds", "Start notes: vault paths or note names, at most 20 (a longer list is cut to its first 20 and the response says how many were not used). Each item may be up to 1,024 bytes, the longest path a tool returns; a longer item refuses the call. When given, seeds replace the search for choosing start notes, and the folder, project, type and tags parameters are ignored.", vault.MaxQuerySeeds).itemMax(1024).truncating(),
 	}
 	params = append(params, queryFilterParams()...)
 	params = append(params,
@@ -89,7 +89,7 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 			"Limits: depth 2 by default and 3 at most; fanout (neighbors followed per note) 20 by default and 50 at most; max_tokens 2,000 by default and 8,000 at most (100 at least); at most 2,000 notes are visited. "+
 			"Each node has path, title, depth (hops from a seed), score, why (one sentence that says why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
 			"edges lists every link between two returned notes (relation limits which links count), unless scan_capped is true, which says the list may miss some. "+
-			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long (over 1,024 bytes). "+
+			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid or empty. "+
 			"estimated_tokens is the cost of the whole response, notes included, and never passes max_tokens with one exception: when max_tokens is too small for the notes about your arguments and the first start note, those are returned anyway (the note as its path alone), over_budget is true and a note says which max_tokens to send. "+
 			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). A walk limit cannot be lifted by raising max_tokens. "+
 			"notes says in plain words what was cut and what to do next. It always includes the notes about your arguments: misspelt parameters, clamped values, ignored filters and unused seeds. "+
@@ -97,8 +97,8 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 			"For ranked keyword results use search_notes. To list the links of one note use get_neighbors. For the route between two notes use find_path.",
 		params...,
 	)
-	addShieldingSeeds(def, s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		query, seeds := a.Str("query"), restoreSeeds(ctx, a.List("seeds"))
+	def.add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		query, seeds := a.Str("query"), a.List("seeds")
 		if strings.TrimSpace(query) == "" && len(seeds) == 0 {
 			return errorResult("Give query (words to search for) or seeds (note paths or names) to start from.")
 		}
@@ -168,141 +168,6 @@ func notesText(n Notes) []string {
 	var out []string
 	_ = json.Unmarshal(b, &out)
 	return out
-}
-
-// The shared list helper refuses a list item over 512 bytes, but a path may be
-// up to 1,024 bytes and must be usable as a seed (it is for get_neighbors and
-// find_path). An over-long item of seeds is therefore replaced by a placeholder
-// before the arguments are read and put back before the vault sees it, so it
-// becomes a too_long problem of that seed alone, never a failed call.
-type seedsCtxKey struct{}
-
-const seedPlaceholder = "\x00seed#"
-
-// shieldLongSeeds returns req with every over-long item of seeds replaced by a
-// placeholder, and the texts they stood for (cut to 1,100 bytes: past the
-// limit is all the vault needs to know).
-func shieldLongSeeds(req mcp.CallToolRequest) (mcp.CallToolRequest, map[string]string) {
-	raw, ok := req.Params.Arguments.(map[string]any)
-	if !ok {
-		return req, nil
-	}
-	key := ""
-	if _, exact := raw["seeds"]; exact {
-		key = "seeds"
-	} else {
-		keys := make([]string, 0, len(raw))
-		for k := range raw {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			if looseName(k) == "seeds" {
-				key = k
-				break
-			}
-		}
-	}
-	if key == "" {
-		return req, nil
-	}
-	var items []any
-	switch x := raw[key].(type) {
-	case []any:
-		items = x
-	case []string:
-		for _, e := range x {
-			items = append(items, e)
-		}
-	case string:
-		if len(x) > maxListInputBytes {
-			return req, nil
-		}
-		t := strings.TrimSpace(x)
-		if strings.HasPrefix(t, "[") {
-			var arr []any
-			if json.Unmarshal([]byte(t), &arr) == nil {
-				items = arr
-				break
-			}
-		}
-		for _, e := range strings.Split(x, ",") {
-			items = append(items, e)
-		}
-	default:
-		return req, nil
-	}
-	long := map[string]string{}
-	byText := map[string]string{}
-	out := make([]any, len(items))
-	changed := false
-	for i, it := range items {
-		out[i] = it
-		s, isStr := it.(string)
-		if !isStr || len(strings.TrimSpace(s)) <= maxListItemBytes {
-			continue
-		}
-		s = strings.TrimSpace(s)
-		ph, seen := byText[s]
-		if !seen {
-			ph = seedPlaceholder + strconv.Itoa(len(long))
-			byText[s] = ph
-			text := s
-			if len(text) > 1100 {
-				text = strings.ToValidUTF8(text[:1100], "")
-			}
-			long[ph] = text
-		}
-		out[i] = ph
-		changed = true
-	}
-	if !changed {
-		return req, nil
-	}
-	args := make(map[string]any, len(raw))
-	for k, v := range raw {
-		args[k] = v
-	}
-	args[key] = out
-	req.Params.Arguments = args
-	return req, long
-}
-
-// restoreSeeds puts back the texts of the placeholders.
-func restoreSeeds(ctx context.Context, seeds []string) []string {
-	long, _ := ctx.Value(seedsCtxKey{}).(map[string]string)
-	if len(long) == 0 {
-		return seeds
-	}
-	for i, s := range seeds {
-		if t, ok := long[s]; ok {
-			seeds[i] = t
-		}
-	}
-	return seeds
-}
-
-// addShieldingSeeds registers def like toolDef.add (a read tool) after
-// shieldLongSeeds has been applied to the request.
-func addShieldingSeeds(d *toolDef, s *server.MCPServer, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
-	addToolWithHint(s, d.mcpTool(), capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		req, long := shieldLongSeeds(req)
-		a, err := d.parse(req)
-		if err != nil {
-			return errorResult(withNotes(err.Error(), a)), nil
-		}
-		if long != nil {
-			ctx = context.WithValue(ctx, seedsCtxKey{}, long)
-		}
-		res := h(ctx, a)
-		if res == nil {
-			return nil, nil
-		}
-		if res.IsError {
-			return errorResult(withNotes(text0(res), a)), nil
-		}
-		return res, nil
-	})
 }
 
 // queryGraphError turns a vault error into a result. A seed list that names no
@@ -469,7 +334,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			"Each neighbor has path, kind (note, attachment, or unresolved), depth, via (the note it was reached from), relations (every relation of the links between via and it) and forward (true when via links to it). "+
 			"Attachments and unresolved targets are listed at depth 1 only. An unresolved entry is a link target that has no note yet: its path is the link name in lower case and example is the name as written; it cannot be used as path in any tool (create a note with that name first). "+
 			"total counts all neighbors found; at most 10,000 are found (visit_capped says the walk stopped there; scan_capped says it stopped after examining its limit of links). "+
-			"Paging: when next_cursor is present (has_more is true), call again with the same arguments and cursor set to next_cursor, unchanged. When next_cursor is absent you have every neighbor that can be reached. "+
+			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged (has_more is then true). When next_cursor is absent you have every neighbor that can be reached. "+
 			"truncated is true when the list is not complete for any reason: more pages exist, or visit_capped or scan_capped is true. A neighbor cut by a walk limit cannot be reached by paging: narrow the walk with relation, direction or a lower depth. "+
 			"notes says in plain words anything that was cut, incomplete or may have changed between pages. "+
 			"For a connected answer to a question use query_graph. For the route between two notes use find_path.",

@@ -291,8 +291,8 @@ func TestCreateNoteWindowsNameForms(t *testing.T) {
 	for _, p := range []string{".obsidian-mcp./x.md", ".git./x.md", ".obsidian ./x.md", ".git::$INDEX_ALLOCATION/x.md", "OBSIDI~1/x.md", "GIT~1/x.md"} {
 		e := newEnv(t)
 		out, isErr := e.call("create_note", map[string]any{"path": p, "content": "x"})
-		if !isErr || !strings.Contains(out, "path_violation") {
-			t.Errorf("create_note(%q) = %q, isErr=%v; want path_violation", p, out, isErr)
+		if !isErr || strings.Contains(out, "path_violation") || !strings.Contains(out, "not allowed") && !strings.Contains(out, "protected") {
+			t.Errorf("create_note(%q) = %q, isErr=%v; want a plain path refusal", p, out, isErr)
 		}
 		entries, err := os.ReadDir(e.root)
 		if err != nil {

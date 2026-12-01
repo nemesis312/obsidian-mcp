@@ -101,11 +101,7 @@ func TestPagedToolsMakeProgress(t *testing.T) {
 		}
 		for _, atMax := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/max=%v", name, atMax), func(t *testing.T) {
-				e := newEnv(t)
-				seedHostileVault(t, e, 60)
-				if cfg.Seed != nil {
-					cfg.Seed(t, e)
-				}
+				e := sharedHostileSeededEnv(t)
 				args := map[string]any{}
 				for k, v := range cfg.ChainArgs {
 					args[k] = v
@@ -158,11 +154,7 @@ func TestCursorIsBoundToEveryParameter(t *testing.T) {
 			continue // reported by TestPagedToolsMakeProgress
 		}
 		t.Run(name, func(t *testing.T) {
-			e := newEnv(t)
-			seedHostileVault(t, e, 30)
-			if cfg.Seed != nil {
-				cfg.Seed(t, e)
-			}
+			e := sharedHostileSeededEnv(t)
 			schema := toolSchema(e.s.GetTool(name).Tool)
 			base := map[string]any{}
 			for k, v := range cfg.ChainArgs {
@@ -243,4 +235,28 @@ func otherValue(def map[string]any, cur any) any {
 		return "zzz-other"
 	}
 	return "x"
+}
+
+// Every tool that takes a cursor says in its description how to get the next
+// page, in the same words, and search_notes points to query_graph.
+func TestPagedToolDescriptionsSayHowToPage(t *testing.T) {
+	paged := 0
+	for _, tool := range listedTools(t) {
+		props := toolSchema(tool).Properties
+		if _, ok := props["cursor"]; !ok {
+			continue
+		}
+		paged++
+		if !strings.Contains(tool.Description, "when next_cursor is present, call again with") {
+			t.Errorf("%s has a cursor but its description lacks \"when next_cursor is present, call again with\"", tool.Name)
+		}
+	}
+	if paged < 11 {
+		t.Errorf("only %d paged tools found", paged)
+	}
+	for _, tool := range listedTools(t) {
+		if tool.Name == "search_notes" && !strings.Contains(tool.Description, "query_graph") {
+			t.Error("search_notes does not point to query_graph")
+		}
+	}
 }

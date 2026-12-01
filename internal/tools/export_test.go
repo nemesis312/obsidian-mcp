@@ -26,16 +26,6 @@ func IsGuardedHandler(h server.ToolHandlerFunc) bool {
 	return reflect.ValueOf(h).Pointer() == reflect.ValueOf(ref).Pointer()
 }
 
-// CapHintTexts returns the over-cap hints of the v1 tools, with the tools each
-// names (Needs), for the test that every tool name in a text exists.
-func CapHintTexts() map[string][]string {
-	out := map[string][]string{}
-	for _, h := range capHints {
-		out[h.Text] = h.Needs
-	}
-	return out
-}
-
 // AddProbeWriteTool registers "probe_write", a tool declared with
 // newWriteTool whose action (counted in acted) must never run unguarded:
 // guards are dry_run, expected_version (the current version is "v1") and mode.

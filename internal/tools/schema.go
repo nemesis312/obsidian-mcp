@@ -81,6 +81,7 @@ type param struct {
 	raw      bool // kString: keep leading and trailing spaces
 	maxBytes int  // kString: longest accepted text; 0 means maxStringBytes, -1 no check
 	maxItems int  // kList
+	itemCap  int  // kList: longest item in bytes; 0 means maxListItemBytes
 	truncate bool // kList: keep the first maxItems and say so, instead of refusing
 	endOfDay bool // kDate: a date-only value means the end of that day
 	noFp     bool // left out of the cursor fingerprint
@@ -157,11 +158,33 @@ func cursorParam() param {
 // req marks p as required.
 func (p param) req() param { p.isRequired = true; return p }
 
+// objectParam declares a parameter that takes an object. The declaration layer
+// has no object kind, so the parameter is declared as text (the object as JSON
+// text) and addCustom turns an object argument into that text before the
+// arguments are read; the schema the client sees says "object".
+func objectParam(name, desc string, required bool) param {
+	p := strParam(name, desc).maxLen(maxObjectBytes)
+	p.isRequired = required
+	return p
+}
+
 // rawText keeps leading and trailing spaces of a text parameter.
 func (p param) rawText() param { p.raw = true; return p }
 
 // maxLen sets the longest accepted text of a text parameter, in bytes.
 func (p param) maxLen(n int) param { p.maxBytes = n; return p }
+
+// itemMax sets the longest item of a list parameter, in bytes (default
+// maxListItemBytes). An item over it is refused with the parameter's name.
+func (p param) itemMax(n int) param { p.itemCap = n; return p }
+
+// itemLimit is the longest item of the list parameter p, in bytes.
+func (p param) itemLimit() int {
+	if p.itemCap > 0 {
+		return p.itemCap
+	}
+	return maxListItemBytes
+}
 
 // truncating makes a list keep its first maxItems items, with a note, instead
 // of refusing a longer one. Use it only where dropping items cannot change the

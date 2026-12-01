@@ -53,16 +53,6 @@ func contentParam(name, desc string) param {
 	return reqStrParam(name, desc).rawText().maxLen(maxWriteContentBytes)
 }
 
-// objectParam declares a parameter that takes an object. The declaration layer
-// has no object kind, so the parameter is declared as text (the object as JSON
-// text) and addCustom turns an object argument into that text before the
-// arguments are read; the schema the client sees says "object".
-func objectParam(name, desc string, required bool) param {
-	p := strParam(name, desc).maxLen(maxObjectBytes)
-	p.isRequired = required
-	return p
-}
-
 // objectArg reads the object parameter name: the object, or nil when it was
 // not sent. The text is the object as JSON, which is also how a client that
 // sends nested values as strings sends it.

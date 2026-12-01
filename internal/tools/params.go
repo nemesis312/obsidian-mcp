@@ -379,7 +379,7 @@ func (p param) coerce(v any) (val any, note string, err error) {
 		}
 		return nil, "", fmt.Errorf("%s must be one of: %s", p.name, strings.Join(p.allowed, ", "))
 	case kList:
-		items, note, err := coerceList(p.name, v, p.maxItems, p.truncate)
+		items, note, err := coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate)
 		if err != nil {
 			return nil, "", err
 		}
@@ -535,7 +535,7 @@ func coerceBool(v any) (bool, error) {
 }
 
 // coerceList reads v as a list of text items (see the rules at the top).
-func coerceList(name string, v any, maxItems int, truncate bool) ([]string, string, error) {
+func coerceList(name string, v any, maxItems, itemMax int, truncate bool) ([]string, string, error) {
 	form := fmt.Errorf("%s must be an array of strings, or one comma-separated string", name)
 	var raw []string
 	switch x := v.(type) {
@@ -560,7 +560,7 @@ func coerceList(name string, v any, maxItems int, truncate bool) ([]string, stri
 		if strings.HasPrefix(t, "[") {
 			var arr []any
 			if json.Unmarshal([]byte(t), &arr) == nil {
-				return coerceList(name, arr, maxItems, truncate)
+				return coerceList(name, arr, maxItems, itemMax, truncate)
 			}
 		}
 		raw = strings.Split(x, ",")
@@ -574,8 +574,8 @@ func coerceList(name string, v any, maxItems int, truncate bool) ([]string, stri
 		if s == "" || seen[s] {
 			continue
 		}
-		if len(s) > maxListItemBytes {
-			return nil, "", fmt.Errorf("an item of %s is longer than %d bytes", name, maxListItemBytes)
+		if len(s) > itemMax {
+			return nil, "", fmt.Errorf("an item of %s is longer than %d bytes", name, itemMax)
 		}
 		if !utf8.ValidString(s) {
 			s = strings.ToValidUTF8(s, "")

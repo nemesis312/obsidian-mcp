@@ -527,8 +527,7 @@ func TestTagToolsOn10kVault(t *testing.T) {
 	if testing.Short() {
 		t.Skip("10k vault")
 	}
-	e := newEnv(t)
-	testvault.Generate(t, e.root, testvault.Options{Notes: 10000, Folders: 100, Seed: 1, Linked: true})
+	e := shared10kEnv(t)
 	start := time.Now()
 	tags := e.allTags(1000)
 	if len(tags) < 100 {
@@ -575,9 +574,7 @@ func TestTagToolsOn10kVault(t *testing.T) {
 }
 
 func TestTagToolsOnAdversarialVault(t *testing.T) {
-	dir := t.TempDir()
-	testvault.Adversarial(t, dir)
-	e := newEnvAt(t, dir)
+	e := sharedAdversarialEnv(t)
 	start := time.Now()
 	out := e.listTags(map[string]any{"limit": 1000})
 	if out.Total == 0 || out.Total > 20000 {

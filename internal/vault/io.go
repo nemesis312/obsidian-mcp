@@ -573,7 +573,7 @@ func (v *Vault) resolveNote(path string) (string, error) {
 // a "note.md" symlink cannot be used to overwrite or delete e.g. a script.
 func requireMarkdownTarget(resolved string) error {
 	if !strings.EqualFold(filepath.Ext(resolved), ".md") {
-		return fmt.Errorf("path_violation: note resolves to a non-markdown file")
+		return errNotMarkdown
 	}
 	return nil
 }

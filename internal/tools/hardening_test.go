@@ -19,8 +19,7 @@ import (
 // One note with huge tags must not stop a search from returning results or make
 // its cursor loop (it used to: every page was empty and had the same cursor).
 func TestSearchNotesHugeTagsMakesProgress(t *testing.T) {
-	e := newEnv(t)
-	seedHostileVault(t, e, 60)
+	e := sharedHostileEnv(t)
 	args := map[string]any{"query": "widget", "limit": 50}
 	seen := map[string]bool{}
 	total := 0
@@ -113,8 +112,7 @@ func TestSearchNotesChangeWithSameTotal(t *testing.T) {
 }
 
 func TestOverviewSurvivesTagFloodedVault(t *testing.T) {
-	e := newEnv(t)
-	seedHostileVault(t, e, 60)
+	e := sharedHostileEnv(t)
 	text, isErr := e.call("get_vault_overview", map[string]any{})
 	if isErr {
 		t.Fatalf("the default call must succeed on any vault: %.300s", text)
@@ -217,17 +215,6 @@ func TestToolNamesInTextsExist(t *testing.T) {
 		for p, def := range toolSchema(tool).Properties {
 			d, _ := def.(map[string]any)["description"].(string)
 			texts[fmt.Sprintf("parameter %s.%s", tool.Name, p)] = d
-		}
-	}
-	for text, needs := range tools.CapHintTexts() {
-		texts["cap hint "+text] = text
-		for _, n := range needs {
-			if !registered[n] {
-				t.Errorf("cap hint %q needs %s, which is not registered", text, n)
-			}
-			if !strings.Contains(text, n) {
-				t.Errorf("cap hint %q lists %s in Needs but does not name it", text, n)
-			}
 		}
 	}
 	for _, call := range []struct {
