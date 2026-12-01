@@ -49,6 +49,9 @@ func NormalizeRoot(root string) (string, error) {
 
 // rootOrDefault is NormalizeRoot that never fails: a root that is refused
 // falls back to DefaultRoot, so no input can place a file outside the vault.
+// It is a last guard, not the configuration check: the server (Task 6) must
+// call NormalizeRoot once at startup and refuse to start on an error, so a bad
+// --memory-root is reported instead of silently writing under "memory".
 func rootOrDefault(root string) string {
 	r, err := NormalizeRoot(root)
 	if err != nil {

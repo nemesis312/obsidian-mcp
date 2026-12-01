@@ -238,17 +238,49 @@ func TestPlanUpdateRefusals(t *testing.T) {
 	}
 }
 
-func TestContainsEntry(t *testing.T) {
+func TestRepeatsLastEntry(t *testing.T) {
 	body := "text\n\n## Updates\n\n### 2026-12-01T10:00:00Z\n\nalpha\nbeta\n\n### 2026-12-01T11:00:00Z\n\ngamma\n\n## Other\n\n### 2026-12-01T12:00:00Z\n\ndelta\n"
+	// D3: only the LAST entry of the Updates section counts.
 	for text, want := range map[string]bool{
-		"alpha\nbeta": true, "  gamma \n": true, "alpha": false, "delta": false, "": false, "text": false,
+		"gamma": true, "  gamma \n": true, "alpha\nbeta": false, "alpha": false, "delta": false, "": false, "text": false,
 	} {
-		if got := memory.ContainsEntry(body, text); got != want {
-			t.Errorf("ContainsEntry(%q) = %v, want %v", text, got, want)
+		if got := memory.RepeatsLastEntry(body, text); got != want {
+			t.Errorf("RepeatsLastEntry(%q) = %v, want %v", text, got, want)
 		}
 	}
-	if !memory.ContainsEntry(strings.ReplaceAll(body, "\n", "\r\n"), "alpha\nbeta") {
-		t.Error("CRLF body: entry not found")
+	crlf := strings.ReplaceAll(body, "\n", "\r\n")
+	if !memory.RepeatsLastEntry(crlf, "gamma") || memory.RepeatsLastEntry(crlf, "alpha\nbeta") {
+		t.Error("CRLF body: wrong answer")
+	}
+	if memory.RepeatsLastEntry("no updates here\n", "x") {
+		t.Error("a body with no Updates section repeats nothing")
+	}
+}
+
+// TestSameTextAfterAnotherEntryIsAppended: A, then B, then A again is three
+// entries (D3), and A twice in a row is one.
+func TestSameTextAfterAnotherEntryIsAppended(t *testing.T) {
+	note := noteHead + "\nBody.\n"
+	at := now
+	save := func(text string) bool {
+		at = at.Add(time.Minute)
+		p, err := memory.PlanUpdate(memory.Save{Content: text}, note, fmOf(t, note), at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		note = apply(t, note, p)
+		return !p.Unchanged
+	}
+	for i, step := range []struct {
+		text string
+		want bool
+	}{{"A", true}, {"A", false}, {"B", true}, {"B", false}, {"A", true}, {"A", false}} {
+		if got := save(step.text); got != step.want {
+			t.Errorf("step %d (%q): wrote = %v, want %v", i, step.text, got, step.want)
+		}
+	}
+	if n := strings.Count(note, "### 20"); n != 3 {
+		t.Errorf("%d entries, want 3:\n%s", n, note)
 	}
 }
 

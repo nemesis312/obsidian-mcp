@@ -12,9 +12,13 @@ var created = time.Date(2026, 12, 1, 14, 5, 0, 0, time.UTC)
 
 func TestDeriveID(t *testing.T) {
 	tests := []struct{ project, title, want string }{
-		{"my-api", "JWT refresh strategy", "my-api-jwt-refresh-strategy"},
-		{"My API", "Caf\u00e9", "my-api-cafe"},
-		{"p", "!!!", "p-" + memory.Slug("!!!")},
+		// A project slug with "-" always gets the hash (D1), and so does a lossy slug.
+		{"my-api", "JWT refresh strategy", "my-api-jwt-refresh-strategy-ad2f"},
+		{"My API", "Caf\u00e9", "my-api-cafe-ebd3"},
+		{"p", "!!!", "p-" + memory.Slug("!!!") + "-fc28"},
+		// No loss and no "-" in the project: readable.
+		{"api", "JWT refresh strategy", "api-jwt-refresh-strategy"},
+		{"Api", "Hello, World!", "api-hello-world"},
 	}
 	for _, tc := range tests {
 		if got := memory.DeriveID(tc.project, tc.title); got != tc.want {

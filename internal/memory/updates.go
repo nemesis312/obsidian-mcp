@@ -14,22 +14,36 @@ const (
 )
 
 // UpdatesEntry is one dated entry of the "## Updates" section:
-// "### <time>\n\n<text>\n". The text is trimmed, and a heading of level 1 or 2
-// in it is escaped so it cannot end the section.
+// "### <time>\n\n<text>\n". The text is normalized by entryText so it can
+// neither end the section nor change the structure of the note.
 func UpdatesEntry(now time.Time, text string) string {
 	return entryPrefix + stamp(now) + "\n\n" + entryText(text) + "\n"
 }
 
-// entryText normalizes the text of an entry: line breaks as "\n", trimmed,
-// and every ATX heading of level 1 or 2 outside code escaped with a
-// backslash.
+// entryText normalizes the text of an entry so that, once written, it stays
+// inside its entry and inside the "## Updates" section:
+//
+//   - line breaks are "\n" (CRLF and a lone CR), and the text is trimmed;
+//   - "<!--" becomes "< !--", so the text cannot open a comment that hides
+//     the rest of the note;
+//   - outside code, an ATX heading of level 1 or 2 and a setext underline (a
+//     line of only "=" or only "-" that follows a text line) get a leading
+//     backslash, so no heading starts and no text line turns into one;
+//   - a line that looks like an entry delimiter ("### <timestamp>") gets the
+//     backslash too, wherever it is, so it cannot split the entry;
+//   - a fence left open at the end is closed with a matching fence line.
+//
+// An entry written once is found again by RepeatsLastEntry, which compares
+// with entryText of the same text.
 func entryText(text string) string {
-	text = strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
-	if !strings.Contains(text, "#") {
-		return text
+	text = strings.TrimSpace(strings.ReplaceAll(loneCRToLF(text), "\r\n", "\n"))
+	if text == "" {
+		return ""
 	}
+	text = strings.ReplaceAll(text, "<!--", "< !--")
 	masked := markdown.MaskCode(text)
 	var b strings.Builder
+	prevBlank := true
 	for pos := 0; pos <= len(text); {
 		end := strings.IndexByte(text[pos:], '\n')
 		if end < 0 {
@@ -37,59 +51,53 @@ func entryText(text string) string {
 		} else {
 			end += pos
 		}
-		if lvl, _, ok := atxHeading(masked[pos:end]); ok && lvl <= 2 {
+		line, m := text[pos:end], masked[pos:end]
+		lvl, _, isATX := atxHeading(m)
+		if isEntryDelimiter(line) || (isATX && lvl <= 2) || (!prevBlank && setextLevel(m) > 0) {
 			b.WriteByte('\\')
 		}
-		b.WriteString(text[pos:end])
+		b.WriteString(line)
 		if end < len(text) {
 			b.WriteByte('\n')
 		}
+		prevBlank = strings.TrimSpace(m) == ""
 		pos = end + 1
 	}
-	return b.String()
+	return closeFence(b.String())
 }
 
-// ContainsEntry reports whether body already has a dated entry of the
-// "## Updates" section whose text equals text, both trimmed. It is the check
-// that makes a retried or raced save idempotent.
-func ContainsEntry(body, text string) bool {
+// RepeatsLastEntry reports whether the last dated entry of the first
+// "## Updates" section of body (the one an append goes to) has the text of
+// entryText(text), compared trimmed. It makes a retried or raced save
+// idempotent. The same text after another entry is not a repeat: it is a new
+// entry, because an agent can legitimately say the same thing again later.
+func RepeatsLastEntry(body, text string) bool {
 	want := entryText(text)
 	if want == "" {
 		return false
 	}
-	body = strings.ReplaceAll(body, "\r\n", "\n")
+	body = strings.ReplaceAll(loneCRToLF(body), "\r\n", "\n")
 	secs, _ := sectionRanges(body, updatesHeading)
-	for _, r := range secs {
-		var cur []string
-		in := false
-		flush := func() bool {
-			return in && strings.TrimSpace(strings.Join(cur, "\n")) == want
-		}
-		for pos := r[0]; pos < r[1]; {
-			end := strings.IndexByte(body[pos:r[1]], '\n')
-			next := r[1]
-			if end >= 0 {
-				end += pos
-				next = end + 1
-			} else {
-				end = r[1]
-			}
-			line := body[pos:end]
-			if isEntryDelimiter(line) {
-				if flush() {
-					return true
-				}
-				cur, in = cur[:0], true
-			} else if in {
-				cur = append(cur, line)
-			}
-			pos = next
-		}
-		if flush() {
-			return true
-		}
+	if len(secs) == 0 {
+		return false
 	}
-	return false
+	r := secs[0]
+	last := -1 // start of the lines after the last delimiter
+	for pos := r[0]; pos < r[1]; {
+		end := strings.IndexByte(body[pos:r[1]], '\n')
+		next := r[1]
+		if end >= 0 {
+			end += pos
+			next = end + 1
+		} else {
+			end = r[1]
+		}
+		if isEntryDelimiter(body[pos:end]) {
+			last = next
+		}
+		pos = next
+	}
+	return last >= 0 && strings.TrimSpace(body[last:r[1]]) == want
 }
 
 // isEntryDelimiter reports whether line is "### <timestamp>" as the server
@@ -137,37 +145,229 @@ func atxHeading(line string) (level int, text string, ok bool) {
 // sectionRanges returns the byte ranges [start, end) of the body of every
 // level 2 section called name (compared like a link), from the line after the
 // heading to the next heading of level 1 or 2 or the end. Headings in code
-// are ignored. It makes one pass, so its cost is linear in the body. The
-// second result is the code-masked body it scanned.
+// are ignored, and setext headings count, as in markdown.Headings. It makes
+// one pass, so its cost is linear in the body. The second result is the
+// code-masked body it scanned.
 func sectionRanges(body, name string) ([][2]int, string) {
 	want := markdown.Key(name)
-	masked := markdown.MaskCode(body)
 	var out [][2]int
 	start := -1
-	for pos := 0; pos < len(masked); {
-		end := strings.IndexByte(masked[pos:], '\n')
-		next := len(masked)
-		if end >= 0 {
-			end += pos
-			next = end + 1
-		} else {
-			end = len(masked)
+	masked := eachHeading(body, func(level int, text string, at, next int) {
+		if level > 2 {
+			return
 		}
-		if lvl, text, ok := atxHeading(masked[pos:end]); ok && lvl <= 2 {
-			if start >= 0 {
-				out = append(out, [2]int{start, pos})
-				start = -1
-			}
-			if lvl == 2 && markdown.Key(text) == want {
-				start = next
-			}
+		if start >= 0 {
+			out = append(out, [2]int{start, at})
+			start = -1
 		}
-		pos = next
-	}
+		if level == 2 && markdown.Key(text) == want {
+			start = next
+		}
+	})
 	if start >= 0 {
 		out = append(out, [2]int{start, len(masked)})
 	}
 	return out, masked
+}
+
+// eachHeading calls fn for every ATX and setext heading of body outside code,
+// in order, with its level, its text, the offset of its first line and the
+// offset after its last line (the underline of a setext heading). It follows
+// markdown.Headings line for line (the two are tested against each other) but
+// keeps no list of lines. It returns the code-masked body.
+func eachHeading(body string, fn func(level int, text string, at, next int)) string {
+	masked := markdown.MaskCode(body)
+	// lineAt returns the bounds of the line at pos: end excludes "\n" and a
+	// trailing "\r"; next is the start of the following line.
+	lineAt := func(pos int) (end, next int) {
+		end, next = len(masked), len(masked)
+		if nl := strings.IndexByte(masked[pos:], '\n'); nl >= 0 {
+			end, next = pos+nl, pos+nl+1
+		}
+		if end > pos && masked[end-1] == '\r' {
+			end--
+		}
+		return end, next
+	}
+	pendingBlock := false // see markdown.Headings
+	for pos := 0; pos < len(masked); {
+		end, next := lineAt(pos)
+		m := masked[pos:end]
+		if lvl, _, ok := atxHeading(m); ok {
+			_, text, _ := atxHeading(body[pos:end])
+			fn(lvl, text, pos, next)
+			pendingBlock = false
+			pos = next
+			continue
+		}
+		if strings.TrimSpace(m) == "" || setextLevel(m) > 0 {
+			pendingBlock = false
+			pos = next
+			continue
+		}
+		opens := opensBlock(m)
+		if next < len(masked) && isParagraphLine(m) && !pendingBlock && !opens {
+			uEnd, uNext := lineAt(next)
+			if lvl := setextLevel(masked[next:uEnd]); lvl > 0 {
+				fn(lvl, strings.TrimSpace(body[pos:end]), pos, uNext)
+				pendingBlock = false
+				pos = uNext
+				continue
+			}
+		}
+		pendingBlock = pendingBlock || opens
+		pos = next
+	}
+	return masked
+}
+
+// setextLevel returns 1 for a "===" underline, 2 for "---", 0 otherwise: a
+// line of only one of the two characters, indented at most 3 spaces, with
+// optional trailing blanks.
+func setextLevel(line string) int {
+	s := strings.TrimRight(line, " \t")
+	indent := len(s) - len(strings.TrimLeft(s, " "))
+	s = strings.TrimLeft(s, " ")
+	if indent > 3 || s == "" {
+		return 0
+	}
+	if strings.Trim(s, "=") == "" {
+		return 1
+	}
+	if strings.Trim(s, "-") == "" {
+		return 2
+	}
+	return 0
+}
+
+// isParagraphLine reports whether a (masked) line can be the text of a setext
+// heading: non-blank, indented less than 4, and not itself an underline.
+func isParagraphLine(line string) bool {
+	if strings.TrimSpace(line) == "" || setextLevel(line) > 0 {
+		return false
+	}
+	return len(line)-len(strings.TrimLeft(line, " ")) < 4
+}
+
+// opensBlock reports whether a (masked) line, after up to 3 spaces, starts a
+// block other than a paragraph: a list item, a block quote, a table row, a
+// code fence or a thematic break. Such a line keeps the lines after it from
+// being the text of a setext heading.
+func opensBlock(line string) bool {
+	s := strings.TrimLeft(line, " ")
+	if len(line)-len(s) > 3 || s == "" {
+		return false
+	}
+	markerEnd := func(i int) bool { return i == len(s) || s[i] == ' ' || s[i] == '\t' }
+	switch s[0] {
+	case '>', '|':
+		return true
+	case '-', '*', '+':
+		if markerEnd(1) {
+			return true
+		}
+	}
+	if strings.HasPrefix(s, "```") || strings.HasPrefix(s, "~~~") {
+		return true
+	}
+	if isThematicBreak(s) {
+		return true
+	}
+	n := 0
+	for n < len(s) && n < 9 && s[n] >= '0' && s[n] <= '9' {
+		n++
+	}
+	return n > 0 && n < len(s) && (s[n] == '.' || s[n] == ')') && markerEnd(n+1)
+}
+
+// isThematicBreak reports whether s is three or more of the same '-', '*'
+// or '_', with only spaces or tabs between them.
+func isThematicBreak(s string) bool {
+	s = strings.TrimRight(s, " \t")
+	if s == "" || (s[0] != '-' && s[0] != '*' && s[0] != '_') {
+		return false
+	}
+	n := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case s[0]:
+			n++
+		case ' ', '\t':
+		default:
+			return false
+		}
+	}
+	return n >= 3
+}
+
+// closeFence closes a code fence that s leaves open, with a fence line of the
+// same character and length, so what is written after s is not code. An s
+// that leaves no fence open is returned as it is. The result has no line
+// break added after the closing line.
+func closeFence(s string) string {
+	ch, n, open := openFenceAtEnd(s)
+	if !open {
+		return s
+	}
+	eol := eolOf(s)
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += eol
+	}
+	return s + strings.Repeat(string(ch), n)
+}
+
+// openFenceAtEnd reports whether s ends inside a fenced code block and the
+// character and length of its opening fence. It reads fences the way
+// markdown.MaskCode does (at most 3 spaces of indent, an info string after a
+// backtick fence cannot hold a backtick, a closing fence is at least as long
+// and has nothing after it).
+func openFenceAtEnd(s string) (ch byte, n int, open bool) {
+	for pos := 0; pos <= len(s); {
+		end := strings.IndexByte(s[pos:], '\n')
+		next := 0
+		if end < 0 {
+			end, next = len(s), len(s)+1
+		} else {
+			end += pos
+			next = end + 1
+		}
+		line := s[pos:end]
+		stripped := strings.TrimLeft(line, " ")
+		indent := len(line) - len(stripped)
+		trimmed := strings.TrimRight(stripped, "\r")
+		if open {
+			if indent < 4 && closesFence(trimmed, ch, n) {
+				open = false
+			}
+		} else if c, k := opensFence(trimmed); indent < 4 && k >= 3 {
+			ch, n, open = c, k, true
+		}
+		pos = next
+	}
+	return ch, n, open
+}
+
+func opensFence(s string) (byte, int) {
+	if s == "" || (s[0] != '`' && s[0] != '~') {
+		return 0, 0
+	}
+	c := s[0]
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	if c == '`' && strings.Contains(s[n:], "`") {
+		return 0, 0
+	}
+	return c, n
+}
+
+func closesFence(s string, c byte, minLen int) bool {
+	n := 0
+	for n < len(s) && s[n] == c {
+		n++
+	}
+	return n >= minLen && strings.TrimSpace(s[n:]) == ""
 }
 
 // eolOf returns the line ending of s: "\r\n" when its first line break is
@@ -194,6 +394,9 @@ func toEOL(s, eol string) string {
 func addToSection(body, name, add string) string {
 	eol := eolOf(body)
 	add = toEOL(add, eol)
+	if closed := closeFence(body); closed != body {
+		body = closed + eol // what follows must not be code
+	}
 	secs, _ := sectionRanges(body, name)
 	if len(secs) == 0 {
 		pre := body

@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -89,7 +90,7 @@ func PlanCreate(s Save, now time.Time) (path string, content string, err error) 
 		body.WriteString("Derived from: " + strings.Join(links, ", ") + "\n\n")
 	}
 	if c := strings.TrimSpace(s.Content); c != "" {
-		body.WriteString(c + "\n")
+		body.WriteString(closeFence(c) + "\n")
 	}
 	out := body.String()
 	out = addRelated(out, s.Related)
@@ -137,8 +138,17 @@ func str(v any) string {
 //     entries first, in order, then the new ones, with no repeat.
 //   - id, project, type and created never change. A project or a type that
 //     differs from the note's is an error that names update_frontmatter. A
-//     note with no id gets one, so the identity survives a title change.
+//     note with no id is never given one: it keeps matching by project, type
+//     and title, so the server writes nothing a human did not write.
+//   - A relations value that is not a mapping is an error when the call has
+//     supersedes or derived_from targets to add; it is never replaced.
+//   - Scalars are compared as the YAML scalar they are: a date a note holds
+//     as a timestamp equals the same date sent as text.
 //   - updated is set to now when and only when something else changed.
+//
+// The lists grow with every call: the caller (Task 6, the vault) must cap
+// the size of tags and of each relation list after the union and refuse a
+// note that would pass the cap, because this function only unions.
 func MergeFrontmatter(old map[string]any, s Save, now time.Time) (updates map[string]any, changed bool, err error) {
 	if s, err = s.clean(false); err != nil {
 		return nil, false, err
@@ -156,34 +166,24 @@ func MergeFrontmatter(old map[string]any, s Save, now time.Time) (updates map[st
 				"a memory keeps its %s; use update_frontmatter to change it", f.key, have, f.sent, f.key)
 		}
 	}
-	oldID := strings.TrimSpace(str(old["id"]))
-	switch {
-	case oldID == "":
-		id := s.ID
-		if id == "" {
-			p := firstNonEmpty(cleanLine(str(old["project"]), MaxFieldBytes), s.Project)
-			t := firstNonEmpty(s.Title, cleanLine(str(old["title"]), MaxTitleBytes))
-			if p != "" && t != "" {
-				id = DeriveID(p, t)
-			}
-		}
-		if id != "" {
-			updates["id"] = id
-		}
-	case s.ID != "" && markdown.Key(s.ID) != markdown.Key(oldID):
+	if oldID := cleanLine(str(old["id"]), MaxIDBytes); oldID != "" && s.ID != "" && markdown.Key(s.ID) != markdown.Key(oldID) {
 		return nil, false, fmt.Errorf("id of this memory is %q and the call sent %q: an id never changes", oldID, s.ID)
 	}
 	for _, f := range []struct{ key, sent string }{
 		{"title", s.Title}, {"status", s.Status}, {"outcome", s.Outcome}, {"correction", s.Correction},
 	} {
-		if f.sent != "" && f.sent != str(old[f.key]) {
+		if f.sent != "" && !sameScalar(old[f.key], f.sent) {
 			updates[f.key] = f.sent
 		}
 	}
-	if tags, ok := unionList(old["tags"], s.Tags); ok {
+	if tags, ok := unionTags(old["tags"], s.Tags); ok {
 		updates["tags"] = tags
 	}
-	if rels, ok := mergeRelations(old["relations"], s); ok {
+	rels, ok, err := mergeRelations(old["relations"], s)
+	if err != nil {
+		return nil, false, err
+	}
+	if ok {
 		updates["relations"] = rels
 	}
 	if len(updates) == 0 {
@@ -193,30 +193,82 @@ func MergeFrontmatter(old map[string]any, s Save, now time.Time) (updates map[st
 	return updates, true, nil
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
+// sameScalar reports whether the decoded YAML scalar old is the text sent. A
+// timestamp (YAML makes one of an unquoted date) equals the same instant sent
+// as "2006-01-02" or in the server's time layout; anything else is compared
+// as text.
+func sameScalar(old any, sent string) bool {
+	if t, ok := old.(time.Time); ok {
+		for _, layout := range []string{"2006-01-02", TimeLayout, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05"} {
+			if st, err := time.Parse(layout, sent); err == nil {
+				return t.Equal(st)
+			}
+		}
 	}
-	return b
+	return sent == str(old)
 }
 
-// asList reads a YAML value as a list: a list as it is, a scalar as one
-// entry, null as none.
-func asList(v any) []any {
+// tagToken splits a scalar tags value ("a, b c") the way Obsidian does: on
+// commas and white space.
+var tagToken = regexp.MustCompile(`[^,\s]+`)
+
+// tagList reads a tags value: a list as it is, a scalar as its tokens, null
+// as none. Entries are kept as decoded.
+func tagList(v any) []any {
 	switch t := v.(type) {
 	case nil:
 		return nil
 	case []any:
 		return t
+	case []string:
+		out := make([]any, len(t))
+		for i, s := range t {
+			out[i] = s
+		}
+		return out
+	case string:
+		var out []any
+		for _, tok := range tagToken.FindAllString(t, -1) {
+			out = append(out, tok)
+		}
+		return out
 	}
 	return []any{v}
 }
 
-// unionList returns old followed by the entries of add that old lacks (a
-// case-sensitive comparison of their text) and whether anything was added.
-// Old entries are kept as decoded.
+// unionTags returns the old tags followed by the entries of add they lack,
+// comparing every tag through cleanTag (so "#go" and "go" are one), and
+// whether anything was added. Old entries are kept as decoded.
+func unionTags(old any, add []string) ([]any, bool) {
+	cur := tagList(old)
+	seen := make(map[string]bool, len(cur)+len(add))
+	for _, v := range cur {
+		seen[cleanTag(str(v))] = true
+	}
+	out := append([]any(nil), cur...)
+	added := false
+	for _, a := range add {
+		if k := cleanTag(a); !seen[k] {
+			seen[k] = true
+			out = append(out, a)
+			added = true
+		}
+	}
+	return out, added
+}
+
+// unionList returns old (a list, or a scalar as one entry) followed by the
+// entries of add that old lacks (a case-sensitive comparison of their text)
+// and whether anything was added. Old entries are kept as decoded.
 func unionList(old any, add []string) ([]any, bool) {
-	cur := asList(old)
+	var cur []any
+	switch t := old.(type) {
+	case nil:
+	case []any:
+		cur = t
+	default:
+		cur = []any{old}
+	}
 	seen := make(map[string]bool, len(cur)+len(add))
 	for _, v := range cur {
 		seen[str(v)] = true
@@ -235,36 +287,57 @@ func unionList(old any, add []string) ([]any, bool) {
 
 // mergeRelations unions the supersedes and derived_from targets of s into the
 // old relations value. Other relation names, and the order of the keys, are
-// kept; the value is rewritten only when something is added.
-func mergeRelations(old any, s Save) (map[string]any, bool) {
-	cur, _ := old.(map[string]any)
+// kept; the value is rewritten only when something is added. An old value
+// that is not a mapping is an error when there is something to add: it is
+// never replaced.
+func mergeRelations(old any, s Save) (map[string]any, bool, error) {
+	adds := map[string][]string{}
+	for _, f := range []struct {
+		name    string
+		targets []string
+	}{{"derived_from", s.DerivedFrom}, {"supersedes", s.Supersedes}} {
+		for _, t := range f.targets {
+			if v := RelationValue(t); v != "" {
+				adds[f.name] = append(adds[f.name], v)
+			}
+		}
+	}
+	if len(adds) == 0 {
+		return nil, false, nil
+	}
+	cur, isMap := old.(map[string]any)
+	if old != nil && !isMap {
+		return nil, false, fmt.Errorf("relations of this memory is %s, not a mapping of names to lists: "+
+			"fix it by hand or with update_frontmatter, then save again", kindOf(old))
+	}
 	out := make(map[string]any, len(cur)+2)
 	for k, v := range cur {
 		out[k] = v
 	}
 	changed := false
-	for _, f := range []struct {
-		name    string
-		targets []string
-	}{{"derived_from", s.DerivedFrom}, {"supersedes", s.Supersedes}} {
-		var add []string
-		for _, t := range f.targets {
-			if v := RelationValue(t); v != "" {
-				add = append(add, v)
-			}
-		}
-		if len(add) == 0 {
-			continue
-		}
-		if list, ok := unionList(out[f.name], add); ok {
-			out[f.name] = list
+	for _, name := range []string{"derived_from", "supersedes"} {
+		if list, ok := unionList(out[name], adds[name]); ok {
+			out[name] = list
 			changed = true
 		}
 	}
 	if !changed {
-		return nil, false
+		return nil, false, nil
 	}
-	return out, true
+	return out, true, nil
+}
+
+// kindOf names the YAML kind of a decoded value for an error message.
+func kindOf(v any) string {
+	switch v.(type) {
+	case []any, []string:
+		return "a list"
+	case string:
+		return "text"
+	case map[any]any:
+		return "a mapping with keys that are not text"
+	}
+	return fmt.Sprintf("a %T", v)
 }
 
 // PlanUpdate decides how a save changes an existing memory. existing is the
@@ -272,7 +345,8 @@ func mergeRelations(old any, s Save) (map[string]any, bool) {
 //
 // By default the update is additive: the caller's content becomes a dated
 // entry at the end of the "## Updates" section (created when missing),
-// unless an identical entry is already there, and related targets the note
+// unless it repeats the last entry there (a retried or raced save; the same text
+// after another entry is a new entry), and related targets the note
 // does not link to yet are added under "## Related". With ReplaceBody the
 // content replaces the whole body (the caller must hold a version token; that
 // check belongs to the vault). A save that changes nothing returns a Plan
@@ -294,7 +368,7 @@ func PlanUpdate(s Save, existing string, fm map[string]any, now time.Time) (Plan
 	var p Plan
 	newBody := body
 	if s.ReplaceBody {
-		newBody = strings.TrimSpace(s.Content)
+		newBody = closeFence(strings.TrimSpace(s.Content))
 		if newBody != "" {
 			newBody += "\n"
 		}
@@ -303,7 +377,7 @@ func PlanUpdate(s Save, existing string, fm map[string]any, now time.Time) (Plan
 			newBody = "\n" + newBody // keep the blank line after the frontmatter
 		}
 	} else {
-		if text := strings.TrimSpace(s.Content); text != "" && !ContainsEntry(body, text) {
+		if text := strings.TrimSpace(s.Content); text != "" && !RepeatsLastEntry(body, text) {
 			p.BodyAdd = UpdatesEntry(now, text)
 			newBody = appendUpdate(newBody, p.BodyAdd)
 		}

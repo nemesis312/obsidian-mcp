@@ -5,11 +5,15 @@
 package memory
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 )
@@ -88,9 +92,23 @@ type Plan struct {
 	Unchanged   bool
 }
 
+// KnownOutcome reports whether outcome (cleaned and folded like a save does)
+// is one of the outcomes the lessons rule understands. An empty outcome is
+// not known. Any other outcome is kept as sent but never becomes a lesson, so
+// the tool layer can add a note for it.
+func KnownOutcome(outcome string) bool {
+	switch markdown.Key(cleanLine(outcome, MaxFieldBytes)) {
+	case OutcomeUseful, OutcomeCorrected, OutcomeDeadEnd:
+		return true
+	}
+	return false
+}
+
 // ValidID checks an identity chosen by the caller: 1 to 128 bytes of valid
 // UTF-8 with no control, format (bidi, zero-width) or line-break character,
-// no "/" or "\", and no leading or trailing space.
+// no U+FFFD, no "/" or "\", no leading or trailing space and no run of two
+// spaces. Such an id is its own cleaned form, so the index (which cleans the
+// id of a note like a title) and ResolveID always agree on it.
 func ValidID(id string) error {
 	switch {
 	case id == "":
@@ -101,23 +119,58 @@ func ValidID(id string) error {
 		return fmt.Errorf("id is not valid UTF-8")
 	case strings.TrimSpace(id) != id:
 		return fmt.Errorf("id has leading or trailing space")
+	case strings.Contains(id, "  "):
+		return fmt.Errorf("id must not contain a run of spaces")
 	}
 	for _, r := range id {
 		switch {
 		case r == '/' || r == '\\':
 			return fmt.Errorf("id must not contain %q", string(r))
-		case dropRune(r) || (unicode.IsSpace(r) && r != ' '):
+		case r == utf8.RuneError || dropRune(r) || (unicode.IsSpace(r) && r != ' '):
 			return fmt.Errorf("id must not contain control, bidi or line-break characters")
 		}
 	}
 	return nil
 }
 
-// DeriveID is the identity of a memory saved without an id: the project slug
-// and the title slug. The type is not part of it, so the identity survives a
-// type change made with update_frontmatter.
+// DeriveID is the identity of a memory saved without an id:
+// "<project-slug>-<title-slug>". The type is not part of it, so the identity
+// survives a type change made with update_frontmatter. Both texts are
+// cleaned like a save cleans them.
+//
+// Two rules keep distinct memories from sharing a derived id. When either
+// slug lost information (see SlugLossy: a cut title, "C++" against "C", año
+// against ano, x² against x2) or the project slug contains "-" (project "a"
+// with title "b-c" would equal project "a-b" with title "c"), "-" and 4 hex
+// digits are added. The digits are the hash of the folded project and the
+// folded title together, so the two projects of the example differ too. A
+// slug that round-trips without loss stays readable.
+//
+// The hash is only 16 bits, so a derived id is not proof of identity: a
+// caller that finds a note by a derived id alone must compare the titles with
+// SameTitle and treat a mismatch as a clash.
 func DeriveID(project, title string) string {
-	return Slug(project) + "-" + Slug(title)
+	// NFC first, so the cut of a long text does not depend on the form.
+	p, t := cleanLine(norm.NFC.String(project), MaxFieldBytes), cleanLine(norm.NFC.String(title), MaxTitleBytes)
+	ps, pLossy := slugInfo(p)
+	ts, tLossy := slugInfo(t)
+	id := ps + "-" + ts
+	if pLossy || tLossy || strings.Contains(ps, "-") {
+		sum := sha256.Sum256([]byte(markdown.Key(p) + "\x00" + markdown.Key(t)))
+		id += "-" + hex.EncodeToString(sum[:2])
+	}
+	return id
+}
+
+// SameTitle reports whether two titles are the same title: cleaned like a
+// title, cut to 256 bytes (what the index keeps) and compared with
+// markdown.Key. An empty title is the same as nothing. The lookup by a
+// derived id uses it: a note found only by DeriveID whose title is not
+// SameTitle as the saved one is another memory, not a match.
+func SameTitle(a, b string) bool {
+	const indexed = 256 // the index keeps 256 bytes of a title
+	ka, kb := markdown.Key(cleanLine(a, indexed)), markdown.Key(cleanLine(b, indexed))
+	return ka != "" && ka == kb
 }
 
 // ResolveID returns the identity of s: the caller's id when it is valid, else
@@ -171,11 +224,29 @@ func cleanLine(s string, max int) string {
 	return b.String()
 }
 
+// loneCRToLF turns every carriage return that is not part of "\r\n" into
+// "\n": a lone CR is a line break to CommonMark but not to a scanner that
+// splits on "\n".
+func loneCRToLF(s string) string {
+	if !strings.Contains(s, "\r") {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			b.WriteByte('\n')
+			continue
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
 // cleanContent returns caller text with its line structure kept: invalid
 // UTF-8, NUL and other control characters (but not tab or line breaks) and
-// the bidi override and isolate characters dropped.
+// the bidi override and isolate characters dropped. A lone CR becomes "\n".
 func cleanContent(s string) string {
-	return strings.Map(func(r rune) rune {
+	return loneCRToLF(strings.Map(func(r rune) rune {
 		switch {
 		case r == utf8.RuneError:
 			return -1
@@ -187,12 +258,14 @@ func cleanContent(s string) string {
 			return -1
 		}
 		return r
-	}, s)
+	}, s))
 }
 
 // cleanTarget cleans a link target: one line, no brackets, pipes or
 // backticks, so the link the server writes can neither break out of its
-// brackets nor end up inside code.
+// brackets nor end up inside code, and no comment marker. The markers are
+// neutralized after cleanLine has dropped zero-width characters, so a marker
+// split by one cannot be rebuilt.
 func cleanTarget(s string) string {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "[[")
@@ -204,6 +277,7 @@ func cleanTarget(s string) string {
 		}
 		return r
 	}, s)
+	s = cleanLine(s, MaxTargetBytes)
 	s = strings.NewReplacer("<!--", "< !--", "-->", "-- >").Replace(s) // no comment markers
 	return cleanLine(s, MaxTargetBytes)
 }

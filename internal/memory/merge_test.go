@@ -62,9 +62,11 @@ func TestMergeFrontmatter(t *testing.T) {
 			m["relations"] = map[string]any{"supersedes": []any{"[[Old]]"}}
 			return m
 		}(), memory.Save{Supersedes: []string{"Old", "[[Old]]"}}, false, map[string]any{}},
-		{"note without id gets one", func() map[string]any { m := oldNote(); delete(m, "id"); return m }(),
+		{"note without id is not given one (D2)", func() map[string]any { m := oldNote(); delete(m, "id"); return m }(),
 			memory.Save{Title: "JWT rotation"}, true,
-			map[string]any{"id": "my-api-jwt-rotation", "title": "JWT rotation", "updated": nowStamp}},
+			map[string]any{"title": "JWT rotation", "updated": nowStamp}},
+		{"note without id, id sent: still none written", func() map[string]any { m := oldNote(); delete(m, "id"); return m }(),
+			memory.Save{ID: "chosen"}, false, map[string]any{}},
 		{"same id different case", oldNote(), memory.Save{ID: "MY-API-JWT"}, false, map[string]any{}},
 		{"time created is not an update", func() map[string]any { m := oldNote(); m["created"] = now; return m }(),
 			memory.Save{Status: "resolved"}, true, map[string]any{"status": "resolved", "updated": nowStamp}},
@@ -179,7 +181,7 @@ func TestPlanCreate(t *testing.T) {
 		t.Fatalf("the created note does not parse: %v\n%s", err, content)
 	}
 	wantFM := map[string]any{
-		"id": "my-api-jwt-refresh-strategy", "title": "JWT refresh strategy", "type": "decision",
+		"id": "my-api-jwt-refresh-strategy-4c9b", "title": "JWT refresh strategy", "type": "decision",
 		"project": "My API", "status": "active", "tags": []any{"auth", "jwt"},
 	}
 	for k, want := range wantFM {
@@ -316,7 +318,7 @@ func TestResolveID(t *testing.T) {
 	if id, err := memory.ResolveID(memory.Save{ID: " given-id ", Project: "p", Title: "t"}); err != nil || id != "given-id" {
 		t.Errorf("ResolveID = %q, %v", id, err)
 	}
-	if id, err := memory.ResolveID(memory.Save{Project: "My API", Title: "T One"}); err != nil || id != "my-api-t-one" {
+	if id, err := memory.ResolveID(memory.Save{Project: "My API", Title: "T One"}); err != nil || id != "my-api-t-one-8cae" {
 		t.Errorf("ResolveID = %q, %v", id, err)
 	}
 	if _, err := memory.ResolveID(memory.Save{Project: "p"}); err == nil {
