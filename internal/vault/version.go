@@ -228,14 +228,25 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 			return v.fsError("create note", out, err)
 		}
 		defer r.Close()
+		if err := v.chainOutside(r, filepath.Dir(target), out); err != nil {
+			return err
+		}
 		if err := r.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 			return v.fsError("create directory for", out, err)
 		}
-		if err := createExclusive(r, target, []byte(content), defaultNoteMode); err != nil {
+		pin, err := v.pinParent(r, target)
+		if err != nil {
+			return v.pinError("create note", out, err)
+		}
+		defer pin.Close()
+		if err := createExclusive(pin.root, pin.base, []byte(content), defaultNoteMode); err != nil {
 			if errors.Is(err, errNoteExists) {
 				return err
 			}
 			return v.fsError("create note", out, err)
+		}
+		if err := pin.recheck(); err != nil {
+			return refused(err, removeFile(pin.root, pin.base))
 		}
 		return nil
 	}()
@@ -372,8 +383,17 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 			return v.fsError("delete note", rel, err)
 		}
 		defer r.Close()
-		if err := removeFile(r, target); err != nil {
+		pin, err := v.pinParent(r, target)
+		if err != nil {
+			return v.pinError("delete note", rel, err)
+		}
+		defer pin.Close()
+		if err := removeFile(pin.root, pin.base); err != nil {
 			return notFoundAs(arg, v.fsError("delete note", rel, err))
+		}
+		if err := pin.recheck(); err != nil {
+			// The note comes back with the bytes whose version was checked.
+			return refused(err, createExclusive(pin.root, pin.base, []byte(current), defaultNoteMode))
 		}
 		return nil
 	}()

@@ -689,15 +689,27 @@ func (v *Vault) writeNoteLocked(path, content string) error {
 		return v.fsError("write note", norm, err)
 	}
 	defer r.Close()
+	if err := v.chainOutside(r, filepath.Dir(rel), lex); err != nil {
+		return err
+	}
 	if err := r.MkdirAll(filepath.Dir(rel), 0o755); err != nil {
 		return v.fsError("create directory for", norm, err)
 	}
-	if err := writeFileAtomic(r, rel, []byte(content)); err != nil {
+	pin, err := v.pinParent(r, rel)
+	if err != nil {
+		return v.pinError("write note", norm, err)
+	}
+	defer pin.Close()
+	prev, existed, kept := pin.prevContent()
+	if err := writeFileAtomic(pin.root, pin.base, []byte(content)); err != nil {
 		var ae *ArgError
 		if errors.As(err, &ae) {
 			return err // a refusal that already names the note
 		}
 		return v.fsError("write note", norm, err)
+	}
+	if err := pin.recheck(); err != nil {
+		return refused(err, pin.rollbackWrite(prev, existed, kept))
 	}
 	return nil
 }

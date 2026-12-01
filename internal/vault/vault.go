@@ -3,6 +3,7 @@ package vault
 import (
 	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -26,8 +27,9 @@ type Vault struct {
 	// readOnly are the folders no write method may change (see
 	// WithReadOnlyFolders); empty by default. optErr is an invalid option,
 	// reported by New.
-	readOnly []roFolder
-	optErr   error
+	readOnly  []roFolder
+	roEntries []string // the settings the options gave, normalized by New
+	optErr    error
 }
 
 // New opens the vault at root. With no option it behaves as it always did.
@@ -53,6 +55,16 @@ func New(root string, opts ...Option) (*Vault, error) {
 	}
 	if v.optErr != nil {
 		return nil, v.optErr
+	}
+	if len(v.roEntries) > 0 {
+		clean, _, err := NormalizeReadOnly(v.roEntries, "")
+		if err != nil {
+			return nil, err
+		}
+		v.readOnly = make([]roFolder, len(clean))
+		for i, c := range clean {
+			v.readOnly[i] = roFolder{name: c, fold: segKeys(strings.Split(c, "/"))}
+		}
 	}
 	return v, nil
 }

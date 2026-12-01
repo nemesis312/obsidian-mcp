@@ -8,42 +8,58 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"golang.org/x/text/cases"
+	"golang.org/x/text/unicode/norm"
+
+	"github.com/nemesis312/obsidian-mcp/internal/index"
 )
 
 // Option configures a Vault in New.
 type Option func(*Vault)
 
+// MaxReadOnlyFolders is the most read-only folders one vault takes. It is
+// index.MaxExcludeFolders on purpose: the tools that hide read-only folders
+// from a listing pass every one of them as Filter.ExcludeFolders, so a
+// larger setting would make those listings fail for good.
+const MaxReadOnlyFolders = index.MaxExcludeFolders
+
+// maxReadOnlyEntryBytes bounds one read-only setting entry.
+const maxReadOnlyEntryBytes = 512
+
 // roFolder is one read-only folder as normalized at startup: name is its
-// vault-relative "/" spelling (what messages show), keys its segments
-// through markdown.Key (what comparisons use).
+// vault-relative "/" spelling (what messages show), fold its segments
+// through readOnlyKey (what the lexical comparison uses).
 type roFolder struct {
 	name string
-	keys []string
+	fold []string
 }
 
 // WithReadOnlyFolders makes the folders read-only: no write method changes
-// a note inside one. The list goes through NormalizeReadOnly; an invalid
-// entry makes New fail instead of being dropped, because a protection that
-// silently falls away is worse than none.
+// a note inside one. Several options add up. The whole list goes through
+// NormalizeReadOnly in New; an invalid entry makes New fail instead of
+// being dropped, because a protection that silently falls away is worse
+// than none.
 func WithReadOnlyFolders(folders []string) Option {
-	return func(v *Vault) {
-		clean, _, err := NormalizeReadOnly(folders, "")
-		if err != nil {
-			v.optErr = err
-			return
-		}
-		v.readOnly = make([]roFolder, len(clean))
-		for i, c := range clean {
-			v.readOnly[i] = roFolder{name: c, keys: segKeys(strings.Split(c, "/"))}
-		}
-	}
+	return func(v *Vault) { v.roEntries = append(v.roEntries, folders...) }
+}
+
+// readOnlyKey is the key read-only folder names are compared under. It is
+// deliberately stronger than readOnlyKey (which links use): file systems
+// fold more than ToLower+NFC does (APFS and NTFS equate "ſources" with
+// "sources", "straße" with "STRASSE", "ﬀ" with "ff", "ς" with "σ"), so the
+// key is NFC(ToLower(ToUpper(fold(NFD(s))))), full Unicode case folding
+// first. It over-matches on a case-sensitive file system, which is the safe
+// side. The identity comparison (ReadOnlyMatcher) is the primary check; this
+// key covers folders that do not exist yet and the lexical pre-check.
+func readOnlyKey(s string) string {
+	f := cases.Fold().String(norm.NFD.String(s))
+	return norm.NFC.String(strings.ToLower(strings.ToUpper(f)))
 }
 
 func segKeys(segs []string) []string {
 	keys := make([]string, len(segs))
 	for i, s := range segs {
-		keys[i] = markdown.Key(s)
+		keys[i] = readOnlyKey(s)
 	}
 	return keys
 }
@@ -63,6 +79,9 @@ func driveLike(s string) bool {
 // trailing slash is irrelevant. The error text never echoes an absolute
 // entry.
 func folderSegments(what, entry string) ([]string, error) {
+	if len(entry) > maxReadOnlyEntryBytes {
+		return nil, fmt.Errorf("%s: an entry is longer than %d bytes", what, maxReadOnlyEntryBytes)
+	}
 	if strings.IndexByte(entry, 0) >= 0 {
 		return nil, fmt.Errorf("%s: invalid entry (NUL byte)", what)
 	}
@@ -80,6 +99,11 @@ func folderSegments(what, entry string) ([]string, error) {
 		case "..":
 			return nil, fmt.Errorf("%s %q: %q is not allowed", what, entry, "..")
 		default:
+			// What Windows reads as another name, refused on every OS so
+			// one setting means the same everywhere (hasWindowsUnsafeSegment).
+			if strings.ContainsRune(seg, ':') || strings.HasSuffix(seg, ".") || strings.HasSuffix(seg, " ") {
+				return nil, fmt.Errorf("%s %q: a folder name must not contain ':' or end in '.' or a space", what, errText(entry))
+			}
 			segs = append(segs, seg)
 		}
 	}
@@ -109,7 +133,7 @@ func hasKeyPrefix(keys, prefix []string) bool {
 // (see the plan, "Read-only folders"). memoryRoot is the vault-relative
 // memory root, or "" when none is configured. It returns the folders as
 // vault-relative "/" paths with duplicates (same segments under
-// markdown.Key) collapsed, first spelling kept.
+// readOnlyKey) collapsed, first spelling kept.
 //
 // An absolute entry, an entry with "..", the vault root, a protected folder
 // or a folder that contains the memory root or lies inside it is an error.
@@ -124,6 +148,9 @@ func NormalizeReadOnly(folders []string, memoryRoot string) (clean []string, war
 			return nil, nil, err
 		}
 		mem = segKeys(segs)
+	}
+	if len(folders) > MaxReadOnlyFolders {
+		return nil, nil, fmt.Errorf("read-only folders: %d entries given; the maximum is %d", len(folders), MaxReadOnlyFolders)
 	}
 	clean = []string{}
 	seen := map[string]bool{}
@@ -156,13 +183,27 @@ func (v *Vault) ReadOnlyFolders() []string {
 	return out
 }
 
-// ReadOnlyWarnings lists the read-only folders that do not exist (yet). A
-// missing folder is accepted: it is protected from the moment it exists.
+// ReadOnlyWarnings lists the read-only folders that are not (yet) a folder:
+// missing (protected once it exists), a dangling symlink or a regular file
+// (protected by name only; nothing there can hold notes).
 func (v *Vault) ReadOnlyWarnings() []string {
 	var out []string
 	for _, f := range v.readOnly {
-		if _, err := os.Lstat(filepath.Join(v.root, filepath.FromSlash(f.name))); errors.Is(err, os.ErrNotExist) {
+		p := filepath.Join(v.root, filepath.FromSlash(f.name))
+		lfi, err := os.Lstat(p)
+		if errors.Is(err, os.ErrNotExist) {
 			out = append(out, fmt.Sprintf("read-only folder %q does not exist yet; it is protected once it exists", errText(f.name)))
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		fi, err := os.Stat(p)
+		switch {
+		case errors.Is(err, os.ErrNotExist) && lfi.Mode()&os.ModeSymlink != 0:
+			out = append(out, fmt.Sprintf("read-only folder %q is a symlink that leads nowhere; it is protected by name only until its target exists", errText(f.name)))
+		case err == nil && !fi.IsDir():
+			out = append(out, fmt.Sprintf("read-only folder %q is a file, not a folder; it is protected by name only", errText(f.name)))
 		}
 	}
 	return out
@@ -178,52 +219,112 @@ func cleanRel(rel string) string {
 	return strings.TrimPrefix(c, "/")
 }
 
-// roMatch returns the read-only folder that contains the vault-relative path
-// rel, comparing whole segments under markdown.Key, or "" when none does. A
-// folder entry that is itself a symlink inside the vault protects its target
-// too: the target is looked up now, so a link retargeted while a call waited
-// is seen.
-func (v *Vault) roMatch(rel string) string {
+// ReadOnlyMatcher answers "is this vault-relative path inside a read-only
+// folder" by file system identity first and by folded name second. It is a
+// snapshot: it stats every read-only folder once, when made, and remembers
+// what it learns about each directory, so a listing that asks about
+// thousands of notes costs one stat per distinct directory. Make a new one
+// per operation (or per write guard hold); it is not safe for concurrent
+// use.
+//
+//   - Identity (primary): each existing read-only folder's os.FileInfo is
+//     kept, and every existing ancestor directory of the path (symlinks
+//     followed) is compared with os.SameFile. That is what the file system
+//     itself calls the same folder: APFS and NTFS folding, Unicode
+//     normalization, Windows 8.3 names, a symlink or junction to the folder.
+//   - Name (fallback): readOnlyKey on whole segments, for folders that do
+//     not exist yet and as the lexical pre-check.
+type ReadOnlyMatcher struct {
+	v    *Vault
+	ids  []roIdent
+	memo map[string]string // vault-relative dir -> the folder it is, or ""
+}
+
+type roIdent struct {
+	folder *roFolder
+	fi     os.FileInfo // nil when the folder does not exist
+}
+
+// NewReadOnlyMatcher snapshots the read-only folders now.
+func (v *Vault) NewReadOnlyMatcher() *ReadOnlyMatcher {
+	m := &ReadOnlyMatcher{v: v, memo: map[string]string{}}
+	for i := range v.readOnly {
+		f := &v.readOnly[i]
+		fi, err := os.Stat(filepath.Join(v.root, filepath.FromSlash(f.name)))
+		if err != nil {
+			fi = nil
+		}
+		m.ids = append(m.ids, roIdent{folder: f, fi: fi})
+	}
+	return m
+}
+
+// Folder returns the read-only folder (as set) that contains the
+// vault-relative path rel, or "" when none does.
+func (m *ReadOnlyMatcher) Folder(rel string) string {
 	rel = cleanRel(rel)
-	if rel == "" || len(v.readOnly) == 0 {
+	if rel == "" || len(m.ids) == 0 {
 		return ""
 	}
-	keys := segKeys(strings.Split(rel, "/"))
-	for _, f := range v.readOnly {
-		if hasKeyPrefix(keys, f.keys) {
-			return f.name
+	segs := strings.Split(rel, "/")
+	keys := segKeys(segs)
+	for _, id := range m.ids {
+		if hasKeyPrefix(keys, id.folder.fold) {
+			return id.folder.name
 		}
-		resolved, err := filepath.EvalSymlinks(filepath.Join(v.root, filepath.FromSlash(f.name)))
+	}
+	prefix := ""
+	for _, seg := range segs {
+		if seg == ".." {
+			return ""
+		}
+		if prefix != "" {
+			prefix += "/"
+		}
+		prefix += seg
+		if hit, ok := m.memo[prefix]; ok {
+			if hit != "" {
+				return hit
+			}
+			continue
+		}
+		fi, err := os.Stat(filepath.Join(m.v.root, filepath.FromSlash(prefix)))
 		if err != nil {
-			continue
+			return "" // nothing deeper exists either
 		}
-		r, err := filepath.Rel(v.root, resolved)
-		if err != nil || !relInside(r) || r == "." {
-			continue
-		}
-		if hasKeyPrefix(keys, segKeys(strings.Split(filepath.ToSlash(r), "/"))) {
-			return f.name
+		hit := m.identity(fi)
+		m.memo[prefix] = hit
+		if hit != "" {
+			return hit
 		}
 	}
 	return ""
 }
 
-// IsReadOnly reports whether the vault-relative path rel is inside a
-// read-only folder, by whole segments under markdown.Key: "raw" protects
-// "raw/a.md" and "Raw/a.md" and never "raw2/a.md" or "a/raw/a.md". It is
-// lexical; checkWritable also looks at where the path resolves to.
-func (v *Vault) IsReadOnly(rel string) bool {
-	rel = cleanRel(rel)
-	if rel == "" || len(v.readOnly) == 0 {
-		return false
-	}
-	keys := segKeys(strings.Split(rel, "/"))
-	for _, f := range v.readOnly {
-		if hasKeyPrefix(keys, f.keys) {
-			return true
+// identity returns the read-only folder fi is, or "".
+func (m *ReadOnlyMatcher) identity(fi os.FileInfo) string {
+	for _, id := range m.ids {
+		if id.fi != nil && os.SameFile(id.fi, fi) {
+			return id.folder.name
 		}
 	}
-	return false
+	return ""
+}
+
+// IsReadOnly reports whether rel is inside a read-only folder.
+func (m *ReadOnlyMatcher) IsReadOnly(rel string) bool { return m.Folder(rel) != "" }
+
+// IsReadOnly reports whether the vault-relative path rel is inside a
+// read-only folder: by file system identity of its existing ancestors, and
+// by whole segments under readOnlyKey ("raw" protects "raw/a.md", "Raw/a.md"
+// and, on a case-insensitive or Unicode-folding file system, whatever
+// spelling reaches the same folder; never "raw2/a.md" or "a/raw/a.md"). For
+// many paths, make one NewReadOnlyMatcher.
+func (v *Vault) IsReadOnly(rel string) bool {
+	if len(v.readOnly) == 0 {
+		return false
+	}
+	return v.NewReadOnlyMatcher().IsReadOnly(rel)
 }
 
 // errReadOnly refuses a write to rel inside folder. It names the cleaned
@@ -240,15 +341,24 @@ func (v *Vault) checkWritable(rel string) error {
 	if len(v.readOnly) == 0 {
 		return nil
 	}
+	return v.checkWritableWith(v.NewReadOnlyMatcher(), rel)
+}
+
+// checkWritableWith is checkWritable with the matcher the caller made for
+// this guard hold.
+func (v *Vault) checkWritableWith(m *ReadOnlyMatcher, rel string) error {
+	if len(v.readOnly) == 0 {
+		return nil
+	}
 	lex := cleanRel(rel)
-	if folder := v.roMatch(lex); folder != "" {
+	if folder := m.Folder(lex); folder != "" {
 		return errReadOnly(lex, folder)
 	}
 	resolved, err := v.security.ValidatePath(filepath.FromSlash(lex))
 	if err != nil {
 		return err
 	}
-	return v.checkWritableResolved(lex, resolved)
+	return v.checkWritableResolvedWith(m, lex, resolved)
 }
 
 // checkWritableResolved is checkWritable for a caller that holds the
@@ -258,15 +368,24 @@ func (v *Vault) checkWritableResolved(lex, safeAbs string) error {
 	if len(v.readOnly) == 0 {
 		return nil
 	}
+	return v.checkWritableResolvedWith(v.NewReadOnlyMatcher(), lex, safeAbs)
+}
+
+// checkWritableResolvedWith is checkWritableResolved with the caller's
+// matcher.
+func (v *Vault) checkWritableResolvedWith(m *ReadOnlyMatcher, lex, safeAbs string) error {
+	if len(v.readOnly) == 0 {
+		return nil
+	}
 	lex = cleanRel(lex)
-	if folder := v.roMatch(lex); folder != "" {
+	if folder := m.Folder(lex); folder != "" {
 		return errReadOnly(lex, folder)
 	}
 	rel, err := v.rootRel(safeAbs)
 	if err != nil {
 		return err
 	}
-	if folder := v.roMatch(filepath.ToSlash(rel)); folder != "" {
+	if folder := m.Folder(filepath.ToSlash(rel)); folder != "" {
 		return errReadOnly(lex, folder)
 	}
 	return nil

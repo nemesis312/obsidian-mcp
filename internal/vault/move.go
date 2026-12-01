@@ -593,32 +593,68 @@ func (v *Vault) applyMove(r *os.Root, p *movePlan) (MoveResult, []string, error)
 	res := p.result(false)
 	beforeWrite(p.dstRel)
 	data := []byte(p.content)
+	if !p.caseOnly {
+		if err := v.chainOutside(r, filepath.Dir(p.dstRel), p.dst); err != nil {
+			return MoveResult{}, nil, err
+		}
+		if err := r.MkdirAll(filepath.Dir(p.dstRel), 0o755); err != nil {
+			return MoveResult{}, nil, v.fsError("create directory for", p.dst, err)
+		}
+	}
+	// Both parents are opened and checked before the first byte moves; the
+	// writes go through the opened folders.
+	dpin, err := v.pinParent(r, p.dstRel)
+	if err != nil {
+		return MoveResult{}, nil, v.pinError("move note to", p.dst, err)
+	}
+	defer dpin.Close()
+	spin, err := v.pinParent(r, p.srcRel)
+	if err != nil {
+		return MoveResult{}, nil, v.pinError("move note", p.src, err)
+	}
+	defer spin.Close()
 	if p.caseOnly {
-		if err := renameReplace(r, p.srcRel, p.dstRel); err != nil {
+		sameDir := filepath.Dir(p.srcRel) == filepath.Dir(p.dstRel)
+		from, to, rroot := spin.base, dpin.base, dpin.root
+		if !sameDir {
+			from, to, rroot = p.srcRel, p.dstRel, r
+		}
+		if err := renameReplace(rroot, from, to); err != nil {
 			return MoveResult{}, nil, v.fsError("move note", p.src, err)
+		}
+		if err := dpin.recheck(); err != nil {
+			return MoveResult{}, nil, refused(err, renameReplace(rroot, to, from))
 		}
 		// The note keeps its bytes unless its own links were rewritten. A
 		// failed rewrite leaves it moved, unrewritten, and reported.
 		if len(p.ownEdits) > 0 {
-			if err := writeFileAtomic(r, p.dstRel, data); err != nil {
+			if err := writeFileAtomic(dpin.root, dpin.base, data); err != nil {
 				res.Failed = append(res.Failed, RenameFailure{Path: p.dst, Error: v.fsError("write note", p.dst, err).Error()})
 				res.Updated = res.Updated[1:]
 				res.Version = VersionOf([]byte(p.original))
 			}
 		}
 	} else {
-		if err := r.MkdirAll(filepath.Dir(p.dstRel), 0o755); err != nil {
-			return MoveResult{}, nil, v.fsError("create directory for", p.dst, err)
-		}
-		if err := createExclusive(r, p.dstRel, data, p.mode); err != nil {
+		if err := createExclusive(dpin.root, dpin.base, data, p.mode); err != nil {
 			if errors.Is(err, errNoteExists) {
 				return MoveResult{}, nil, &destExistsError{path: p.dst}
 			}
 			return MoveResult{}, nil, v.fsError("move note to", p.dst, err)
 		}
-		if err := removeFile(r, p.srcRel); err != nil {
-			_ = removeFile(r, p.dstRel)
+		if err := dpin.recheck(); err != nil {
+			return MoveResult{}, nil, refused(err, removeFile(dpin.root, dpin.base))
+		}
+		if err := removeFile(spin.root, spin.base); err != nil {
+			_ = removeFile(dpin.root, dpin.base)
 			return MoveResult{}, nil, v.fsError("remove moved note", p.src, err)
+		}
+		if err := spin.recheck(); err != nil {
+			// Put the source back, then take the copy away.
+			rb := createExclusive(spin.root, spin.base, []byte(p.original), p.mode)
+			if rb == nil {
+				rb = removeFile(dpin.root, dpin.base)
+			}
+			return MoveResult{}, nil, refused(err, rb)
 		}
 	}
 
@@ -649,12 +685,24 @@ func (v *Vault) writeLinker(r *os.Root, l plannedNote) error {
 		return err
 	}
 	beforeWrite(rel)
-	if err := writeFileAtomic(r, rel, []byte(l.content)); err != nil {
+	if err := v.chainOutside(r, filepath.Dir(rel), l.path); err != nil {
+		return err
+	}
+	pin, err := v.pinParent(r, rel)
+	if err != nil {
+		return v.pinError("write note", l.path, err)
+	}
+	defer pin.Close()
+	prev, existed, kept := pin.prevContent()
+	if err := writeFileAtomic(pin.root, pin.base, []byte(l.content)); err != nil {
 		var ae *ArgError
 		if errors.As(err, &ae) {
 			return err
 		}
 		return v.fsError("write note", l.path, err)
+	}
+	if err := pin.recheck(); err != nil {
+		return refused(err, pin.rollbackWrite(prev, existed, kept))
 	}
 	return nil
 }
