@@ -14,7 +14,7 @@ const (
 
 	instrLoop = "Loop for every task:\n" +
 		"1. Start: call get_session_context with the project name. Before you decide something, call search_memory.\n" +
-		"2. Work: read notes with get_note, find them with search_notes, and link the notes you write with [[note name]].\n" +
+		"2. Work: read notes with get_note, find them with search_notes, and link what you write with [[file-name]].\n" +
 		"3. Finish: call save_memory with project, title, type and content. Saving the same project and title again adds a dated entry to the same note, never a copy. For a mistake or a dead end, also send outcome (corrected or dead_end) and correction."
 
 	instrRules = "The three rules that matter most:\n" +
