@@ -788,11 +788,29 @@ func (v *Vault) OverviewWithExtras(f index.Filter, top int) (index.Overview, Ove
 		}
 	}
 	ex.MemoryProjects = len(projects)
-	// AGENTS.md counts only when get_note can read it: a regular file inside
-	// the vault (a symlink to a file outside it is not).
-	if canon, ok := ix.Canonical("AGENTS.md"); ok {
-		_, _, rerr := v.ReadNoteHead(canon, 1)
-		ex.AgentsMD = rerr == nil
-	}
+	ex.AgentsMD = v.agentsMDReadable(ix)
 	return ov, ex, nil
+}
+
+// agentsMDReadable reports whether an AGENTS.md note sits at the vault root and
+// get_note can read it: a regular file inside the vault (a symlink to a file
+// outside it is not).
+func (v *Vault) agentsMDReadable(ix *index.Index) bool {
+	canon, ok := ix.Canonical("AGENTS.md")
+	if !ok {
+		return false
+	}
+	_, _, err := v.ReadNoteHead(canon, 1)
+	return err == nil
+}
+
+// AgentsMDAtRoot reports whether the vault holds an AGENTS.md note at its root
+// that get_note can read. get_agent_guide and get_vault_overview both use it,
+// so they always agree on how to read the guide.
+func (v *Vault) AgentsMDAtRoot() (bool, error) {
+	ix, err := v.freshIndex()
+	if err != nil {
+		return false, err
+	}
+	return v.agentsMDReadable(ix), nil
 }

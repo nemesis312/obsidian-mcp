@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nemesis312/obsidian-mcp/internal/guide"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -31,10 +32,17 @@ const HardCapBytes = 100 * 1024
 const maxErrorBytes = 4 * 1024
 
 // ServerOptions are the options every obsidian-mcp server is built with
-// (main.go and the tests): the tool list never changes at run time, and a
-// panic in anything outside addTool's own guard still does not end the server.
+// (main.go and the tests): the tool list never changes at run time, a panic in
+// anything outside addTool's own guard still does not end the server, and the
+// initialize response carries the server instructions (guide.Instructions).
+// Not every client shows the instructions, so no workflow depends on them:
+// get_agent_guide returns the full guide.
 func ServerOptions() []server.ServerOption {
-	return []server.ServerOption{server.WithToolCapabilities(false), server.WithRecovery()}
+	return []server.ServerOption{
+		server.WithToolCapabilities(false),
+		server.WithRecovery(),
+		server.WithInstructions(guide.Instructions()),
+	}
 }
 
 // capHint is what to tell a caller whose response was too big when the tool has

@@ -31,6 +31,9 @@ var defaultBudgetBytes = map[string]int{
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
 	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
+	// The guide is a fixed text of about 12 KB of text; on the wire it is
+	// escaped twice, and it must stay well under half the hard cap.
+	"get_agent_guide": 40 << 10,
 }
 
 // leaks returns what no response may contain: the vault root in any spelling,
@@ -108,6 +111,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
+		{tool: "get_agent_guide", args: map[string]any{}},
 	}
 	calls10k = append(calls10k, capMemoryCalls...)
 	callsAdv := []capCall{
@@ -137,6 +141,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
+		{tool: "get_agent_guide", args: map[string]any{}},
 	}
 
 	covered := map[string]bool{}
@@ -234,8 +239,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 34 {
-		t.Errorf("%d tools registered, want 34: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != 35 {
+		t.Errorf("%d tools registered, want 35: %v", len(f), f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {

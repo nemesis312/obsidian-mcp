@@ -81,7 +81,7 @@ func init() {
 
 // minSweptTools is the least number of tools the sweep must cover; it only
 // goes up, so deleting declarations cannot make the sweep shrink unnoticed.
-const minSweptTools = 34
+const minSweptTools = 35
 
 // declaredSweepTools returns the declared tool names, sorted.
 func declaredSweepTools() []string {
