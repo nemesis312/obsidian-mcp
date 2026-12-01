@@ -3,6 +3,7 @@ package index
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,13 @@ import (
 
 // MaxFilterTags is the most tags a Filter may hold.
 const MaxFilterTags = 10
+
+// Limits of the other list fields of a Filter.
+const (
+	MaxFilterTypes    = 10
+	MaxFilterStatuses = 10
+	MaxExcludeFolders = 20
+)
 
 // Filter selects notes. Every set field must match (AND); a zero Filter
 // matches every note. A Filter is only a request: Normalize checks it and
@@ -29,10 +37,26 @@ const MaxFilterTags = 10
 //   - Since and Until bound the note's date (frontmatter "updated", else the
 //     file modification time), both inclusive. A note with no date matches
 //     neither bound. Use ParseFilterTime to read them from text.
+//   - Memory keeps the notes that have both a project and a type
+//     (Meta.Memory).
+//   - Types keeps the notes whose type is any one of them, compared like Type
+//     (Type, when set, must match too). At most MaxFilterTypes.
+//   - NotStatuses drops the notes whose status is any one of them, compared
+//     like Status; a note with no status is kept. At most MaxFilterStatuses.
+//   - ExcludeFolders drops the notes under any of the folders, compared like
+//     Folder. At most MaxExcludeFolders. The vault sets NotStatuses and
+//     ExcludeFolders itself; no tool parameter feeds them.
+//
+// Blank entries of Types, NotStatuses and ExcludeFolders are dropped.
 type Filter struct {
 	Folder, Project, Type, Status string
 	Tags                          []string
 	Since, Until                  time.Time
+
+	Memory         bool
+	Types          []string
+	NotStatuses    []string
+	ExcludeFolders []string
 }
 
 // Scope is a validated Filter. The zero Scope selects every note. Only
@@ -45,30 +69,41 @@ type Scope struct{ f Filter }
 // leading "#", a trailing "/" and empty entries from Tags, and rejects what
 // could never match or could reach outside the vault: a ".." segment, a folder
 // that looks absolute ("/x", "C:", "C:/x"), more than MaxFilterTags tags and a
-// Since after Until. The filter is only compared with index strings, never
-// opened as a path.
+// Since after Until. The list fields are cleaned the same way and bounded
+// (MaxFilterTypes, MaxFilterStatuses, MaxExcludeFolders); an excluded folder
+// is validated like Folder. The filter is only compared with index strings,
+// never opened as a path.
 func (f Filter) Normalize() (Scope, error) {
 	out := f
 	out.Project = strings.TrimSpace(f.Project)
 	out.Type = strings.TrimSpace(f.Type)
 	out.Status = strings.TrimSpace(f.Status)
 
-	folder := strings.TrimSpace(strings.ReplaceAll(f.Folder, `\`, "/"))
-	if strings.HasPrefix(folder, "/") || isDriveForm(folder) {
-		return Scope{}, errors.New("folder must be relative to the vault")
+	folder, err := normFolder(f.Folder)
+	if err != nil {
+		return Scope{}, err
 	}
-	var segs []string
-	for _, s := range strings.Split(folder, "/") {
-		s = strings.TrimSpace(s)
-		switch s {
-		case "", ".":
-		case "..":
-			return Scope{}, errors.New(`folder must not contain ".."`)
-		default:
-			segs = append(segs, s)
+	out.Folder = folder
+
+	if out.Types, err = cleanList(f.Types, "types", MaxFilterTypes); err != nil {
+		return Scope{}, err
+	}
+	if out.NotStatuses, err = cleanList(f.NotStatuses, "statuses to exclude", MaxFilterStatuses); err != nil {
+		return Scope{}, err
+	}
+	out.ExcludeFolders = nil
+	for _, x := range f.ExcludeFolders {
+		n, err := normFolder(x)
+		if err != nil {
+			return Scope{}, fmt.Errorf("excluded folder %q: %w", x, err)
+		}
+		if n != "" {
+			out.ExcludeFolders = append(out.ExcludeFolders, n)
 		}
 	}
-	out.Folder = strings.Join(segs, "/")
+	if len(out.ExcludeFolders) > MaxExcludeFolders {
+		return Scope{}, fmt.Errorf("at most %d excluded folders", MaxExcludeFolders)
+	}
 
 	out.Tags = nil
 	for _, t := range f.Tags {
@@ -86,6 +121,67 @@ func (f Filter) Normalize() (Scope, error) {
 	return Scope{out}, nil
 }
 
+// normFolder turns a folder into a clean "/" path without a leading or
+// trailing slash, or "" when it names nothing (empty, ".", blanks). It
+// rejects a ".." segment and a folder that looks absolute.
+func normFolder(f string) (string, error) {
+	folder := strings.TrimSpace(strings.ReplaceAll(f, `\`, "/"))
+	if strings.HasPrefix(folder, "/") || isDriveForm(folder) {
+		return "", errors.New("folder must be relative to the vault")
+	}
+	var segs []string
+	for _, s := range strings.Split(folder, "/") {
+		s = strings.TrimSpace(s)
+		switch s {
+		case "", ".":
+		case "..":
+			return "", errors.New(`folder must not contain ".."`)
+		default:
+			segs = append(segs, s)
+		}
+	}
+	return strings.Join(segs, "/"), nil
+}
+
+// cleanList trims the entries of a filter list, drops the blank ones and
+// refuses more than max.
+func cleanList(in []string, name string, max int) ([]string, error) {
+	var out []string
+	for _, x := range in {
+		if x = strings.TrimSpace(x); x != "" {
+			out = append(out, x)
+		}
+	}
+	if len(out) > max {
+		return nil, fmt.Errorf("at most %d %s", max, name)
+	}
+	return out, nil
+}
+
+// folderKeys returns the matching keys of folders (whole segments, folded),
+// skipping blank and invalid entries and the vault root, so a bad entry
+// selects nothing and never everything.
+func folderKeys(folders []string) []string {
+	var out []string
+	for _, f := range folders {
+		if n, err := normFolder(f); err == nil && n != "" {
+			out = append(out, markdown.Key(n))
+		}
+	}
+	return out
+}
+
+// underAny reports whether key (a folded note or file path) is one of the
+// folders (folded keys) or lies under one, on whole segments.
+func underAny(key string, folders []string) bool {
+	for _, f := range folders {
+		if key == f || strings.HasPrefix(key, f+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // isDriveForm reports whether folder starts with a Windows drive: one ASCII
 // letter and ":" at the end or before a "/". "a:b" is an ordinary name.
 func isDriveForm(folder string) bool {
@@ -97,16 +193,25 @@ func isDriveForm(folder string) bool {
 }
 
 // IsZero reports whether s selects every note.
-func (s Scope) IsZero() bool {
-	f := s.f
+func (s Scope) IsZero() bool { return s.f.IsZero() }
+
+// IsZero reports whether f has no field set. It is the one list of the
+// fields a caller needs: a new field is added here, in Normalize, in
+// Scope.Filter and in newMatcher, and TestFilterNewFieldsAreWired fails when
+// one is missed.
+func (f Filter) IsZero() bool {
 	return f.Folder == "" && f.Project == "" && f.Type == "" && f.Status == "" &&
-		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero()
+		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero() &&
+		!f.Memory && len(f.Types) == 0 && len(f.NotStatuses) == 0 && len(f.ExcludeFolders) == 0
 }
 
 // Filter returns the normalized filter s was made from.
 func (s Scope) Filter() Filter {
 	f := s.f
 	f.Tags = append([]string(nil), f.Tags...)
+	f.Types = append([]string(nil), f.Types...)
+	f.NotStatuses = append([]string(nil), f.NotStatuses...)
+	f.ExcludeFolders = append([]string(nil), f.ExcludeFolders...)
 	return f
 }
 
@@ -140,6 +245,9 @@ type matcher struct {
 	since, until         time.Time
 	hasProject, hasType  bool
 	hasStatus            bool
+	memory               bool
+	types, notStatuses   []string // folded
+	exclude              []string // folded folder keys, each plus "/"
 }
 
 func newMatcher(s Scope) *matcher {
@@ -155,9 +263,19 @@ func newMatcher(s Scope) *matcher {
 		tags:       n.Tags,
 		since:      n.Since,
 		until:      n.Until,
+		memory:     n.Memory,
 	}
 	if n.Folder != "" {
 		m.folder = markdown.Key(n.Folder) + "/"
+	}
+	for _, t := range n.Types {
+		m.types = append(m.types, markdown.Key(t))
+	}
+	for _, st := range n.NotStatuses {
+		m.notStatuses = append(m.notStatuses, markdown.Key(st))
+	}
+	for _, x := range n.ExcludeFolders {
+		m.exclude = append(m.exclude, markdown.Key(x)+"/")
 	}
 	return m
 }
@@ -171,7 +289,21 @@ func (m *matcher) match(e *entry) bool {
 	if m.folder != "" && !strings.HasPrefix(k.path, m.folder) {
 		return false
 	}
+	for _, x := range m.exclude {
+		if strings.HasPrefix(k.path, x) {
+			return false
+		}
+	}
 	if m.hasProject && k.project != m.project || m.hasType && k.typ != m.typ || m.hasStatus && k.status != m.status {
+		return false
+	}
+	if m.memory && !e.meta.Memory {
+		return false
+	}
+	if len(m.types) > 0 && !slices.Contains(m.types, k.typ) {
+		return false
+	}
+	if len(m.notStatuses) > 0 && slices.Contains(m.notStatuses, k.status) {
 		return false
 	}
 	for _, want := range m.tags {

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -125,9 +126,17 @@ type Index struct {
 
 	mu       sync.RWMutex
 	notes    map[string]*entry
-	atts     map[string]struct{}
+	atts     map[string]attInfo
 	resolver *links.Resolver
 	in       map[string][]Edge // note path -> edges pointing to it, self-links included
+	// inAtt maps an attachment path to the notes that link it, one entry per
+	// edge, so "is this file linked from outside a folder" is a lookup.
+	inAtt map[string][]string
+	// byID maps a folded Meta.ID to the sorted paths of the notes that carry
+	// it; byTriple maps a tripleKey to the sorted paths of the memories with
+	// no id and that project, type and title. Both change only under ix.mu,
+	// in setLocked and dropLocked, so they always describe ix.notes.
+	byID, byTriple map[string][]string
 	// sorted holds every note path in byte order. It changes with the set of
 	// paths, in reindex, so a page of notes is a binary search, not a sort.
 	sorted []string
@@ -164,6 +173,14 @@ const MaxIndexedTags = 20_000
 // and the vault-wide re-resolve to a fixed cost per note.
 const MaxNoteRefs = 10_000
 
+// attInfo is what the index keeps of an attachment: the size and modification
+// time the stat walk saw, so FilesIn can show them and a changed file is
+// noticed without another walk.
+type attInfo struct {
+	size int64
+	mod  time.Time
+}
+
 // tagSet is the notes that hold one tag. name is the one string the index
 // shares among every note's Meta.Tags.
 type tagSet struct {
@@ -177,9 +194,12 @@ func Build(src Source) (*Index, error) {
 	ix := &Index{
 		src:      src,
 		notes:    map[string]*entry{},
-		atts:     map[string]struct{}{},
+		atts:     map[string]attInfo{},
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
+		inAtt:    map[string][]string{},
+		byID:     map[string][]string{},
+		byTriple: map[string][]string{},
 		written:  map[string]uint64{},
 		gen:      uint64(time.Now().UnixNano()),
 		corpus:   search.NewCorpus(search.Limits{}),
@@ -272,13 +292,19 @@ func (ix *Index) Refresh() error {
 			deleted = append(deleted, p)
 		}
 	}
-	attsChanged := len(attStats) != len(ix.atts)
-	if !attsChanged {
-		for _, s := range attStats {
-			if _, ok := ix.atts[s.Path]; !ok {
-				attsChanged = true
-				break
-			}
+	// attsSetChanged: an attachment appeared or went. attsChanged: that, or
+	// one's size or time moved (the paths are the same, so the links need no
+	// new resolving, but FilesIn serves the new numbers).
+	attsSetChanged := len(attStats) != len(ix.atts)
+	attsChanged := attsSetChanged
+	for _, s := range attStats {
+		old, ok := ix.atts[s.Path]
+		if !ok {
+			attsSetChanged, attsChanged = true, true
+			break
+		}
+		if old.size != s.Size || !old.mod.Equal(s.ModTime) {
+			attsChanged = true
 		}
 	}
 	ix.mu.RUnlock()
@@ -287,7 +313,7 @@ func (ix *Index) Refresh() error {
 		for i := range toRead {
 			toRead[i].entry, toRead[i].err = ix.readPrepared(toRead[i].path)
 		}
-		ix.apply(snap, toRead, deleted, attsChanged, attStats)
+		ix.apply(snap, toRead, deleted, attsChanged, attsSetChanged, attStats)
 	}
 
 	ix.mu.Lock()
@@ -303,7 +329,7 @@ func (ix *Index) Refresh() error {
 	return nil
 }
 
-func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsChanged bool, attStats []FileStat) {
+func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsChanged, attsSetChanged bool, attStats []FileStat) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	pathsChanged := false
@@ -350,11 +376,13 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		}
 	}
 	if attsChanged {
-		ix.atts = make(map[string]struct{}, len(attStats))
+		ix.atts = make(map[string]attInfo, len(attStats))
 		for _, s := range attStats {
-			ix.atts[s.Path] = struct{}{}
+			ix.atts[s.Path] = attInfo{size: s.Size, mod: s.ModTime}
 		}
-		pathsChanged = true
+		if attsSetChanged {
+			pathsChanged = true
+		}
 		ix.gen++
 	}
 	ix.reindex(pathsChanged, changed)
@@ -457,8 +485,10 @@ func (ix *Index) Remove(path string) {
 func (ix *Index) setLocked(p string, e *entry) {
 	if old, ok := ix.notes[p]; ok {
 		ix.untagLocked(p, old)
+		ix.unidentifyLocked(p, old)
 	}
 	ix.notes[p] = e
+	ix.identifyLocked(p, e)
 	kept := e.meta.Tags[:0]
 	for _, t := range e.meta.Tags {
 		ts := ix.tagIdx[t]
@@ -483,9 +513,52 @@ func (ix *Index) setLocked(p string, e *entry) {
 func (ix *Index) dropLocked(p string) {
 	if old, ok := ix.notes[p]; ok {
 		ix.untagLocked(p, old)
+		ix.unidentifyLocked(p, old)
 	}
 	delete(ix.notes, p)
 	ix.corpus.Delete(p)
+}
+
+// identifyLocked adds the note at p to the identity maps. ix.mu must be held
+// for writing.
+func (ix *Index) identifyLocked(p string, e *entry) {
+	if e.keys.id != "" {
+		ix.byID[e.keys.id] = insertSorted(ix.byID[e.keys.id], p)
+	}
+	if e.keys.triple != "" {
+		ix.byTriple[e.keys.triple] = insertSorted(ix.byTriple[e.keys.triple], p)
+	}
+}
+
+// unidentifyLocked is the inverse of identifyLocked for the entry old.
+func (ix *Index) unidentifyLocked(p string, old *entry) {
+	removeKeyed(ix.byID, old.keys.id, p)
+	removeKeyed(ix.byTriple, old.keys.triple, p)
+}
+
+// insertSorted returns list, sorted, with p in it once.
+func insertSorted(list []string, p string) []string {
+	i, found := slices.BinarySearch(list, p)
+	if found {
+		return list
+	}
+	return slices.Insert(list, i, p)
+}
+
+// removeKeyed removes p from m[key], and the key when it empties.
+func removeKeyed(m map[string][]string, key, p string) {
+	if key == "" {
+		return
+	}
+	list := m[key]
+	if i, found := slices.BinarySearch(list, p); found {
+		list = slices.Delete(list, i, i+1)
+	}
+	if len(list) == 0 {
+		delete(m, key)
+		return
+	}
+	m[key] = list
 }
 
 func (ix *Index) untagLocked(p string, old *entry) {
@@ -695,10 +768,14 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		}
 	}
 	in := make(map[string][]Edge)
+	inAtt := make(map[string][]string)
 	for _, e := range ix.notes {
 		for _, edge := range e.Out {
-			if edge.ToKind == NodeNote {
+			switch edge.ToKind {
+			case NodeNote:
 				in[edge.To] = append(in[edge.To], edge)
+			case NodeAttachment:
+				inAtt[edge.To] = append(inAtt[edge.To], e.Path)
 			}
 		}
 	}
@@ -706,6 +783,7 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		sortEdges(list)
 	}
 	ix.in = in
+	ix.inAtt = inAtt
 }
 
 type edgeKey struct {

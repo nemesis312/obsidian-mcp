@@ -15,9 +15,12 @@ import (
 const (
 	summaryBytes  = 200
 	maxTitleBytes = 256 // Meta.Title
-	maxKeyBytes   = 128 // Meta.Project, Type and Status
-	maxAliases    = 100
-	maxAliasBytes = 256
+	maxKeyBytes   = 128 // Meta.Project, Type, Status and Outcome
+	maxIDBytes    = 128 // Meta.ID (a memory id is 1 to 128 bytes)
+	// maxCorrectionBytes caps Meta.Correction.
+	maxCorrectionBytes = 500
+	maxAliases         = 100
+	maxAliasBytes      = 256
 	// MaxReadBytes is the most the index reads of one note when its source is
 	// a BoundedSource. A longer note is indexed from its first MaxReadBytes
 	// and flagged Partial.
@@ -37,6 +40,15 @@ type Meta struct {
 	// to 128 bytes. A string is trimmed; an integer, a float or a boolean is
 	// its text; a list, a map and null are empty.
 	Project, Type, Status string
+	// ID is the frontmatter "id" (a memory's identity), cleaned and cut to 128
+	// bytes. Outcome is the frontmatter "outcome" (useful, corrected,
+	// dead_end), cleaned and cut to 128 bytes. Correction is the frontmatter
+	// "correction", cleaned and cut to 500 bytes. A number or a boolean is its
+	// text; a list, a map and null are empty, as for Project.
+	ID, Outcome, Correction string
+	// Memory is true when the note has both a project and a type: such a note
+	// is a memory wherever it is filed.
+	Memory bool
 	// Tags are the note's distinct tags, frontmatter first (markdown.NoteTags),
 	// at most markdown.MaxNoteTags of them and only those the vault-wide tag
 	// cap (MaxIndexedTags) still had room for. The slice is the caller's copy.
@@ -63,6 +75,10 @@ type Meta struct {
 // metaKeys holds the folded forms the filters compare, computed once.
 type metaKeys struct {
 	path, project, typ, status string
+	// id and outcome are the folded ID and Outcome. triple is project, type
+	// and title folded and joined, set only for a memory with no ID (the
+	// notes ByTriple finds).
+	id, outcome, triple string
 }
 
 // BoundedSource is a Source that can read the start of a note. The index uses
@@ -103,7 +119,12 @@ func prepare(p, content string, readPartial bool) *entry {
 		Type:    fmString(fm, "type", maxKeyBytes),
 		Status:  fmString(fm, "status", maxKeyBytes),
 		Updated: parseUpdated(fm["updated"]),
+
+		ID:         fmString(fm, "id", maxIDBytes),
+		Outcome:    fmString(fm, "outcome", maxKeyBytes),
+		Correction: fmString(fm, "correction", maxCorrectionBytes),
 	}
+	m.Memory = m.Project != "" && m.Type != ""
 	m.Title = fmString(fm, "title", maxTitleBytes)
 	if m.Title == "" {
 		m.Title = cleanText(firstH1(scan), maxTitleBytes)
@@ -140,7 +161,20 @@ func prepare(p, content string, readPartial bool) *entry {
 }
 
 func newMetaKeys(p string, m Meta) metaKeys {
-	return metaKeys{path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status)}
+	k := metaKeys{
+		path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status),
+		id: markdown.Key(m.ID), outcome: markdown.Key(m.Outcome),
+	}
+	if m.Memory && m.ID == "" {
+		k.triple = tripleKey(k.project, k.typ, markdown.Key(m.Title))
+	}
+	return k
+}
+
+// tripleKey joins a folded project, type and title. A NUL cannot occur in
+// them (cleanText drops control characters), so no two triples share a key.
+func tripleKey(project, typ, title string) string {
+	return project + "\x00" + typ + "\x00" + title
 }
 
 // fileTitle is the file name of p without a ".md" extension of any case.

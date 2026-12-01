@@ -198,10 +198,7 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 	})
 }
 
-func filterEmpty(f index.Filter) bool {
-	return f.Folder == "" && f.Project == "" && f.Type == "" && f.Status == "" &&
-		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero()
-}
+func filterEmpty(f index.Filter) bool { return f.IsZero() }
 
 func formatHit(c *clipper, h vault.SearchHitOut) searchHit {
 	path, tooLong := c.path(h.Path)
