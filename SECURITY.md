@@ -21,6 +21,14 @@ obsidian-mcp is a local MCP server with filesystem access limited to a single va
 - The server communicates over stdio and opens no network listener.
 - The server does not execute note contents.
 
+The read-only setting is trusted configuration, not a per-agent permission. Whoever starts the server chooses the folders; an agent connected to the server cannot change them, and every agent connected to one server gets the same list. Three things it does not detect:
+
+- Hard links. A file inside a read-only folder that is hard-linked to a note outside it is not recognized: the check compares folders, not the identity of files, so a write through the name outside the folder is allowed. Writes replace the file by rename, so the name inside the folder keeps its old bytes, but the two names stop being one file.
+- A path changed by another process. If another program renames, swaps or re-links folders while a write is running, the write can land in a read-only folder (see the next paragraph).
+- A file system that ignores the lock. The cross-process write lock is advisory and unreliable on NFS and SMB, so a second server process on such a share can write at the same time as the first.
+
+Reading is not restricted: notes in a read-only folder stay readable, indexed and searchable. The memory root cannot overlap a read-only folder, so `save_memory` and `materialize_lessons` never need to write there. `save_memory` with `supersedes` reports a target inside a read-only folder instead of changing it, and `move_note` and `rename_tag` skip read-only notes and list them.
+
 Known limitation (race with a local actor): the read-only check and the write are not one atomic step on any file system. A process that already has write access to the vault and renames or swaps folders at exactly the right moment can still make a write land in a read-only folder, in two ways. A folder moved into a read-only folder after the pinned parent was opened is detected after the write and rolled back, but the rollback is best effort and the window exists. Directories created for a new note (`MkdirAll`) cannot be pinned and may be created in a read-only folder when a symlink is swapped in during that window; they are not removed. Read-only folders protect notes from this server, not from other programs that can write to the vault.
 
 Out of scope: anything the MCP client or the connected AI model does with data it legitimately reads from the vault, and access to files outside the vault granted by other tools on your machine. Note that the server can modify and delete notes in the vault by design; keep backups or use version control.
