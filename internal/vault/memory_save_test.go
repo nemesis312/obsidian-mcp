@@ -162,6 +162,27 @@ func TestSaveCreatesThenUpdates(t *testing.T) {
 	}
 }
 
+func TestSaveRetryOfCreateIsUnchanged(t *testing.T) {
+	v := newMemVault(t)
+	content := "## Heading\ntext\n```go\nopen"
+	r := SaveRequest{Project: "obs", Title: "Retry", Type: "source", Content: content, DerivedFrom: []string{"Src"}, Related: []string{"Rel"}}
+	a := v.save(t, r)
+	before := v.raw(t, a.Path)
+	v.now = t0.Add(time.Hour)
+	if b := v.save(t, r); b.Action != "unchanged" || b.Version != a.Version || v.raw(t, a.Path) != before {
+		t.Fatalf("retry: %+v", b)
+	}
+	// Different content is an entry; once ## Updates exists only its last entry counts.
+	r.Content = "second"
+	if b := v.save(t, r); b.Action != "updated" {
+		t.Fatalf("new content: %+v", b)
+	}
+	r.Content = content
+	if b := v.save(t, r); b.Action != "updated" {
+		t.Errorf("the create's text after another entry is a new entry: %+v", b)
+	}
+}
+
 func TestSaveIdentity(t *testing.T) {
 	base := SaveRequest{Project: "obs", Title: "Cafe", Type: "decision", Content: "one"}
 
@@ -193,11 +214,8 @@ func TestSaveIdentity(t *testing.T) {
 			r    SaveRequest
 			path string
 		}{{other, b.Path}, {base, a.Path}} {
-			if got := v.save(t, c.r); got.Action != "updated" || got.Path != c.path {
-				t.Errorf("repeat of %q: %+v", c.r.Title, got)
-			}
 			if got := v.save(t, c.r); got.Action != "unchanged" || got.Path != c.path {
-				t.Errorf("second repeat of %q: %+v", c.r.Title, got)
+				t.Errorf("repeat of %q: %+v", c.r.Title, got)
 			}
 		}
 	})
@@ -214,11 +232,8 @@ func TestSaveIdentity(t *testing.T) {
 		if v.raw(t, "notes/else.md") != human {
 			t.Error("the other note changed")
 		}
-		if c := v.save(t, base); c.Action != "updated" || c.Path != b.Path || countMd(t, v.Vault) != 2 {
+		if c := v.save(t, base); c.Action != "unchanged" || c.Path != b.Path || countMd(t, v.Vault) != 2 {
 			t.Errorf("second save: %+v", c)
-		}
-		if c := v.save(t, base); c.Action != "unchanged" || c.Path != b.Path {
-			t.Errorf("third save: %+v", c)
 		}
 	})
 
@@ -420,11 +435,10 @@ func TestSaveSupersedes(t *testing.T) {
 		if len(res.Superseded) != 1 || statusOf(t, v.Vault, old.Path) != "superseded" || countMd(t, v.Vault) != 2 {
 			t.Fatalf("retry: %+v", res)
 		}
-		// The create wrote the content into the body, not into ## Updates, so
-		// the retry's identical content is an entry (repeat detection looks at
-		// the last entry only); the second retry is a no-op.
-		if again := v.save(t, r); again.Action != "unchanged" || len(again.Superseded) != 1 {
-			t.Errorf("second retry: %+v", again)
+		// The body written at create counts as the entry: the retry added no
+		// text, and the note was not rewritten.
+		if res.Action != "unchanged" || strings.Contains(v.raw(t, res.Path), "## Updates") {
+			t.Errorf("retry: %+v\n%s", res, v.raw(t, res.Path))
 		}
 	})
 

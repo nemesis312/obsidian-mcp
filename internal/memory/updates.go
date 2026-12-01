@@ -100,6 +100,35 @@ func RepeatsLastEntry(body, text string) bool {
 	return last >= 0 && strings.TrimSpace(body[last:r[1]]) == want
 }
 
+// RepeatsBody reports whether text is the content a create wrote into the
+// body of a memory that has no "## Updates" section yet: it makes an
+// identical retry of a create unchanged. The body is read without the
+// "Derived from:" line and the "## Related" section a create adds, and both
+// sides go through entryText, the normalization RepeatsLastEntry uses. Once
+// "## Updates" exists it is always false: only the last entry counts then.
+// A body a human edited does not match.
+func RepeatsBody(body, text string) bool {
+	want := entryText(text)
+	if want == "" {
+		return false
+	}
+	body = strings.ReplaceAll(loneCRToLF(body), "\r\n", "\n")
+	if secs, _ := sectionRanges(body, updatesHeading); len(secs) > 0 {
+		return false
+	}
+	if secs, _ := sectionRanges(body, relatedHeading); len(secs) > 0 {
+		body = body[:strings.LastIndexByte(body[:secs[0][0]-1], '\n')+1]
+	}
+	if rest, ok := strings.CutPrefix(strings.TrimLeft(body, "\n"), "Derived from: "); ok {
+		if _, after, found := strings.Cut(rest, "\n\n"); found {
+			body = after
+		} else {
+			body = ""
+		}
+	}
+	return entryText(body) == want
+}
+
 // isEntryDelimiter reports whether line is "### <timestamp>" as the server
 // writes it. Only these lines split entries, so a "###" heading inside the
 // text of an entry does not.

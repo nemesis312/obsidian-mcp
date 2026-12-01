@@ -377,7 +377,7 @@ func PlanUpdate(s Save, existing string, fm map[string]any, now time.Time) (Plan
 			newBody = "\n" + newBody // keep the blank line after the frontmatter
 		}
 	} else {
-		if text := strings.TrimSpace(s.Content); text != "" && !RepeatsLastEntry(body, text) {
+		if text := strings.TrimSpace(s.Content); text != "" && !RepeatsLastEntry(body, text) && !RepeatsBody(body, text) {
 			p.BodyAdd = UpdatesEntry(now, text)
 			newBody = appendUpdate(newBody, p.BodyAdd)
 		}
