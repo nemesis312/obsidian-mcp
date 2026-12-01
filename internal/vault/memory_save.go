@@ -156,7 +156,7 @@ func (v *Vault) SaveMemory(ctx context.Context, r SaveRequest, expected string) 
 // that resolves to p alone, else its path without the extension.
 func (v *Vault) linkName(p string) string {
 	if ix := v.idx.Load(); ix != nil {
-		return spellingOf(ix, p)
+		return spellingOf(ix, p, "")
 	}
 	return strings.TrimSuffix(p, path.Ext(p))
 }
@@ -221,7 +221,15 @@ func (v *Vault) saveLocked(ctx context.Context, r SaveRequest, expected string) 
 	if match == "" && r.ReplaceBody {
 		return res, nil, errors.New("replace_body changes an existing memory and none matches; save without replace_body to create it")
 	}
-	targets := v.spellLinks(ix, &r, &res)
+	// The note's own path, so that a bare link name that the note itself
+	// will answer to is not written (the tie-break would point the link back
+	// at the note). A new note's path is planned here; a clash suffix only
+	// changes its name, which the path form covers anyway.
+	self := match
+	if self == "" {
+		self, _, _ = memory.PlanCreate(r, now)
+	}
+	targets := v.spellLinks(ix, &r, &res, self)
 
 	notePath := match
 	if match == "" {
@@ -347,8 +355,9 @@ func listPaths(paths []string) string {
 // spellLinks rewrites the link targets of r the way the server writes them
 // (the bare name when one note answers to it, the path without ".md" when
 // not), names ghosts in res.Notes, and returns the resolved supersedes
-// targets.
-func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult) []supTarget {
+// targets. self is the path of the note being saved (existing or planned): a
+// bare name is used only when it resolves to the target alone, counting self.
+func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult, self string) []supTarget {
 	spell := func(list []string, name string) []supTarget {
 		out := make([]supTarget, 0, len(list))
 		for i, raw := range list {
@@ -374,7 +383,7 @@ func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult) []s
 				st.why = "that is a file, not a memory"
 			case a.Status == links.Resolved:
 				st.path = a.Path
-				list[i] = spellingOf(ix, a.Path)
+				list[i] = spellingOf(ix, a.Path, self)
 			case a.Status == links.Ambiguous:
 				st.why = fmt.Sprintf("the name matches %d notes (%s); pass a path", len(a.Candidates), listPaths(a.Candidates))
 				list[i] = t
@@ -397,10 +406,13 @@ func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult) []s
 }
 
 // spellingOf is the link text for note p: its name when that resolves to p
-// alone, else its path without the extension.
-func spellingOf(ix *index.Index, p string) string {
+// alone (the note self, which may not exist yet, counted too), else its path
+// without the extension.
+func spellingOf(ix *index.Index, p, self string) string {
 	base := strings.TrimSuffix(path.Base(p), path.Ext(p))
-	if a := ix.Address(base); a.Status == links.Resolved && a.Path == p {
+	selfBase := strings.TrimSuffix(path.Base(self), path.Ext(self))
+	clashesWithSelf := self != "" && self != p && markdown.Key(selfBase) == markdown.Key(base)
+	if a := ix.Address(base); a.Status == links.Resolved && a.Path == p && !clashesWithSelf {
 		return base
 	}
 	return strings.TrimSuffix(p, path.Ext(p))

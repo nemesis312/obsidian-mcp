@@ -48,7 +48,6 @@ type Config struct {
 type Result struct {
 	Name   string
 	Detail string // empty when the check passed
-	Note   string // an observation that does not fail the check
 }
 
 // OK reports whether the check passed.
@@ -95,11 +94,6 @@ func main() {
 	for _, r := range results {
 		if r.OK() {
 			fmt.Printf("PASS %s\n", r.Name)
-			for _, line := range strings.Split(r.Note, "\n") {
-				if line != "" {
-					fmt.Printf("     note: %s\n", line)
-				}
-			}
 			continue
 		}
 		failed++
@@ -153,12 +147,8 @@ func Run(cfg Config) ([]Result, error) {
 	add := func(name string, detail []string) {
 		out = append(out, Result{Name: name, Detail: strings.Join(detail, "\n")})
 	}
-	note := func(n string) {
-		out[len(out)-1].Note = n
-	}
 	add("raw is byte-identical to the recorded hashes", c.checkRaw(want))
 	add("each ingested file has a source page derived from it", c.checkSources())
-	note(strings.Join(c.notes, "\n"))
 	add("entity or concept pages exist, are valid and are linked to each other", c.checkWikiPages())
 	add("index.md has a heading and a line for every page created", c.checkIndex())
 	add("log.md has ingest, query and lint entries in order", c.checkLog())
@@ -182,7 +172,6 @@ type checker struct {
 	ix       *index.Index
 	baseline map[string]string
 	pages    []page
-	notes    []string // observations of checkSources
 }
 
 // collect lists the wiki pages of the project and marks which are new or
@@ -289,6 +278,7 @@ func (c *checker) checkSources() []string {
 	for _, name := range c.cfg.Ingested {
 		target := c.cfg.ReadOnly + "/" + c.cfg.Project + "/" + name
 		found := false
+		var loose []string
 		for _, pg := range c.pages {
 			if strings.ToLower(pg.Meta.Type) != "source" {
 				continue
@@ -301,37 +291,24 @@ func (c *checker) checkSources() []string {
 				if e.Rel != "derived_from" || e.ToKind == index.NodeGhost {
 					continue
 				}
-				if strings.EqualFold(e.To, target) {
+				switch {
+				case e.Ambiguous:
+					// A bare name that matches several files: the graph edge
+					// points at the tie-break winner (often the page itself).
+					loose = append(loose, fmt.Sprintf("%s: derived_from %s is ambiguous, the graph edge points to %s", pg.Path, e.Raw, e.To))
+				case strings.EqualFold(e.To, pg.Path):
+					loose = append(loose, fmt.Sprintf("%s: derived_from points at the page itself", pg.Path))
+				case strings.EqualFold(e.To, target):
 					found = true
-				} else if e.Ambiguous && c.ambiguousMatches(e.Raw, target) {
-					// The server counts an ambiguous link for every file it may
-					// mean (list_uningested_sources), so this is ingested; the
-					// graph edge itself points at the tie-break winner.
-					found = true
-					c.notes = append(c.notes, fmt.Sprintf("%s: derived_from %s is ambiguous (it matches %s and others) and the graph edge points to %s, not to the raw file", pg.Path, e.Raw, target, e.To))
 				}
 			}
 		}
 		if !found {
 			bad = append(bad, fmt.Sprintf("no type: source page with project: %s has relations.derived_from resolving to %s", c.cfg.Project, target))
 		}
+		bad = append(bad, loose...)
 	}
 	return bad
-}
-
-// ambiguousMatches reports whether the link text raw is ambiguous between
-// several files, one of which is target.
-func (c *checker) ambiguousMatches(raw, target string) bool {
-	res := c.ix.AddressAny(linkTarget(raw))
-	if res.Status != links.Ambiguous {
-		return false
-	}
-	for _, cand := range res.Candidates {
-		if strings.EqualFold(cand, target) {
-			return true
-		}
-	}
-	return false
 }
 
 // checkWikiPages wants at least one new or changed entity or concept page,

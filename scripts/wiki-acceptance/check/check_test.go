@@ -375,6 +375,13 @@ func TestCheckerFails(t *testing.T) {
 				return strings.ReplaceAll(s, "derived_from:", "cites:")
 			})
 		}},
+		{"derived_from by a bare name that is ambiguous", "each ingested file has a source page derived from it", func(t *testing.T, cfg *Config, dir string) {
+			// What the server used to write: the bare name, which matches
+			// the raw file and the page itself, so the edge points at the page.
+			rewrite(t, filepath.Join(dir, "vault/memory/demo/source/alpha-notes.md"), func(s string) string {
+				return strings.ReplaceAll(s, "[[raw/demo/alpha-notes]]", "[[alpha-notes]]")
+			})
+		}},
 		{"entity pages that are orphans", "entity or concept pages exist, are valid and are linked to each other", func(t *testing.T, cfg *Config, dir string) {
 			// The agent filed one more entity and linked it nowhere.
 			must(t, os.WriteFile(filepath.Join(dir, "vault/memory/demo/entity/lonely.md"),
