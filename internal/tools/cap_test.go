@@ -109,6 +109,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
 	}
+	calls10k = append(calls10k, capMemoryCalls...)
 	callsAdv := []capCall{
 		{tool: "search_notes", args: map[string]any{"query": "spoke see hubnote"}},
 		{tool: "search_notes", args: map[string]any{"query": "distinct tokens tk1"}},
@@ -230,10 +231,11 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		}
 		check(ew, "rename_tag", map[string]any{"old_tag": renamed, "new_tag": renamed + "-renamed"})
 		check(ew, "delete_note", map[string]any{"path": scratch, "expected_version": ew.versionOf(scratch)})
+		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 30 {
-		t.Errorf("%d tools registered, want 30: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != 34 {
+		t.Errorf("%d tools registered, want 34: %v", len(f), f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {

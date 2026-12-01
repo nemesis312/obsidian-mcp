@@ -101,6 +101,10 @@ func readOnlyCases() map[string][]map[string]any {
 			{"path": "b.md", "new_path": "raw/b.md", "dry_run": true},
 			{"path": "raw/a.md", "new_path": "raw/A.md"},
 		},
+		// The memory root cannot be set inside a read-only folder, so the way in
+		// is a symlink (see readOnlySetups).
+		"save_memory":         {{"project": "p", "type": "decision", "title": "t", "content": "x"}},
+		"materialize_lessons": {{"project": "p"}},
 		// Every note holding the tag is inside the folder, so the rename
 		// writes nothing; it reports the skipped notes (see
 		// TestRenameTagSkipsReadOnlyTool), which is its refusal.
@@ -111,13 +115,22 @@ func readOnlyCases() map[string][]map[string]any {
 // error: rename_tag skips the notes (TestRenameTagSkipsReadOnlyTool).
 var reportsInsteadOfRefusing = map[string]bool{"rename_tag": true}
 
-// laterTools are write tools of later tasks of the plan (save_memory in
-// task 10, materialize_lessons in task 8): their cases run once they are
-// registered.
-func laterCases() map[string][]map[string]any {
-	return map[string][]map[string]any{
-		"save_memory":         {{"project": "p", "type": "decision", "title": "t", "content": "x"}},
-		"materialize_lessons": {{"project": "p"}},
+// laterCases are write tools of later tasks of the plan whose cases run once
+// they are registered. None is pending now.
+func laterCases() map[string][]map[string]any { return map[string][]map[string]any{} }
+
+// readOnlySetups prepare the vault of a case. The memory root may not sit
+// inside a read-only folder, so the only way a memory write lands in one is a
+// symlink: memory points into raw, and the check must follow it.
+var readOnlySetups = map[string]func(t *testing.T, e *env){
+	"save_memory":         memoryLinkedIntoRaw,
+	"materialize_lessons": memoryLinkedIntoRaw,
+}
+
+func memoryLinkedIntoRaw(t *testing.T, e *env) {
+	t.Helper()
+	if err := os.Symlink(filepath.Join(e.root, "raw"), filepath.Join(e.root, "memory")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
 	}
 }
 
@@ -147,6 +160,9 @@ func TestEveryWriteToolRefusedInReadOnly(t *testing.T) {
 		for i, args := range list {
 			t.Run(fmt.Sprintf("%s/%d", name, i), func(t *testing.T) {
 				e := newROEnv(t, []string{"raw"})
+				if setup := readOnlySetups[name]; setup != nil {
+					setup(t, e)
+				}
 				before := treeHash(t, e.root)
 				out, isErr := e.call(name, args)
 				if !isErr {

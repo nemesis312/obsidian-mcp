@@ -75,14 +75,17 @@ var snippetReasons = map[string]string{
 	vault.ReasonDateOrder:    "no query words, so there is no passage to show; this is the start of the note",
 }
 
-func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
+// searchParams are the parameters of search_notes and search_memory.
+func searchParams() []param {
 	params := []param{
 		strParam("query", "Words to search for. Up to 16 distinct words and 512 bytes are used. Punctuation separates words; there are no operators, quotes or wildcards. Leave empty to list the notes that pass the filters, newest first."),
 		enumParam("match", "any ranks notes that contain at least one word; all keeps only notes that contain every word.", "any", "any", "all"),
 	}
 	params = append(params, filterParams("folder", "project", "type", "status", "tags", "since", "until")...)
-	params = append(params, limitParam(searchDefaultLimit, searchMaxLimit), cursorParam())
+	return append(params, limitParam(searchDefaultLimit, searchMaxLimit), cursorParam())
+}
 
+func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("search_notes",
 		"Search notes by keywords and return the best matches first, each with a short snippet. "+
 			"Returns at most 10 results by default and 50 at most (limit). "+
@@ -95,8 +98,15 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
-		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		searchParams()...,
+	).add(s, searchHandler(v, false))
+}
+
+// searchHandler is the handler of search_notes (memory false) and of
+// search_memory (memory true: the tool's filter holds only memory notes, and
+// no query and no filter lists the newest memories).
+func searchHandler(v *vault.Vault, memory bool) func(ctx context.Context, a *args) *mcp.CallToolResult {
+	return func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -106,10 +116,14 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 		}
 		f := a.Filter()
 		query := a.Str("query")
-		if query == "" && filterEmpty(f) {
+		if !memory && query == "" && filterEmpty(f) {
 			return errorResult("Give query (words to search for) or at least one filter: folder, project, type, status, tags, since or until.")
 		}
-		page, err := v.Search(ctx, vault.SearchRequest{
+		search := v.Search
+		if memory {
+			search = v.SearchMemory
+		}
+		page, err := search(ctx, vault.SearchRequest{
 			Query: query, All: a.Enum("match") == "all", Filter: f,
 			Limit: a.Int("limit"), Offset: cur.Off,
 		})
@@ -195,7 +209,7 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			Total: page.Total, Returned: len(hits), Limit: page.Limit, Results: hits,
 			Truncated: hasMore || page.PagingLimited, NextCursor: next0, Notes: n,
 		})
-	})
+	}
 }
 
 func filterEmpty(f index.Filter) bool { return f.IsZero() }

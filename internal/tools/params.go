@@ -687,7 +687,7 @@ func (a *args) Notes() Notes { return a.notes.Copy() }
 // declared (see filterParams). The vault checks it (Normalize) and answers an
 // invalid one with an error that says what is wrong.
 func (a *args) Filter() index.Filter {
-	var f index.Filter
+	f := index.Filter{Memory: a.def.memory}
 	has := func(n string) bool { _, ok := a.vals[n]; return ok }
 	if has("folder") {
 		f.Folder = a.Str("folder")
@@ -719,6 +719,9 @@ func (a *args) Filter() index.Filter {
 // a default sent explicitly) have the same fingerprint.
 func (a *args) fingerprint() string {
 	parts := []string{a.def.name}
+	if a.def.memory {
+		parts = append(parts, "memory=true")
+	}
 	for _, p := range a.def.params {
 		if !p.fingerprinted() {
 			continue

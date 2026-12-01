@@ -278,6 +278,7 @@ type toolDef struct {
 	hintText    string
 	hintNeeds   []string
 	ro          roMode
+	memory      bool
 }
 
 // hint sets what the over-cap message says when this tool has no parameter that
@@ -299,6 +300,15 @@ func newTool(name, desc string, ps []param) *toolDef {
 		}
 		d.byName[p.name] = i
 	}
+	return d
+}
+
+// memoryScope marks a tool that searches memory notes only. The mark is part
+// of its filter (args.Filter sets index.Filter.Memory) and of the fingerprint
+// of its cursors, so a cursor of a memory search is never valid for a search of
+// the whole vault, whatever the other arguments.
+func (d *toolDef) memoryScope() *toolDef {
+	d.memory = true
 	return d
 }
 
