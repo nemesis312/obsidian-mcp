@@ -92,7 +92,11 @@ func (v *Vault) addressForWrite(arg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := v.resolveNote(rel); err != nil {
+	safe, err := v.resolveNote(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := v.checkWritableResolved(rel, safe); err != nil {
 		return "", err
 	}
 	return rel, nil
@@ -114,6 +118,10 @@ func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) 
 			return NoteSnapshot{}, err
 		}
 		defer unlock()
+		// The folder may have been retargeted while this call waited.
+		if err := v.checkWritable(rel); err != nil {
+			return NoteSnapshot{}, err
+		}
 		current, err := v.ReadNote(rel)
 		if err != nil {
 			return NoteSnapshot{}, notFoundAs(arg, err)
@@ -175,6 +183,11 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 	if !ok {
 		return NoteSnapshot{}, errInvalid
 	}
+	// Before anything is built or created: no directory is made for a
+	// refused note.
+	if err := v.checkWritable(out); err != nil {
+		return NoteSnapshot{}, err
+	}
 
 	if len(frontmatter) > 0 {
 		content, err = markdown.UpdateFrontmatter(content, frontmatter)
@@ -200,6 +213,9 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 		// retargeted while this call waited.
 		safePath, err := v.resolveNote(norm)
 		if err != nil {
+			return err
+		}
+		if err := v.checkWritableResolved(out, safePath); err != nil {
 			return err
 		}
 		target, err := v.rootRel(safePath)
@@ -303,7 +319,11 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := v.resolveNote(rel); err != nil {
+	safe, err := v.resolveNote(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := v.checkWritableResolved(rel, safe); err != nil {
 		return "", err
 	}
 	if expected == "" {
@@ -321,6 +341,10 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 			return err
 		}
 		defer unlock()
+		// The folder may have been retargeted while this call waited.
+		if err := v.checkWritable(rel); err != nil {
+			return err
+		}
 		current, err := v.ReadNote(rel)
 		if err != nil {
 			return notFoundAs(arg, err)
@@ -333,6 +357,9 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 		// this call waited (a symlink may have been retargeted).
 		safePath, err := v.resolveNote(rel)
 		if err != nil {
+			return err
+		}
+		if err := v.checkWritableResolved(rel, safePath); err != nil {
 			return err
 		}
 		target, err := v.rootRel(safePath)

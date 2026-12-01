@@ -22,9 +22,16 @@ type Vault struct {
 	// serializes Build attempts; a failed attempt is not remembered.
 	idxMu sync.Mutex
 	idx   atomic.Pointer[index.Index]
+
+	// readOnly are the folders no write method may change (see
+	// WithReadOnlyFolders); empty by default. optErr is an invalid option,
+	// reported by New.
+	readOnly []roFolder
+	optErr   error
 }
 
-func New(root string) (*Vault, error) {
+// New opens the vault at root. With no option it behaves as it always did.
+func New(root string, opts ...Option) (*Vault, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, fmt.Errorf("invalid vault path: %w", err)
@@ -35,12 +42,19 @@ func New(root string) (*Vault, error) {
 		return nil, fmt.Errorf("invalid vault path: %w", err)
 	}
 
-	return &Vault{
+	v := &Vault{
 		root:     resolved,
 		rawRoot:  absRoot,
 		security: NewSecurityLayer(resolved),
 		guard:    newWriteGuard(resolved, defaultLockTimeout),
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(v)
+	}
+	if v.optErr != nil {
+		return nil, v.optErr
+	}
+	return v, nil
 }
 
 func (v *Vault) Root() string {

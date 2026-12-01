@@ -92,6 +92,7 @@ const (
 	CodePathName      = "path_name_not_allowed"
 	CodePathProtected = "path_protected"
 	CodePathNotNote   = "path_not_markdown"
+	CodePathReadOnly  = "path_read_only"
 )
 
 // PathViolation is a refusal of a path by the security layer. Its text is

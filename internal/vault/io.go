@@ -668,6 +668,15 @@ func (v *Vault) writeNoteLocked(path, content string) error {
 	if err != nil {
 		return err
 	}
+	// The last line of defence for any caller that forgot to check: before
+	// a directory is made or a byte written.
+	lex, ok := v.noteRel(norm)
+	if !ok {
+		return errInvalid
+	}
+	if err := v.checkWritableResolved(lex, safePath); err != nil {
+		return err
+	}
 
 	rel, err := v.rootRel(safePath)
 	if err != nil {

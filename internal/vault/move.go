@@ -582,6 +582,14 @@ func (p *movePlan) result(dryRun bool) MoveResult {
 // It takes no context: once the note is written, the linkers must follow.
 // It returns the result and the linkers written.
 func (v *Vault) applyMove(r *os.Root, p *movePlan) (MoveResult, []string, error) {
+	// The last line of defence: nothing is written when the source or the
+	// destination is read-only. Task 3 adds the plan-time refusal and the
+	// skipped_read_only report; this keeps the writers closed until then.
+	for _, rel := range []string{p.src, p.dst} {
+		if err := v.checkWritable(rel); err != nil {
+			return MoveResult{}, nil, err
+		}
+	}
 	res := p.result(false)
 	beforeWrite(p.dstRel)
 	data := []byte(p.content)
@@ -631,6 +639,9 @@ func (v *Vault) applyMove(r *os.Root, p *movePlan) (MoveResult, []string, error)
 func (v *Vault) writeLinker(r *os.Root, l plannedNote) error {
 	safe, err := v.resolveNote(l.path)
 	if err != nil {
+		return err
+	}
+	if err := v.checkWritableResolved(l.path, safe); err != nil {
 		return err
 	}
 	rel, err := v.rootRel(safe)
