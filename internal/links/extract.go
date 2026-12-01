@@ -36,8 +36,18 @@ var schemeRe = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
 // Extract returns the links in content in source order. It scans the whole
 // content, frontmatter included, and ignores fenced code and inline code.
 func Extract(content string) []Ref {
-	masked := markdown.MaskCode(content)
 	var refs []Ref
+	Scan(content, func(r Ref) { refs = append(refs, r) })
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].Offset < refs[j].Offset })
+	return refs
+}
+
+// Scan calls fn for every link Extract would return, without keeping them,
+// so a caller can drop repeats as they come. Wikilinks and embeds come first
+// in source order, then markdown links in source order; sort by Offset for
+// the order Extract gives.
+func Scan(content string, fn func(Ref)) {
+	masked := markdown.MaskCode(content)
 
 	scanWikilinks(masked, func(start, end int, embed bool, inner string) {
 		ref, ok := parseWikilink(inner)
@@ -50,7 +60,7 @@ func Extract(content string) []Ref {
 		}
 		ref.Raw = content[start:end]
 		ref.Offset = start
-		refs = append(refs, ref)
+		fn(ref)
 	})
 
 	scanMarkdownLinks(masked, func(start, end int, text, dest string) {
@@ -61,11 +71,8 @@ func Extract(content string) []Ref {
 		ref.Kind = KindMarkdown
 		ref.Raw = content[start:end]
 		ref.Offset = start
-		refs = append(refs, ref)
+		fn(ref)
 	})
-
-	sort.SliceStable(refs, func(i, j int) bool { return refs[i].Offset < refs[j].Offset })
-	return refs
 }
 
 // parseWikilink parses the text between [[ and ]]. The pipe may be escaped as

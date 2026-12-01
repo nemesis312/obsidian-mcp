@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 func TestMaskCode(t *testing.T) {
@@ -62,7 +63,7 @@ func TestMaskCodeDistinctRunsLinear(t *testing.T) {
 	in := distinctRuns(4 << 20)
 	start := time.Now()
 	got := markdown.MaskCode(in)
-	if d := time.Since(start); d > time.Second {
+	if d := time.Since(start); d > testvault.Scale(time.Second) {
 		t.Fatalf("MaskCode on 4 MB of distinct backtick runs took %v, want under 1s", d)
 	}
 	if got != in {

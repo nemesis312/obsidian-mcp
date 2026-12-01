@@ -1166,3 +1166,36 @@ func TestRequestedLeaf(t *testing.T) {
 		}
 	}
 }
+
+func TestMoveRewritesRelationLinks(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "sub/Old.md", "old note\n")
+	linker := "---\nrelations:\n  supersedes: \"[[Old]]\"\n  see:\n    - \"[a](sub/Old.md)\"\n---\nBody [[Old]].\n"
+	writeRaw(t, v, "L.md", linker)
+
+	if _, err := v.MoveNote(context.Background(), "sub/Old", "arch/New Name", "", false); err != nil {
+		t.Fatal(err)
+	}
+	want := "---\nrelations:\n  supersedes: \"[[New Name]]\"\n  see:\n    - \"[a](arch/New%20Name.md)\"\n---\nBody [[New Name]].\n"
+	if got, _ := v.ReadNote("L.md"); got != want {
+		t.Errorf("L.md =\n%q\nwant\n%q", got, want)
+	}
+
+	// The typed edges follow the move.
+	edges, err := v.GetOutgoingLinks("L.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rels := map[string]bool{}
+	for _, e := range edges {
+		if e.To != "arch/New Name.md" {
+			t.Errorf("edge %+v does not point at the moved note", e)
+		}
+		rels[e.Rel] = true
+	}
+	for _, r := range []string{"supersedes", "see", ""} {
+		if !rels[r] {
+			t.Errorf("no edge with Rel %q after the move: %+v", r, edges)
+		}
+	}
+}

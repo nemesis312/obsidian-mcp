@@ -47,17 +47,12 @@ func main() {
 	fmt.Fprintf(os.Stderr, "obsidian-mcp: using vault at %s\n", v.Root())
 
 	// 3. Create MCP server
-	s := server.NewMCPServer(
-		"obsidian-mcp",
-		version,
-		server.WithToolCapabilities(false),
-	)
+	// ServerOptions adds server.WithRecovery(): a panic in a handler is
+	// answered, not fatal. Every tool also sits behind the response-size guard.
+	s := server.NewMCPServer("obsidian-mcp", version, tools.ServerOptions()...)
 
-	// 4. Register all 22 tools
-	tools.RegisterReadTools(s, v)
-	tools.RegisterWriteTools(s, v)
-	tools.RegisterGraphTools(s, v)
-	tools.RegisterTagTools(s, v)
+	// 4. Register all 28 tools (the set of tools lives in the tools package)
+	tools.RegisterAll(s, v)
 
 	// 5. Serve via stdio
 	if err := server.ServeStdio(s); err != nil {

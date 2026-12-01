@@ -76,20 +76,44 @@ func (s *SecurityLayer) ValidatePath(targetPath string) (string, error) {
 	// 4. Reject protected segments, on both the lexical and the resolved path
 	// (so a symlink pointing into .obsidian is caught too).
 	if lex, err := filepath.Rel(s.root, absPath); err == nil && hasProtectedSegment(lex) {
-		return "", fmt.Errorf("path_violation: protected directory: %s", lex)
+		return "", errProtected
 	}
 	if hasProtectedSegment(relPath) {
-		return "", fmt.Errorf("path_violation: protected directory: %s", relPath)
+		return "", errProtected
 	}
 
 	return resolved, nil
 }
 
+// Codes of a PathViolation, for callers that branch on the kind of refusal.
+const (
+	CodePathOutside   = "path_outside_vault"
+	CodePathInvalid   = "path_invalid"
+	CodePathName      = "path_name_not_allowed"
+	CodePathProtected = "path_protected"
+	CodePathNotNote   = "path_not_markdown"
+)
+
+// PathViolation is a refusal of a path by the security layer. Its text is
+// plain: it names no path (neither the caller's nor the vault's), so it is
+// safe to show as it is. Code says which rule refused; match it with
+// errors.As, or compare the value with errors.Is.
+type PathViolation struct {
+	Code string
+	Msg  string
+}
+
+func (e *PathViolation) Error() string { return e.Msg }
+
 var (
-	errOutside = errors.New("path_violation: path is outside the vault")
-	errInvalid = errors.New("path_violation: invalid path")
+	errOutside = &PathViolation{CodePathOutside, "path is outside the vault"}
+	errInvalid = &PathViolation{CodePathInvalid, "invalid path"}
 	// errWindowsName rejects a segment Windows would read as another name.
-	errWindowsName = errors.New(`path_violation: name not allowed (a ':', a trailing '.' or space, or an 8.3 short name of a protected folder like "OBSIDI~1")`)
+	errWindowsName = &PathViolation{CodePathName, `name not allowed (a ':', a trailing '.' or space, or an 8.3 short name of a protected folder like "OBSIDI~1")`}
+	// errProtected rejects a path that goes through a protected folder.
+	errProtected = &PathViolation{CodePathProtected, "the path is in a protected folder (.git, .obsidian or .obsidian-mcp), which cannot be read or written"}
+	// errNotMarkdown rejects a note that is a link to another kind of file.
+	errNotMarkdown = &PathViolation{CodePathNotNote, "note resolves to a non-markdown file"}
 )
 
 // checkWindowsNames enables hasWindowsUnsafeSegment in ValidatePath.
@@ -194,7 +218,7 @@ func resolveExisting(p string) (string, error) {
 		return "", err
 	}
 	if _, lerr := os.Lstat(p); lerr == nil {
-		return "", fmt.Errorf("dangling symlink: %s", p)
+		return "", fmt.Errorf("dangling symlink: %s", errText(p))
 	}
 	parent := filepath.Dir(p)
 	if parent == p {

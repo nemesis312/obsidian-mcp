@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 func TestExtract(t *testing.T) {
@@ -82,7 +83,7 @@ func TestExtractRobust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 			refs := links.Extract(tc.in)
-			if d := time.Since(start); d > time.Second {
+			if d := time.Since(start); d > testvault.Scale(time.Second) {
 				t.Fatalf("took %v", d)
 			}
 			var got []string

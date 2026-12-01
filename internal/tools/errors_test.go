@@ -57,3 +57,23 @@ func TestToolErrorsNoAbsoluteRoot(t *testing.T) {
 		}
 	}
 }
+
+// A refused path gives a plain sentence: no "path_violation" code, no path the
+// caller did not write (a ".md" appended to "x") and no vault root.
+func TestPathRefusalsArePlain(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{".obsidian/x", ".git/config", "../outside"} {
+		text, isErr := e.call("get_note", map[string]any{"path": p})
+		if !isErr {
+			t.Errorf("get_note(%q): want an error, got %s", p, text)
+			continue
+		}
+		if strings.Contains(text, "path_violation") || strings.Contains(text, e.root) || strings.Contains(text, p+".md") {
+			t.Errorf("get_note(%q) = %q: not plain", p, text)
+		}
+	}
+	text, _ := e.call("get_note", map[string]any{"path": ".obsidian/x"})
+	if !strings.Contains(text, "protected folder") {
+		t.Errorf("a protected path should say so: %q", text)
+	}
+}

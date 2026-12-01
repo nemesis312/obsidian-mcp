@@ -286,3 +286,35 @@ func TestReadCanvasRequiresCanvas(t *testing.T) {
 		t.Error("ReadCanvas(via.canvas -> secret.json): want an error")
 	}
 }
+
+// A canvas over 4 MiB is refused from its size, without reading it; one at
+// the limit is not refused for its size.
+func TestReadCanvasSizeLimit(t *testing.T) {
+	v := newTestVault(t)
+	mk := func(name string, size int64) {
+		t.Helper()
+		f, err := os.Create(filepath.Join(v.Root(), name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString(`{"nodes":[],"edges":[]}`); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(size); err != nil { // sparse: fast
+			t.Fatal(err)
+		}
+		f.Close()
+	}
+	mk("over.canvas", MaxCanvasBytes+1)
+	_, err := v.ReadCanvas("over.canvas")
+	if err == nil || !strings.Contains(err.Error(), "too large") || !strings.Contains(err.Error(), "4 MiB") {
+		t.Fatalf("over the limit: err = %v", err)
+	}
+	if strings.Contains(err.Error(), v.Root()) {
+		t.Errorf("error leaks the root: %v", err)
+	}
+	mk("edge.canvas", MaxCanvasBytes)
+	if _, err := v.ReadCanvas("edge.canvas"); err != nil && strings.Contains(err.Error(), "too large") {
+		t.Errorf("at the limit must not be refused for size: %v", err)
+	}
+}

@@ -11,7 +11,7 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 )
 
-func writeRaw(t *testing.T, v *Vault, rel, content string) {
+func writeRaw(t testing.TB, v *Vault, rel, content string) {
 	t.Helper()
 	p := filepath.Join(v.Root(), filepath.FromSlash(rel))
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -433,7 +433,7 @@ func TestReadNoteSymlinkFlipAfterValidate(t *testing.T) {
 	}
 
 	dir := filepath.Join(v.Root(), "dir")
-	readNoteHook = func() {
+	readNoteHook.set(func() {
 		if err := os.Rename(dir, dir+"-old"); err != nil {
 			t.Error(err)
 			return
@@ -441,8 +441,8 @@ func TestReadNoteSymlinkFlipAfterValidate(t *testing.T) {
 		if err := os.Symlink(outside, dir); err != nil {
 			t.Error(err)
 		}
-	}
-	t.Cleanup(func() { readNoteHook = nil })
+	})
+	t.Cleanup(func() { readNoteHook.set(nil) })
 	got, err := v.ReadNote("dir/n.md")
 	if err == nil || strings.Contains(got, "SECRET") {
 		t.Fatalf("ReadNote after flip = %q, %v; want an error and no outside content", got, err)
@@ -472,16 +472,17 @@ func TestGraphByName(t *testing.T) {
 	if err != nil || len(out) != 1 || out[0].To != "A.md" {
 		t.Errorf("GetOutgoingLinks(deep note) = %+v, %v", out, err)
 	}
+	// A.md links Deep Note, so it is not an unlinked mention of it.
 	m, err := v.GetLinkedMentions("Deep Note")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(m, ",") != "A.md" {
-		t.Errorf("GetLinkedMentions(Deep Note) = %v, want [A.md]", m)
+	if len(m) != 0 {
+		t.Errorf("GetLinkedMentions(Deep Note) = %v, want none: A links it", m)
 	}
-	m, err = v.GetLinkedMentions("a")
-	if err != nil || strings.Join(m, ",") != "sub/Deep Note.md" {
-		t.Errorf("GetLinkedMentions(a) = %v, %v", m, err)
+	// A one-letter name has no searchable word: an error, not an empty list.
+	if _, err = v.GetLinkedMentions("a"); err == nil {
+		t.Error("GetLinkedMentions(a): want an error for a name with no searchable word")
 	}
 	if _, err := v.GetFrontmatter("Deep Note"); err != nil {
 		t.Errorf("GetFrontmatter(Deep Note): %v", err)

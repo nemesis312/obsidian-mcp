@@ -2,13 +2,34 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
+	"sort"
+	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
+
+// Every write tool is declared with newWriteTool, so it is strict: an unknown
+// or misspelt parameter is refused with nothing changed (never ignored while
+// the write goes ahead), a case or separator variant of a declared name is
+// honoured, and a guard parameter (expected_version, dry_run, mode) that is
+// sent null or empty is refused instead of falling back to "unguarded". Note
+// text is raw: byte for byte, so "" and "\n" are values.
+
+// maxWriteContentBytes is the longest note text one write call takes. The
+// vault itself has no limit, and a message of this size is far beyond what a
+// model sends in one call.
+const maxWriteContentBytes = 8 << 20
+
+// maxObjectBytes is the longest frontmatter object (as JSON text) a call takes.
+const maxObjectBytes = 1 << 20
 
 // RegisterWriteTools registers all write/modification tools
 func RegisterWriteTools(s *server.MCPServer, v *vault.Vault) {
@@ -21,391 +42,451 @@ func RegisterWriteTools(s *server.MCPServer, v *vault.Vault) {
 	registerDeleteNote(s, v)
 }
 
-// expectedVersion reads the optional expected_version argument.
-func expectedVersion(request mcp.CallToolRequest) (string, error) {
-	raw, ok := request.GetArguments()["expected_version"]
-	if !ok || raw == nil {
-		return "", nil
+// versionParam is the expected_version parameter of a write tool. It is a
+// guard: sent empty it is refused, never read as "no version check".
+func versionParam(desc string) param {
+	return strParam("expected_version", desc).guard().maxLen(256)
+}
+
+// contentParam is a raw (byte-exact) text parameter of a write tool.
+func contentParam(name, desc string) param {
+	return reqStrParam(name, desc).rawText().maxLen(maxWriteContentBytes)
+}
+
+// objectArg reads the object parameter name: the object, or nil when it was
+// not sent. The text is the object as JSON, which is also how a client that
+// sends nested values as strings sends it.
+func objectArg(a *args, name string) (map[string]any, error) {
+	text := a.Str(name)
+	if text == "" {
+		return nil, nil
 	}
-	str, ok := raw.(string)
+	bad := fmt.Errorf("%s must be an object of fields, or a JSON string that holds one. Nothing was changed", name)
+	dec := json.NewDecoder(strings.NewReader(text))
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil || m == nil {
+		return nil, bad
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, bad
+	}
+	return m, nil
+}
+
+// objectArgsAsText returns req with each object value of the named parameters
+// (found by exact name or by a case or separator variant) replaced by its JSON
+// text. A string or null is left alone. Any other value (an array, a number,
+// a boolean) becomes its JSON text too, so that it is refused as "must be an
+// object", not as "must be text".
+func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.CallToolRequest {
+	m, ok := req.Params.Arguments.(map[string]any)
 	if !ok {
-		return "", fmt.Errorf("expected_version must be a string")
+		return req
 	}
-	return str, nil
+	var out map[string]any
+	for k, val := range m {
+		switch val.(type) {
+		case nil, string:
+			continue // read as text: empty means not sent, other text is parsed as JSON
+		}
+		name := k
+		if _, declared := d.byName[k]; !declared {
+			alias, ok := d.alike(k)
+			if !ok {
+				continue
+			}
+			name = alias
+		}
+		if !slices.Contains(names, name) {
+			continue
+		}
+		b, err := json.Marshal(val)
+		if err != nil {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]any, len(m))
+			for k2, v2 := range m {
+				out[k2] = v2
+			}
+		}
+		out[k] = string(b)
+	}
+	if out != nil {
+		req.Params.Arguments = out
+	}
+	return req
+}
+
+// addCustom is toolDef.add for a tool with object parameters (named in
+// objects) and, optionally, a patch of its input schema. It does what add does
+// (the declared parameters are read and checked, an error carries the argument
+// notes, a result of a write tool always has notes) and, first, turns object
+// arguments into text. The schema lists each object parameter as an object.
+func (d *toolDef) addCustom(s *server.MCPServer, objects []string, patch func(in *mcp.ToolInputSchema), h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+	tool := d.mcpTool()
+	for _, name := range objects {
+		if p, ok := tool.InputSchema.Properties[name].(map[string]any); ok {
+			p["type"] = "object"
+		}
+	}
+	if patch != nil {
+		patch(&tool.InputSchema)
+	}
+	addToolWithHint(s, tool, capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		a, err := d.parse(objectArgsAsText(d, req, objects))
+		if err != nil {
+			return errorResult(withNotes(err.Error(), a)), nil
+		}
+		res := h(ctx, a)
+		if res == nil {
+			return nil, nil
+		}
+		if res.IsError {
+			return errorResult(withNotes(text0(res), a)), nil
+		}
+		return ensureNotes(res, a), nil
+	})
+}
+
+// requireInSchema lists the named parameters as required in the schema the
+// client sees, although the argument reader treats them as optional: the vault
+// refuses the call itself, after finding the note, with a sentence that says
+// how to get the version ("expected_version is required ...; read it with
+// get_note"), which is more useful than a generic "is required".
+func requireInSchema(names ...string) func(in *mcp.ToolInputSchema) {
+	return func(in *mcp.ToolInputSchema) { in.Required = append(in.Required, names...) }
+}
+
+// writeFailure is the error result of a failed write: "failed to <what>: <why>".
+func writeFailure(v *vault.Vault, what string, err error) *mcp.CallToolResult {
+	return toolError(v, fmt.Errorf("failed to %s: %w", what, err))
 }
 
 // writeResult is the result of a write that leaves a note behind.
-func writeResult(snap vault.NoteSnapshot) *mcp.CallToolResult {
+func writeResult(snap vault.NoteSnapshot, n Notes) *mcp.CallToolResult {
+	var c clipper
+	c.odd(snap.Path)
+	c.addNotes(&n)
 	return jsonResult(struct {
 		Success bool   `json:"success"`
 		Path    string `json:"path"`
 		Version string `json:"version"`
-	}{true, snap.Path, snap.Version})
+		Notes   Notes  `json:"notes"`
+	}{true, snap.Path, snap.Version, n})
 }
+
+const versionDesc = "The version from get_note (a text such as sha256:0123456789abcdef). "
 
 // create_note - Create a new note
 func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "create_note",
-		Description: "Create a new note with optional frontmatter",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": "Path for the new note (with or without .md), e.g. 'folder/note.md'. A leading \"/\" means the vault root.",
-				},
-				"content": map[string]interface{}{
-					"type":        "string",
-					"description": "Note content",
-				},
-				"frontmatter": map[string]interface{}{
-					"type":        "object",
-					"description": "Optional frontmatter fields",
-				},
-			},
-			Required: []string{"path", "content"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("create_note",
+		"Create a new note. It fails, with nothing changed, when the note already exists, so it never overwrites. "+
+			"path is vault-relative, with or without .md; missing folders are created; a leading / means the vault root. "+
+			"content is written exactly as sent (an empty string is allowed; at most 8 MiB). "+
+			"frontmatter is optional: an object of fields written as YAML at the top of the note. "+
+			"Returns success, path (with .md), version (pass it as expected_version to later writes of this note) and notes. "+
+			"Unknown or misspelt parameters are refused with nothing changed.",
+		false,
+		reqStrParam("path", "Path of the new note, for example folder/note.md. .md is added when missing. A leading / means the vault root."),
+		contentParam("content", "Text of the note, written exactly as sent. An empty string is allowed. At most 8 MiB."),
+		objectParam("frontmatter", "Fields to write as frontmatter, for example {\"title\": \"T\", \"tags\": [\"a\"]}. An object, or a JSON string that holds an object (for clients that send nested values as strings).", false),
+	).addCustom(s, []string{"frontmatter"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		fm, err := objectArg(a, "frontmatter")
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+			return errorResult(err.Error())
 		}
-
-		content, err := request.RequireString("content")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid content: %v", err)), nil
-		}
-
-		var fm map[string]interface{}
-		if m, ok := request.GetArguments()["frontmatter"].(map[string]interface{}); ok {
-			fm = m
-		}
-
 		// Single, exclusive write: fails if the note already exists.
-		snap, err := v.CreateNote(path, content, fm)
+		snap, err := v.CreateNote(a.Str("path"), a.Str("content"), fm)
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to create note: %v", err)), nil
+			return writeFailure(v, "create note", err)
 		}
-		return writeResult(snap), nil
+		return writeResult(snap, a.Notes())
 	})
 }
 
 // append_to_note - Append content to an existing note
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "append_to_note",
-		Description: "Append content to the end of an existing note. expected_version is optional.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"content": map[string]interface{}{
-					"type":        "string",
-					"description": "Content to append",
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Version from get_note. Optional: if given and the note changed since, the write is refused with the current version.",
-				},
-			},
-			Required: []string{"path", "content"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("append_to_note",
+		"Append content to the end of an existing note. A newline is added first when the note does not end with one. "+
+			"content is written exactly as sent: a single newline is allowed, and an empty string changes nothing (not even the newline). "+
+			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			"A misspelt expected_version is an error, never a skipped check. "+
+			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
+		false,
+		reqStrParam("path", notePathDesc),
+		contentParam("content", "Text to append, written exactly as sent. At most 8 MiB."),
+		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
+	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		snap, err := v.AppendToNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+			return writeFailure(v, "append", err)
 		}
-
-		content, err := request.RequireString("content")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid content: %v", err)), nil
-		}
-
-		expected, err := expectedVersion(request)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		snap, err := v.AppendToNote(path, content, expected)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to append: %v", err)), nil
-		}
-		return writeResult(snap), nil
+		return writeResult(snap, a.Notes())
 	})
 }
 
 // patch_note - Replace content in a note
 func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "patch_note",
-		Description: "Replace a note's whole content. Requires expected_version (the \"version\" from get_note); refused with the current version if the note changed.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"content": map[string]interface{}{
-					"type":        "string",
-					"description": "New content for the note",
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Required. The \"version\" from get_note; the call is refused with the current version if the note changed.",
-				},
-			},
-			Required: []string{"path", "content", "expected_version"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("patch_note",
+		"Replace the whole content of an existing note. It never creates a note. "+
+			"Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
+			"content is written exactly as sent (an empty string empties the note). "+
+			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
+		true,
+		reqStrParam("path", notePathDesc),
+		contentParam("content", "New content of the note, written exactly as sent. At most 8 MiB."),
+		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
+	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+		snap, err := v.ReplaceNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+			return writeFailure(v, "patch note", err)
 		}
-
-		content, err := request.RequireString("content")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid content: %v", err)), nil
-		}
-
-		expected, err := expectedVersion(request)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		snap, err := v.ReplaceNote(path, content, expected)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to patch note: %v", err)), nil
-		}
-		return writeResult(snap), nil
+		return writeResult(snap, a.Notes())
 	})
 }
 
 // update_frontmatter - Update frontmatter fields
 func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "update_frontmatter",
-		Description: "Update frontmatter fields in a note (preserves body). expected_version is optional.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"updates": map[string]interface{}{
-					"type":        "object",
-					"description": "Frontmatter fields to update (null to delete)",
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Version from get_note. Optional: if given and the note changed since, the write is refused with the current version.",
-				},
-			},
-			Required: []string{"path", "updates"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("update_frontmatter",
+		"Merge fields into the frontmatter of an existing note and keep the body as it is. "+
+			"updates is an object of field names and values; a null value deletes the field. "+
+			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			"A misspelt expected_version is an error, never a skipped check. "+
+			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
+		true,
+		reqStrParam("path", notePathDesc),
+		objectParam("updates", "Frontmatter fields to set, for example {\"status\": \"done\", \"old\": null}. A null value deletes the field. An object, or a JSON string that holds an object (for clients that send nested values as strings).", true),
+		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
+	).addCustom(s, []string{"updates"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		updates, err := objectArg(a, "updates")
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+			return errorResult(err.Error())
 		}
-
-		args := request.GetArguments()
-		updates, ok := args["updates"].(map[string]interface{})
-		if !ok {
-			return mcp.NewToolResultError("updates must be an object"), nil
+		if updates == nil {
+			return errorResult("updates must be an object of fields, or a JSON string that holds one. Nothing was changed")
 		}
-
-		expected, err := expectedVersion(request)
+		snap, err := v.UpdateFrontmatter(a.Str("path"), updates, a.Str("expected_version"))
 		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
+			return writeFailure(v, "update frontmatter", err)
 		}
-
-		snap, err := v.UpdateFrontmatter(path, updates, expected)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to update frontmatter: %v", err)), nil
-		}
-		return writeResult(snap), nil
+		return writeResult(snap, a.Notes())
 	})
 }
 
 // delete_note - Delete a note
 func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "delete_note",
-		Description: "Delete a note from the vault. Requires expected_version (the \"version\" from get_note); refused with the current version if the note changed.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Required. The \"version\" from get_note; the call is refused with the current version if the note changed.",
-				},
-			},
-			Required: []string{"path", "expected_version"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("delete_note",
+		"Delete a note from the vault. Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
+			"Returns success, path and notes. Unknown or misspelt parameters are refused with nothing changed.",
+		true,
+		reqStrParam("path", notePathDesc),
+		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
+	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+		path, err := v.DeleteNote(a.Str("path"), a.Str("expected_version"))
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
-		}
-
-		expected, err := expectedVersion(request)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		path, err = v.DeleteNote(path, expected)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to delete note: %v", err)), nil
+			return writeFailure(v, "delete note", err)
 		}
 		return jsonResult(struct {
 			Success bool   `json:"success"`
 			Path    string `json:"path"`
-		}{true, path}), nil
+			Notes   Notes  `json:"notes"`
+		}{true, path, a.Notes()})
 	})
 }
 
 // edit_section - Replace, append to or prepend to one section of a note
 func registerEditSection(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name:        "edit_section",
-		Description: "Edit one section of a note, the part under a heading, leaving every other byte as it was. A section includes its subsections. Use \"Parent > Child\" to pick between headings with the same text. mode=replace needs expected_version (the \"version\" from get_note); append and prepend do not require it.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"heading": map[string]interface{}{
-					"type":        "string",
-					"description": "Heading text of the section, e.g. \"Risks\" or \"Plan > Risks\" when the text is not unique",
-				},
-				"mode": map[string]interface{}{
-					"type":        "string",
-					"enum":        []string{"replace", "append", "prepend"},
-					"description": "replace: swap the section body (needs expected_version); append: add at the end of the section; prepend: add right after the heading",
-				},
-				"content": map[string]interface{}{
-					"type":        "string",
-					"description": "Text to write",
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Version from get_note. Required for mode=replace; optional otherwise: if given and the note changed since, the write is refused with the current version.",
-				},
-			},
-			Required: []string{"path", "heading", "mode", "content"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+	const modeDesc = "How to edit: replace swaps the body of the section (requires expected_version); append adds at the end of the section; prepend adds right after the heading. Required: there is no default."
+	newWriteTool("edit_section",
+		"Edit one section of a note, the part under a heading, leaving every other byte as it was. A section includes its subsections. "+
+			"Use \"Parent > Child\" to pick between headings with the same text. "+
+			"mode=replace needs expected_version (the version from get_note); append and prepend do not require it. "+
+			"content is written exactly as sent. "+
+			"Returns success, path, version (the new version) and notes. A misspelt mode or expected_version is an error, never a different action. Unknown or misspelt parameters are refused with nothing changed.",
+		true,
+		reqStrParam("path", notePathDesc),
+		reqStrParam("heading", "Heading text of the section, for example \"Risks\", or \"Plan > Risks\" when the text is not unique."),
+		enumParam("mode", modeDesc, "append", "replace", "append", "prepend").req().guard(),
+		contentParam("content", "Text to write, exactly as sent. At most 8 MiB."),
+		versionParam(versionDesc+"Required for mode=replace; optional otherwise: when sent and the note changed since, the write is refused with the current version."),
+	).addCustom(s, nil, func(in *mcp.ToolInputSchema) {
+		if m, ok := in.Properties["mode"].(map[string]any); ok {
+			delete(m, "default")
+			m["description"] = modeDesc + " One of: replace, append, prepend."
 		}
-		heading, err := request.RequireString("heading")
+	}, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		snap, err := v.EditSection(a.Str("path"), a.Str("heading"), vault.SectionMode(a.Enum("mode")), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid heading: %v", err)), nil
+			return writeFailure(v, "edit section", err)
 		}
-		mode, err := request.RequireString("mode")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid mode: %v", err)), nil
-		}
-		content, err := request.RequireString("content")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid content: %v", err)), nil
-		}
-		expected, err := expectedVersion(request)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-
-		snap, err := v.EditSection(path, heading, vault.SectionMode(mode), content, expected)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to edit section: %v", err)), nil
-		}
-		return writeResult(snap), nil
+		return writeResult(snap, a.Notes())
 	})
 }
 
+// ---- move_note ----
+
+type moveLinkEdit struct {
+	Old string `json:"old"`
+	New string `json:"new"`
+}
+
+type moveUpdatedOut struct {
+	Path           string         `json:"path"`
+	PathTooLong    bool           `json:"path_too_long,omitempty"`
+	Links          []moveLinkEdit `json:"links"`
+	LinksTotal     int            `json:"links_total"`
+	LinksTruncated bool           `json:"links_truncated,omitempty"`
+}
+
+type moveResultOut struct {
+	Success       bool                  `json:"success"`
+	From          string                `json:"from"`
+	To            string                `json:"to"`
+	Version       string                `json:"version"`
+	DryRun        bool                  `json:"dry_run"`
+	Failed        []vault.RenameFailure `json:"failed"`
+	FailedTotal   int                   `json:"failed_total"`
+	Updated       []moveUpdatedOut      `json:"updated"`
+	UpdatedTotal  int                   `json:"updated_total"`
+	Warnings      []string              `json:"warnings"`
+	WarningsTotal int                   `json:"warnings_total"`
+	Truncated     bool                  `json:"truncated"`
+	Notes         Notes                 `json:"notes"`
+}
+
+const (
+	moveFailedBudget   = 35 * 1024
+	moveUpdatedBudget  = 35 * 1024
+	moveWarningsBudget = 12 * 1024
+	maxLinksPerNote    = 20
+	maxLinkEditBytes   = 300
+	maxWarningBytes    = 400
+)
+
+// boundMoveResult makes the report of a move bounded: each of updated, failed
+// and warnings lists at most reportMaxEntries entries (failures get their
+// budget first, so a cut never hides an error), each updated note lists at
+// most maxLinksPerNote edits, every text is cut to a limit, and the exact
+// counts are added. The notes say what was left out.
+func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
+	var c clipper
+	cutTexts := 0
+	clip := func(s string, max int) string {
+		out, cut := clipText(cleanForReport(s), max)
+		if cut {
+			cutTexts++
+		}
+		return out
+	}
+
+	failed := append([]vault.RenameFailure(nil), res.Failed...)
+	sort.SliceStable(failed, func(i, j int) bool {
+		if failed[i].Path != failed[j].Path {
+			return failed[i].Path < failed[j].Path
+		}
+		return failed[i].Error < failed[j].Error
+	})
+	failedOut := make([]vault.RenameFailure, 0, min(len(failed), reportMaxEntries))
+	for i := 0; i < len(failed) && i < reportMaxEntries; i++ {
+		p, _ := c.path(failed[i].Path)
+		failedOut = append(failedOut, vault.RenameFailure{Path: p, Error: clip(failed[i].Error, maxReportErrorBytes)})
+	}
+	failedKept, _ := fitItems(failedOut, moveFailedBudget, func(f vault.RenameFailure) vault.RenameFailure {
+		f.Error = cleanText(f.Error, 80)
+		return f
+	})
+
+	updated := append([]vault.LinkChange(nil), res.Updated...)
+	sort.SliceStable(updated, func(i, j int) bool { return updated[i].Path < updated[j].Path })
+	updatedOut := make([]moveUpdatedOut, 0, min(len(updated), reportMaxEntries))
+	linksCut := 0
+	for i := 0; i < len(updated) && i < reportMaxEntries; i++ {
+		u := updated[i]
+		p, long := c.path(u.Path)
+		o := moveUpdatedOut{Path: p, PathTooLong: long, Links: []moveLinkEdit{}, LinksTotal: len(u.Links)}
+		for j, l := range u.Links {
+			if j == maxLinksPerNote {
+				o.LinksTruncated = true
+				linksCut++
+				break
+			}
+			o.Links = append(o.Links, moveLinkEdit{Old: clip(l.Old, maxLinkEditBytes), New: clip(l.New, maxLinkEditBytes)})
+		}
+		updatedOut = append(updatedOut, o)
+	}
+	updatedKept, _ := fitItems(updatedOut, moveUpdatedBudget, func(o moveUpdatedOut) moveUpdatedOut {
+		o.Links, o.LinksTruncated = []moveLinkEdit{}, true
+		return o
+	})
+
+	warnings := append([]string(nil), res.Warnings...)
+	sort.Strings(warnings)
+	warnOut := make([]string, 0, min(len(warnings), reportMaxEntries))
+	for i := 0; i < len(warnings) && i < reportMaxEntries; i++ {
+		warnOut = append(warnOut, clip(warnings[i], maxWarningBytes))
+	}
+	warnKept, _ := fitItems(warnOut, moveWarningsBudget, nil)
+
+	c.odd(res.From, res.To)
+	c.addNotes(n)
+	failedOmitted := len(failed) - len(failedKept)
+	updatedOmitted := len(updated) - len(updatedKept)
+	warnOmitted := len(warnings) - len(warnKept)
+	if failedOmitted > 0 {
+		n.Addf("%d of the %d notes that could not be updated are not listed in failed (only the first %d are, as many as fit the response size limit). failed_total is exact.", failedOmitted, len(failed), len(failedKept))
+	}
+	if updatedOmitted > 0 {
+		n.Addf("%d of the %d updated notes are not listed in updated (only the first %d are, as many as fit the response size limit). updated_total is exact.", updatedOmitted, len(updated), len(updatedKept))
+	}
+	if warnOmitted > 0 {
+		n.Addf("%d of the %d warnings are not listed in warnings (only the first %d are, as many as fit the response size limit). warnings_total is exact.", warnOmitted, len(warnings), len(warnKept))
+	}
+	if linksCut > 0 {
+		n.Addf("%d updated notes had more than %d links rewritten; only the first %d of each are listed. links_total on each entry is exact.", linksCut, maxLinksPerNote, maxLinksPerNote)
+	}
+	if cutTexts > 0 {
+		n.Addf("%d texts in the report were longer than their limit and are shown cut, ending in ….", cutTexts)
+	}
+	return moveResultOut{
+		Success: true, From: res.From, To: res.To, Version: res.Version, DryRun: res.DryRun,
+		Failed: failedKept, FailedTotal: len(failed), Updated: updatedKept, UpdatedTotal: len(updated),
+		Warnings: warnKept, WarningsTotal: len(warnings),
+		Truncated: failedOmitted > 0 || updatedOmitted > 0 || warnOmitted > 0 || linksCut > 0,
+	}
+}
+
+// cleanForReport removes control and direction-changing characters from text a
+// note put in a report, without changing its length class.
+func cleanForReport(s string) string { return cleanText(s, 1<<20) }
+
 // move_note - Move or rename a note and rewrite the links the move changes
 func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
-	s.AddTool(mcp.Tool{
-		Name: "move_note",
-		Description: "Move or rename a single .md note and keep the vault's links working. " +
-			"Rewrites every link form the move affects, in other notes and in the moved note itself: wikilinks, embeds, markdown links, and links with an alias, a #heading or a ^block fragment keep their alias, fragment and form. " +
-			"A ghost link that starts resolving because of the move (to the moved note, or for the moved note's own ./ links to another note) is reported in warnings, not rewritten. Links in .canvas files are not rewritten. " +
-			"The destination is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). A case-only rename is allowed. " +
-			"The move is refused, with nothing written, when: the destination already exists; the source is a symlink; a folder on the destination path is a symlink; the destination is in a protected folder (.git, .obsidian, .obsidian-mcp); its name contains # | [ ] ^, a control character, or a leading or trailing space; or any note's links (the moved note's included) could not be rewritten safely or its frontmatter would break. " +
-			"A note that fails to write after the move started is listed in failed; the move is not rolled back. " +
-			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. " +
-			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required.",
-		InputSchema: mcp.ToolInputSchema{
-			Type: "object",
-			Properties: map[string]interface{}{
-				"path": map[string]interface{}{
-					"type":        "string",
-					"description": notePathDesc,
-				},
-				"new_path": map[string]interface{}{
-					"type":        "string",
-					"description": "Vault-relative destination path, e.g. \"Archive/Old note\" (.md is optional). Must not exist yet.",
-				},
-				"expected_version": map[string]interface{}{
-					"type":        "string",
-					"description": "Version from get_note. Optional, but required when new_path is inside a hidden folder: if given and the note changed since, the move is refused with the current version.",
-				},
-				"dry_run": map[string]interface{}{
-					"type":        "boolean",
-					"description": "Preview the move and its link rewrites without writing anything (default false)",
-				},
-			},
-			Required: []string{"path", "new_path"},
-		},
-	}, func(ctx context.Context, request mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		path, err := request.RequireString("path")
+	newWriteTool("move_note",
+		"Move or rename a single .md note and keep the vault's links working. "+
+			"Rewrites every link form the move affects, in other notes and in the moved note itself: wikilinks, embeds, markdown links, and links with an alias, a #heading or a ^block fragment keep their alias, fragment and form. "+
+			"A ghost link that starts resolving because of the move (to the moved note, or for the moved note's own ./ links to another note) is reported in warnings, not rewritten. Links in .canvas files are not rewritten. "+
+			"The destination is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). A case-only rename is allowed. "+
+			"The move is refused, with nothing written, when: the destination already exists; the source is a symlink; a folder on the destination path is a symlink; the destination is in a protected folder (.git, .obsidian, .obsidian-mcp); its name contains # | [ ] ^, a control character, or a leading or trailing space; or any note's links (the moved note's included) could not be rewritten safely or its frontmatter would break. "+
+			"A note that fails to write after the move started is listed in failed; the move is not rolled back. "+
+			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
+			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
+			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
+			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
+			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
+		true,
+		reqStrParam("path", notePathDesc),
+		reqStrParam("new_path", "Vault-relative destination path, for example \"Archive/Old note\" (.md is optional). Must not exist yet."),
+		versionParam(versionDesc+"Optional, but required when new_path is inside a hidden folder: when sent and the note changed since, the move is refused with the current version."),
+		boolParam("dry_run", "When true, preview the move and its link rewrites and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
+	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		res, err := v.MoveNote(ctx, a.Str("path"), a.Str("new_path"), a.Str("expected_version"), a.Bool("dry_run"))
 		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid path: %v", err)), nil
+			return writeFailure(v, "move", err)
 		}
-		newPath, err := request.RequireString("new_path")
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("invalid new_path: %v", err)), nil
-		}
-		expected, err := expectedVersion(request)
-		if err != nil {
-			return mcp.NewToolResultError(err.Error()), nil
-		}
-		dryRun := false
-		if raw, ok := request.GetArguments()["dry_run"]; ok && raw != nil {
-			if dryRun, ok = raw.(bool); !ok {
-				return mcp.NewToolResultError("invalid dry_run: must be a boolean"), nil
-			}
-		}
-
-		res, err := v.MoveNote(ctx, path, newPath, expected, dryRun)
-		if err != nil {
-			return mcp.NewToolResultError(fmt.Sprintf("failed to move: %v", err)), nil
-		}
-		if res.Updated == nil {
-			res.Updated = []vault.LinkChange{}
-		}
-		if res.Failed == nil {
-			res.Failed = []vault.RenameFailure{}
-		}
-		if res.Warnings == nil {
-			res.Warnings = []string{}
-		}
-		return jsonResult(struct {
-			Success bool `json:"success"`
-			vault.MoveResult
-		}{true, res}), nil
+		n := a.Notes()
+		out := boundMoveResult(res, &n)
+		out.Notes = n
+		return jsonResult(out)
 	})
 }

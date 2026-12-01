@@ -28,11 +28,8 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := server.NewMCPServer("test", "0", server.WithToolCapabilities(false))
-	tools.RegisterReadTools(s, v)
-	tools.RegisterWriteTools(s, v)
-	tools.RegisterGraphTools(s, v)
-	tools.RegisterTagTools(s, v)
+	s := server.NewMCPServer("test", "0", tools.ServerOptions()...)
+	tools.RegisterAll(s, v)
 	return &env{t: t, s: s, root: v.Root()}
 }
 
@@ -259,11 +256,16 @@ func TestRenameTag(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &resp); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if resp.NotesUpdated != 1 || len(resp.Renamed) != 1 || resp.Renamed[0] != "a.md" {
+	// bad.md has a frontmatter that is refused: it is left as it is, its body is
+	// renamed, and the report says the frontmatter was skipped.
+	if resp.NotesUpdated != 2 || len(resp.Renamed) != 2 || resp.Renamed[0] != "a.md" || resp.Renamed[1] != "bad.md" {
 		t.Errorf("renamed = %+v", resp)
 	}
-	if len(resp.Failed) != 1 || resp.Failed[0].Path != "bad.md" || resp.Failed[0].Error == "" {
+	if len(resp.Failed) != 1 || resp.Failed[0].Path != "bad.md" || !strings.HasPrefix(resp.Failed[0].Error, "frontmatter skipped: ") {
 		t.Errorf("failed = %+v", resp.Failed)
+	}
+	if got := e.read("bad.md"); got != "---\ntags: [old\n---\n#fresh" {
+		t.Errorf("bad.md = %q", got)
 	}
 	got := e.read("a.md")
 	for _, want := range []string{"fresh", "fresh/child", "See #fresh #fresh, and (#fresh) #older\n```\n#old\n```\n"} {
@@ -289,8 +291,8 @@ func TestCreateNoteWindowsNameForms(t *testing.T) {
 	for _, p := range []string{".obsidian-mcp./x.md", ".git./x.md", ".obsidian ./x.md", ".git::$INDEX_ALLOCATION/x.md", "OBSIDI~1/x.md", "GIT~1/x.md"} {
 		e := newEnv(t)
 		out, isErr := e.call("create_note", map[string]any{"path": p, "content": "x"})
-		if !isErr || !strings.Contains(out, "path_violation") {
-			t.Errorf("create_note(%q) = %q, isErr=%v; want path_violation", p, out, isErr)
+		if !isErr || strings.Contains(out, "path_violation") || !strings.Contains(out, "not allowed") && !strings.Contains(out, "protected") {
+			t.Errorf("create_note(%q) = %q, isErr=%v; want a plain path refusal", p, out, isErr)
 		}
 		entries, err := os.ReadDir(e.root)
 		if err != nil {
@@ -385,7 +387,7 @@ func TestMoveNoteTool(t *testing.T) {
 		t.Fatal("dry run changed the vault")
 	}
 
-	out, isErr = e.call("move_note", map[string]any{"path": "src.md", "new_path": "sub/dst", "dry_run": "yes"})
+	out, isErr = e.call("move_note", map[string]any{"path": "src.md", "new_path": "sub/dst", "dry_run": "maybe"})
 	if !isErr || !strings.Contains(out, "dry_run") {
 		t.Fatalf("bad dry_run type: isErr=%v out=%s", isErr, out)
 	}

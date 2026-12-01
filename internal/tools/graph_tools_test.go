@@ -2,9 +2,59 @@ package tools_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func init() {
+	// The chains run on seedHostileVault: hub.md has a backlink from every
+	// note, fan.md many links, widget.md is said in running text by every
+	// note, and orphan notes and missing targets are added by seedGraphHostile.
+	declareSweep("get_backlinks", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "hub.md", "limit": 10}, ItemsKey: "backlinks",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_outgoing_links", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "fan.md", "limit": 10}, ItemsKey: "links",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_orphaned_notes", sweepConfig{
+		Echoed: []string{"folder"}, ChainArgs: map[string]any{"limit": 10}, ItemsKey: "orphans",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_link_graph", sweepConfig{
+		ChainArgs: map[string]any{"limit": 10}, ItemsKey: "nodes",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("get_linked_mentions", sweepConfig{
+		Defaults:  map[string]any{"path": "A"},
+		ChainArgs: map[string]any{"path": "widget.md", "limit": 10}, ItemsKey: "mentions",
+		Seed: seedGraphHostile,
+	})
+	declareSweep("list_unresolved_links", sweepConfig{
+		Echoed: []string{"folder"}, ChainArgs: map[string]any{"limit": 10}, ItemsKey: "unresolved",
+		Seed: seedGraphHostile,
+	})
+}
+
+// seedGraphHostile adds what the graph tools need to return several pages on
+// the hostile vault: 60 notes nothing links (orphans), a note with 130 links,
+// and a note named widget that every other note says in running text.
+func seedGraphHostile(t *testing.T, e *env) {
+	t.Helper()
+	for i := 0; i < 60; i++ {
+		e.write(fmt.Sprintf("lonely/orphan%03d.md", i), fmt.Sprintf("alone %d\n", i))
+	}
+	var sb strings.Builder
+	for i := 0; i < 130; i++ {
+		fmt.Fprintf(&sb, "[[fan target %d]] ", i)
+	}
+	e.write("fan.md", sb.String()+"\n")
+	e.write("widget.md", "the widget note\n")
+}
 
 func TestGraphToolsJSON(t *testing.T) {
 	e := newEnv(t)
@@ -157,7 +207,7 @@ func TestGraphToolsJSON(t *testing.T) {
 	if !amb {
 		t.Errorf("get_link_graph has no ambiguous edge Amb.md -> x/Dup.md: %s", text)
 	}
-	if desc := e.s.GetTool("get_link_graph").Tool.Description; !strings.Contains(desc, "Full graph; can be large on big vaults.") {
+	if desc := e.s.GetTool("get_link_graph").Tool.Description; strings.Contains(desc, "Full graph") || !strings.Contains(desc, "obsidian-mcp-graph/1") {
 		t.Errorf("get_link_graph description = %q", desc)
 	}
 }
@@ -178,5 +228,91 @@ func TestGraphToolsNotFound(t *testing.T) {
 				t.Errorf("%s(%q) leaks root: %q", tool, arg, text)
 			}
 		}
+	}
+}
+
+func TestRelationFieldInOutgoingAndBacklinks(t *testing.T) {
+	e := newEnv(t)
+	e.write("A.md", "---\nrelations:\n  supersedes: \"[[B]]\"\n---\nBody [[B]] and [[C]].\n")
+	e.write("B.md", "")
+	e.write("C.md", "")
+
+	check := func(tool string, args map[string]any, listKey, wantTarget string, wantEdges int) {
+		t.Helper()
+		text, isErr := e.call(tool, args)
+		if isErr {
+			t.Fatalf("%s: %s", tool, text)
+		}
+		var res map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(text), &res); err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, text)
+		}
+		var items []map[string]any
+		if err := json.Unmarshal(res[listKey], &items); err != nil {
+			t.Fatalf("%s: %v: %s", tool, err, text)
+		}
+		typed, plain := 0, 0
+		for _, it := range items {
+			if wantTarget != "" && it["to"] != wantTarget && it["from"] != wantTarget {
+				continue
+			}
+			if r, ok := it["relation"]; ok {
+				if r != "supersedes" {
+					t.Errorf("%s: relation = %v, want supersedes", tool, r)
+				}
+				typed++
+			} else {
+				plain++
+			}
+		}
+		if typed != 1 || plain != 1 {
+			t.Errorf("%s: %d typed and %d plain edges to %q, want 1 and 1: %s", tool, typed, plain, wantTarget, text)
+		}
+		if len(items) != wantEdges {
+			t.Errorf("%s: %d items, want %d: %s", tool, len(items), wantEdges, text)
+		}
+	}
+	check("get_outgoing_links", map[string]any{"path": "A.md"}, "links", "B.md", 3)
+	check("get_backlinks", map[string]any{"path": "B.md"}, "backlinks", "A.md", 2)
+	check("get_link_graph", map[string]any{}, "edges", "B.md", 3)
+
+	// A plain link has no relation key at all.
+	text, _ := e.call("get_outgoing_links", map[string]any{"path": "A.md"})
+	if !strings.Contains(text, `{"to":"C.md","to_kind":"note","kind":"wikilink","ambiguous":false}`) {
+		t.Errorf("plain edge changed shape: %s", text)
+	}
+}
+
+// A body link and a typed link to the same note are two edges, but the
+// metadata lists each path once.
+func TestNoteMetadataDedupesPaths(t *testing.T) {
+	e := newEnv(t)
+	e.write("A.md", "---\nrelations:\n  supersedes: \"[[B]]\"\n---\nBody [[B]] and [[C]].\n")
+	e.write("B.md", "Back to [[A]].\n")
+	e.write("C.md", "")
+	e.write("D.md", "---\nrelations:\n  extends: \"[[A]]\"\n---\nSee [[A]].\n")
+
+	get := func(path string) (out, back []string) {
+		t.Helper()
+		text, isErr := e.call("get_note_metadata", map[string]any{"path": path})
+		if isErr {
+			t.Fatalf("get_note_metadata(%s): %s", path, text)
+		}
+		var res struct {
+			Outgoing  []string `json:"outgoing"`
+			Backlinks []string `json:"backlinks"`
+		}
+		if err := json.Unmarshal([]byte(text), &res); err != nil {
+			t.Fatalf("%v: %s", err, text)
+		}
+		return res.Outgoing, res.Backlinks
+	}
+	out, _ := get("A.md")
+	if strings.Join(out, ",") != "B.md,C.md" {
+		t.Errorf("outgoing = %v, want [B.md C.md] with B once, first-seen order", out)
+	}
+	_, back := get("A.md")
+	if strings.Join(back, ",") != "B.md,D.md" {
+		t.Errorf("backlinks = %v, want [B.md D.md]", back)
 	}
 }

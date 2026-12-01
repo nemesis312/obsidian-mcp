@@ -52,11 +52,8 @@ func newEnvAt(t *testing.T, dir string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := server.NewMCPServer("test", "0", server.WithToolCapabilities(false))
-	tools.RegisterReadTools(s, v)
-	tools.RegisterWriteTools(s, v)
-	tools.RegisterGraphTools(s, v)
-	tools.RegisterTagTools(s, v)
+	s := server.NewMCPServer("test", "0", tools.ServerOptions()...)
+	tools.RegisterAll(s, v)
 	return &env{t: t, s: s, root: v.Root()}
 }
 
