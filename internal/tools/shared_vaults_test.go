@@ -37,6 +37,7 @@ type sharedVault struct {
 	oracle  *vault.Vault
 	stats   testvault.Stats
 	cases   []testvault.Case
+	opts    []vault.Option // options of the vault object (read-only folders)
 }
 
 // open creates the vault with gen the first time, and returns an env on it for
@@ -49,7 +50,7 @@ func (sv *sharedVault) open(t testing.TB, prefix string, gen func(dir string)) *
 			return
 		}
 		gen(sv.dir)
-		sv.v, sv.err = vault.New(sv.dir)
+		sv.v, sv.err = vault.New(sv.dir, sv.opts...)
 		if sv.err != nil {
 			return
 		}
@@ -77,11 +78,11 @@ func (sv *sharedVault) oracleOf(t testing.TB) *vault.Vault {
 }
 
 var (
-	shared10k           sharedVault // 10,000 notes, 100 folders, seed 7, plus zz-cap/big.canvas
-	sharedAdv           sharedVault // testvault.Adversarial plus zz-cap/big.canvas
-	shared1500          sharedVault // 1,500 notes, 10 folders, seed 7
-	sharedHostile       sharedVault // seedHostileVault with 60 notes (61 notes in all)
-	sharedHostileSeeded sharedVault // sharedHostile plus every declared Seed
+	shared10k           sharedVault                                                                                     // 10,000 notes, 100 folders, seed 7, plus zz-cap/big.canvas
+	sharedAdv           sharedVault                                                                                     // testvault.Adversarial plus zz-cap/big.canvas
+	shared1500          sharedVault                                                                                     // 1,500 notes, 10 folders, seed 7
+	sharedHostile       sharedVault                                                                                     // seedHostileVault with 60 notes (61 notes in all)
+	sharedHostileSeeded = sharedVault{opts: []vault.Option{vault.WithReadOnlyFolders([]string{hostileReadOnlyFolder})}} // sharedHostile plus every declared Seed, with one read-only folder
 )
 
 // sharedVault10k returns the root of the shared 10,000-note vault and its

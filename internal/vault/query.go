@@ -753,3 +753,40 @@ func (v *Vault) HasNote(path string) bool {
 	_, ok := ix.Canonical(path)
 	return ok
 }
+
+// OverviewExtras are the counts of get_vault_overview that the generic index
+// overview does not hold: the memory notes (a note with a project and a type),
+// and whether an AGENTS.md note sits at the vault root.
+type OverviewExtras struct {
+	MemoryNotes, MemoryProjects int
+	AgentsMD                    bool
+}
+
+// OverviewWithExtras is Overview plus OverviewExtras, from ONE stat walk.
+// The extras cover the whole vault, whatever f is.
+func (v *Vault) OverviewWithExtras(f index.Filter, top int) (index.Overview, OverviewExtras, error) {
+	scope, err := scopeOf(f)
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	mem, err := scopeOf(index.Filter{Memory: true})
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	ix, err := v.freshIndex()
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	ov := ix.Overview(index.OverviewOptions{Scope: scope, Top: top})
+	paths, total := ix.ListNotes(mem, false, 0, 1<<30)
+	ex := OverviewExtras{MemoryNotes: total}
+	projects := map[string]struct{}{}
+	for _, p := range paths {
+		if m, _, ok := ix.NoteMeta(p); ok {
+			projects[strings.ToLower(m.Project)] = struct{}{}
+		}
+	}
+	ex.MemoryProjects = len(projects)
+	_, ex.AgentsMD = ix.Canonical("AGENTS.md")
+	return ov, ex, nil
+}

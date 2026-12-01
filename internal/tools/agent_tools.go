@@ -268,8 +268,23 @@ type overviewResponse struct {
 	// ReadOnlyFolders are the vault-relative folders no write tool changes,
 	// as the server was set up with (--readonly-folders).
 	ReadOnlyFolders []string `json:"read_only_folders"`
-	Hints           []string `json:"hints"`
-	Notes           Notes    `json:"notes"`
+	// Memory counts the memory notes (a note with a project and a type) of the
+	// whole vault, and Conventions says where the agent guide is.
+	Memory      overviewMemory      `json:"memory"`
+	Conventions overviewConventions `json:"conventions"`
+	Hints       []string            `json:"hints"`
+	Notes       Notes               `json:"notes"`
+}
+
+type overviewMemory struct {
+	Notes    int `json:"notes"`
+	Projects int `json:"projects"`
+}
+
+type overviewConventions struct {
+	AgentsMDInVault bool   `json:"agents_md_in_vault"`
+	GuideTool       string `json:"guide_tool"`
+	ReadWith        string `json:"read_with"`
 }
 
 func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
@@ -282,13 +297,15 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			"Each list holds 10 entries by default and 25 at most (top). "+
 			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
 			"read_only_folders lists the folders the write tools refuse to change (empty when none are set). "+
+			"memory counts the memory notes (notes with a project and a type) and their projects over the whole vault. "+
+			"conventions says whether the vault holds an AGENTS.md at its root (agents_md_in_vault) and how to read the agent guide: with get_note when the vault has the file, else with get_agent_guide. "+
 			"Call it first to learn what a vault holds and where to look. "+
 			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
 			"It reads no note files.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		f := a.Filter()
-		ov, err := v.Overview(f, a.Int("top"))
+		ov, extras, err := v.OverviewWithExtras(f, a.Int("top"))
 		if err != nil {
 			return toolError(v, err)
 		}
@@ -320,6 +337,11 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 				out = append(out, nameCountJSON{c.name(x.Name), x.Count})
 			}
 			return out
+		}
+		resp.Memory = overviewMemory{Notes: extras.MemoryNotes, Projects: extras.MemoryProjects}
+		resp.Conventions = overviewConventions{AgentsMDInVault: extras.AgentsMD, GuideTool: "get_agent_guide", ReadWith: "get_agent_guide"}
+		if extras.AgentsMD {
+			resp.Conventions.ReadWith = "get_note"
 		}
 		resp.Relations, resp.Projects, resp.Types = names(ov.Relations), names(ov.Projects), names(ov.Types)
 		// Folder names are paths (set at startup, up to 512 bytes each): they

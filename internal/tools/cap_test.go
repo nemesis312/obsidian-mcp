@@ -30,6 +30,7 @@ var defaultBudgetBytes = map[string]int{
 	"get_linked_mentions": 4 << 10, "search_vault": 4 << 10, "list_vault_files": 10 << 10,
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
+	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
 }
 
 // leaks returns what no response may contain: the vault root in any spelling,
@@ -105,6 +106,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_note_metadata", args: map[string]any{"path": hub}},
 		{tool: "list_canvases", args: map[string]any{}},
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
+		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
+		{tool: "list_uningested_sources", args: map[string]any{}},
 	}
 	callsAdv := []capCall{
 		{tool: "search_notes", args: map[string]any{"query": "spoke see hubnote"}},
@@ -131,6 +134,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_note_metadata", args: map[string]any{"path": "adv-links/links.md"}},
 		{tool: "list_canvases", args: map[string]any{}},
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
+		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
+		{tool: "list_uningested_sources", args: map[string]any{}},
 	}
 
 	covered := map[string]bool{}
@@ -227,8 +232,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		check(ew, "delete_note", map[string]any{"path": scratch, "expected_version": ew.versionOf(scratch)})
 	})
 
-	if f := toolsRegistered(e10); len(f) != 28 {
-		t.Errorf("%d tools registered, want 28: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != 30 {
+		t.Errorf("%d tools registered, want 30: %v", len(f), f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {

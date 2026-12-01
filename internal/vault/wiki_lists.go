@@ -17,6 +17,10 @@ import (
 type StaleItem struct {
 	Path, Title, Project, Type, Date string
 	Source                           string
+	// Key is the keyset position of this item (the After of a page that ends
+	// on it), exact to the nanosecond. A caller that trims a page uses the
+	// last item it kept to continue from.
+	Key string
 }
 
 // StalePage is one page of the stale list, oldest first. Total counts every
@@ -131,6 +135,7 @@ func (v *Vault) StaleNotes(f index.Filter, before time.Time, after string, limit
 		page.Items = append(page.Items, StaleItem{
 			Path: d.path, Title: d.meta.Title, Project: d.meta.Project, Type: d.meta.Type,
 			Date: d.when.UTC().Format(time.RFC3339), Source: src,
+			Key: staleKey(d.when, d.path),
 		})
 	}
 	return page, nil
