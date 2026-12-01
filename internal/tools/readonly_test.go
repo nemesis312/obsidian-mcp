@@ -291,6 +291,62 @@ func TestOverviewListsReadOnlyFolders(t *testing.T) {
 	}
 }
 
+// The sentence at the end of a description says what the tool really does
+// with a read-only folder.
+func TestReadOnlyDescriptionsMatchBehavior(t *testing.T) {
+	e := newEnv(t)
+	want := map[string]string{
+		"rename_tag": "skipped and reported, not refused",
+		"move_note":  "notes there that link the moved note are skipped and reported",
+	}
+	for name, st := range e.s.ListTools() {
+		if st.Tool.Annotations.ReadOnlyHint != nil && *st.Tool.Annotations.ReadOnlyHint {
+			continue
+		}
+		d := st.Tool.Description
+		if w, ok := want[name]; ok {
+			if !strings.Contains(d, w) {
+				t.Errorf("%s: description lacks %q", name, w)
+			}
+			continue
+		}
+		if !strings.HasSuffix(d, "is refused with nothing changed; get_vault_overview lists the read-only folders.") {
+			t.Errorf("%s: description does not end with the refuse sentence", name)
+		}
+	}
+}
+
+// Folder names in the overview are not cut at the short limit of other names.
+func TestOverviewKeepsLongReadOnlyFolderNames(t *testing.T) {
+	long := strings.Repeat("folder-name-", 10) + "end" // 123 bytes
+	e := newROEnv(t, []string{long + "/sub"})
+	out := e.mustCall("get_vault_overview", map[string]any{})
+	var ov struct {
+		RO []string `json:"read_only_folders"`
+	}
+	if err := json.Unmarshal([]byte(out), &ov); err != nil {
+		t.Fatal(err)
+	}
+	if len(ov.RO) != 1 || ov.RO[0] != long+"/sub" {
+		t.Errorf("read_only_folders = %q", ov.RO)
+	}
+}
+
+func TestOverviewReadOnlyFoldersStayUnderTheBudget(t *testing.T) {
+	var folders []string
+	for i := 0; i < vault.MaxReadOnlyFolders; i++ {
+		folders = append(folders, fmt.Sprintf("d%02d", i)+strings.Repeat("\x01", 500))
+	}
+	e := newROEnv(t, folders)
+	out, wire, isErr := e.callWire("get_vault_overview", map[string]any{})
+	if isErr {
+		t.Fatal(out)
+	}
+	if wire > 60*1024 {
+		t.Errorf("overview is %d wire bytes, documented under 60 KB", wire)
+	}
+}
+
 func TestWriteToolDescriptionsMentionReadOnly(t *testing.T) {
 	e := newEnv(t)
 	for name, st := range e.s.ListTools() {

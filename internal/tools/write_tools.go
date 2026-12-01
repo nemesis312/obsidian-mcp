@@ -345,7 +345,9 @@ type moveUpdatedOut struct {
 type moveResultOut struct {
 	Success       bool                  `json:"success"`
 	From          string                `json:"from"`
+	FromTooLong   bool                  `json:"from_too_long,omitempty"`
 	To            string                `json:"to"`
+	ToTooLong     bool                  `json:"to_too_long,omitempty"`
 	Version       string                `json:"version"`
 	DryRun        bool                  `json:"dry_run"`
 	Failed        []vault.RenameFailure `json:"failed"`
@@ -436,10 +438,16 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 	}
 	warnKept, _ := fitItems(warnOut, moveWarningsBudget, nil)
 
-	skippedAll, skippedTooLong := pathStrings(&c, res.SkippedReadOnly)
+	// The skipped paths and from/to are cut like every path, but they carry
+	// no path_too_long flag, so they are counted apart from c and said in
+	// their own words.
+	var sc clipper
+	skippedAll, skippedTooLong := pathStrings(&sc, res.SkippedReadOnly)
 	skippedKept, _ := fitItems(skippedAll, moveSkippedBudget, nil)
+	from, fromLong := sc.path(res.From)
+	to, toLong := sc.path(res.To)
+	c.oddPath += sc.oddPath
 
-	c.odd(res.From, res.To)
 	c.addNotes(n)
 	failedOmitted := len(failed) - len(failedKept)
 	updatedOmitted := len(updated) - len(updatedKept)
@@ -458,7 +466,12 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 		if omitted := res.SkippedReadOnlyTotal - len(skippedKept); omitted > 0 {
 			n.Addf("%d of them are not listed in skipped_read_only (only the first %d are, sorted by path).", omitted, len(skippedKept))
 		}
-		noteLongPaths(n, skippedTooLong)
+		if skippedTooLong > 0 {
+			n.Addf("%d paths in skipped_read_only are longer than %d bytes and are shown cut, ending in ….", skippedTooLong, maxPathBytes)
+		}
+	}
+	if fromLong || toLong {
+		n.Addf("from or to is longer than %d bytes and is shown cut, ending in … (from_too_long or to_too_long says which). The move used the full paths.", maxPathBytes)
 	}
 	if linksCut > 0 {
 		n.Addf("%d updated notes had more than %d links rewritten; only the first %d of each are listed. links_total on each entry is exact.", linksCut, maxLinksPerNote, maxLinksPerNote)
@@ -467,7 +480,7 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 		n.Addf("%d texts in the report were longer than their limit and are shown cut, ending in ….", cutTexts)
 	}
 	return moveResultOut{
-		Success: true, From: res.From, To: res.To, Version: res.Version, DryRun: res.DryRun,
+		Success: true, From: from, FromTooLong: fromLong, To: to, ToTooLong: toLong, Version: res.Version, DryRun: res.DryRun,
 		Failed: failedKept, FailedTotal: len(failed), Updated: updatedKept, UpdatedTotal: len(updated),
 		Warnings: warnKept, WarningsTotal: len(warnings),
 		SkippedReadOnly: skippedKept, SkippedReadOnlyTotal: res.SkippedReadOnlyTotal,
@@ -491,7 +504,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
 			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
 			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
-			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. A source or a destination inside a read-only folder is refused, a dry run included. "+
+			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. "+
 			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
 			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
 		true,
@@ -499,7 +512,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("new_path", "Vault-relative destination path, for example \"Archive/Old note\" (.md is optional). Must not exist yet."),
 		versionParam(versionDesc+"Optional, but required when new_path is inside a hidden folder: when sent and the note changed since, the move is refused with the current version."),
 		boolParam("dry_run", "When true, preview the move and its link rewrites and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roBoth).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MoveNote(ctx, a.Str("path"), a.Str("new_path"), a.Str("expected_version"), a.Bool("dry_run"))
 		if err != nil {
 			return writeFailure(v, "move", err)

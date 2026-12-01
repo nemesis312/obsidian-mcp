@@ -247,3 +247,90 @@ func TestMemoryRootConflictsWithReadOnly(t *testing.T) {
 		}
 	}
 }
+
+// A note that is a symlink to a note inside a read-only folder is skipped,
+// not reported as a failed write.
+func TestRenameTagSymlinkIntoReadOnlyIsSkipped(t *testing.T) {
+	v := roVault(t, "raw")
+	put(t, v, "raw/t.md", "#topic\n")
+	if err := os.Symlink(filepath.Join("raw", "t.md"), filepath.Join(v.Root(), "link.md")); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	res, err := v.RenameTag("topic", "subject")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Failed) != 0 {
+		t.Errorf("failed = %+v, want none: a read-only target is skipped", res.Failed)
+	}
+	if !contains(res.SkippedReadOnly, "link.md") || !contains(res.SkippedReadOnly, "raw/t.md") || res.SkippedReadOnlyTotal != 2 {
+		t.Errorf("skipped = %q total %d", res.SkippedReadOnly, res.SkippedReadOnlyTotal)
+	}
+	if got := get(t, v, "raw/t.md"); got != "#topic\n" {
+		t.Errorf("raw/t.md changed: %q", got)
+	}
+}
+
+func TestMemoryRootIsNeverTheVaultRoot(t *testing.T) {
+	for _, root := range []string{".", "./", "/", `\`, " . / . "} {
+		if _, err := New(t.TempDir(), WithMemoryRoot(root)); err == nil {
+			t.Errorf("WithMemoryRoot(%q) must fail: it is the vault root", root)
+		}
+	}
+	if v, err := New(t.TempDir(), WithMemoryRoot("")); err != nil || v.MemoryRoot() != "memory" {
+		t.Errorf("an empty root is the default: %v %q", err, v.MemoryRoot())
+	}
+}
+
+// The memory root is compared with the read-only folders by identity too: a
+// symlinked memory root into a read-only folder, or a read-only folder that
+// is a symlink into the memory root, fails at startup.
+func TestMemoryRootConflictByIdentity(t *testing.T) {
+	mk := func(t *testing.T) string {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "raw", "sub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	t.Run("memory root symlinked into read-only", func(t *testing.T) {
+		dir := mk(t)
+		if err := os.Symlink("raw", filepath.Join(dir, "memory")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		_, err := New(dir, WithReadOnlyFolders([]string{"raw"}))
+		if err == nil || !strings.Contains(err.Error(), "memory root") {
+			t.Fatalf("err = %v", err)
+		}
+		if strings.Contains(err.Error(), dir) {
+			t.Errorf("error leaks the root: %v", err)
+		}
+	})
+	t.Run("memory root symlinked into a subfolder of read-only", func(t *testing.T) {
+		dir := mk(t)
+		if err := os.Symlink(filepath.Join("raw", "sub"), filepath.Join(dir, "mem")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if _, err := New(dir, WithReadOnlyFolders([]string{"raw"}), WithMemoryRoot("mem")); err == nil {
+			t.Fatal("must fail")
+		}
+	})
+	t.Run("read-only folder symlinked into the memory root", func(t *testing.T) {
+		dir := mk(t)
+		if err := os.MkdirAll(filepath.Join(dir, "memory", "x"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("memory", "x"), filepath.Join(dir, "ro")); err != nil {
+			t.Skipf("symlinks not available: %v", err)
+		}
+		if _, err := New(dir, WithReadOnlyFolders([]string{"ro"})); err == nil {
+			t.Fatal("must fail")
+		}
+	})
+	t.Run("unrelated folders are fine", func(t *testing.T) {
+		dir := mk(t)
+		if _, err := New(dir, WithReadOnlyFolders([]string{"raw"})); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
 )
 
 // Vault represents an Obsidian vault with secure file operations
@@ -68,7 +67,7 @@ func New(root string, opts ...Option) (*Vault, error) {
 	// the server instead of silently falling back to the default. The root
 	// (the default when none was given) is always checked against the
 	// read-only folders, and has one spelling from here on.
-	mr, err := memory.NormalizeRoot(v.memRootSetting)
+	mr, err := NormalizeMemoryRoot(v.memRootSetting)
 	if err != nil {
 		return nil, err
 	}
@@ -84,11 +83,14 @@ func New(root string, opts ...Option) (*Vault, error) {
 	for i, c := range clean {
 		v.readOnly[i] = roFolder{name: c, fold: segKeys(strings.Split(c, "/"))}
 	}
+	if err := v.checkMemoryRootIdentity(); err != nil {
+		return nil, err
+	}
 	return v, nil
 }
 
 // WithMemoryRoot sets the vault-relative folder save_memory files new notes
-// under (default "memory"). New validates it with memory.NormalizeRoot and
+// under (default "memory"). New validates it with NormalizeMemoryRoot and
 // fails on an error; a read-only folder that contains it, or lies inside it,
 // is a New error too.
 func WithMemoryRoot(root string) Option {

@@ -12,6 +12,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/memory"
 )
 
 // Option configures a Vault in New.
@@ -41,6 +42,65 @@ type roFolder struct {
 // than none.
 func WithReadOnlyFolders(folders []string) Option {
 	return func(v *Vault) { v.roEntries = append(v.roEntries, folders...) }
+}
+
+// NormalizeMemoryRoot normalizes a configured memory root with
+// memory.NormalizeRoot: an empty root is memory.DefaultRoot. A root that was
+// given but names no folder (".", "./", " . / . ") is an error, not the
+// default: it would be the vault root.
+func NormalizeMemoryRoot(root string) (string, error) {
+	if strings.TrimSpace(root) != "" {
+		named := false
+		for _, seg := range strings.FieldsFunc(root, func(r rune) bool { return r == '/' || r == '\\' }) {
+			if t := strings.TrimSpace(seg); t != "" && t != "." {
+				named = true
+			}
+		}
+		if !named {
+			return "", fmt.Errorf("memory root %q is the vault root; name a folder", errText(root))
+		}
+	}
+	return memory.NormalizeRoot(root)
+}
+
+// checkMemoryRootIdentity refuses a memory root that is, or leads into, a
+// read-only folder, and a read-only folder that is, or leads into, the
+// memory root, by what the file system says: the matcher compares each
+// existing ancestor of the root by identity with every read-only folder, and
+// the symlink-resolved vault-relative paths of both are compared by whole
+// segments. The names alone were checked by NormalizeReadOnly.
+func (v *Vault) checkMemoryRootIdentity() error {
+	if len(v.readOnly) == 0 {
+		return nil
+	}
+	if folder := v.NewReadOnlyMatcher().Folder(v.memRoot); folder != "" {
+		return fmt.Errorf("read-only folder %q contains the memory root %q; change either --readonly-folders or --memory-root", errText(folder), errText(v.memRoot))
+	}
+	mem := segKeys(strings.Split(v.resolvedRel(v.memRoot), "/"))
+	for _, f := range v.readOnly {
+		ro := segKeys(strings.Split(v.resolvedRel(f.name), "/"))
+		if hasKeyPrefix(ro, mem) || hasKeyPrefix(mem, ro) {
+			return fmt.Errorf("read-only folder %q contains or is inside the memory root %q (through a symlink); change either --readonly-folders or --memory-root", errText(f.name), errText(v.memRoot))
+		}
+	}
+	return nil
+}
+
+// resolvedRel is the vault-relative "/" path rel leads to after symlinks, or
+// rel itself when it does not exist or leads outside the vault.
+func (v *Vault) resolvedRel(rel string) string {
+	resolved, err := filepath.EvalSymlinks(filepath.Join(v.root, filepath.FromSlash(rel)))
+	if err != nil {
+		return rel
+	}
+	r, err := v.rootRel(resolved)
+	if err != nil {
+		return rel
+	}
+	if out := cleanRel(filepath.ToSlash(r)); out != "" {
+		return out
+	}
+	return rel
 }
 
 // MaxSkippedReadOnly is the most read-only notes a move or a tag rename

@@ -31,7 +31,8 @@ func TestParseConfig(t *testing.T) {
 		{name: "memory root from env", env: map[string]string{"OBSIDIAN_MEMORY_ROOT": "mem"}, wantRO: []string{}, wantMem: "mem"},
 		{name: "memory root flag beats env", args: []string{"--memory-root", "a"}, env: map[string]string{"OBSIDIAN_MEMORY_ROOT": "b"}, wantRO: []string{}, wantMem: "a"},
 		{name: "memory root outside read-only is fine", args: []string{"--readonly-folders=raw", "--memory-root=memory"}, wantRO: []string{"raw"}, wantMem: "memory"},
-		{name: "version", args: []string{"--version"}, wantRO: []string{}, wantVers: true},
+		{name: "memory root is the vault root", args: []string{"--memory-root=."}, wantErr: "vault root"},
+		{name: "memory root is the vault root, from env", env: map[string]string{"OBSIDIAN_MEMORY_ROOT": "./"}, wantErr: "vault root"},
 
 		{name: "absolute entry", args: []string{"--readonly-folders=/etc"}, wantErr: "absolute"},
 		{name: "drive entry", args: []string{`--readonly-folders=C:\x`}, wantErr: "absolute"},
@@ -75,6 +76,14 @@ func TestParseConfig(t *testing.T) {
 				t.Errorf("ShowVersion = %v", cfg.ShowVersion)
 			}
 		})
+	}
+}
+
+// --version answers whatever the other settings say.
+func TestVersionIgnoresBadSettings(t *testing.T) {
+	cfg, err := parseConfig([]string{"--version", "--memory-root=."}, env(map[string]string{"OBSIDIAN_READONLY_FOLDERS": "/abs,,../x"}))
+	if err != nil || !cfg.ShowVersion {
+		t.Fatalf("cfg %+v err %v", cfg, err)
 	}
 }
 

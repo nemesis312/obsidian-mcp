@@ -285,7 +285,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 		true,
 		reqStrParam("old_tag", "Current tag name without the # sign. Case matters. A leading # is dropped.").maxLen(tagArgMaxBytes),
 		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only. A leading # is dropped.").maxLen(tagArgMaxBytes),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roSkip).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {
 			return errorResult(scrubRoot("failed to rename tag: "+err.Error(), v.Root()))
@@ -342,11 +342,16 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	renamedOut, tooLong := pathStrings(&c, renamed[:min(len(renamed), reportMaxEntries)])
 	renamedKept, _ := fitItems(renamedOut, renameRenamedBudget, nil)
 	renamedOmitted := len(renamed) - len(renamedKept)
-	skippedOut, skippedLong := pathStrings(&c, res.SkippedReadOnly)
+	var sc clipper
+	skippedOut, skippedLong := pathStrings(&sc, res.SkippedReadOnly)
 	skippedKept, _ := fitItems(skippedOut, renameSkippedBudget, nil)
+	c.oddPath += sc.oddPath
 	c.longPath = 0
 	c.addNotes(n)
-	noteLongPaths(n, tooLong+skippedLong)
+	noteLongPaths(n, tooLong)
+	if skippedLong > 0 {
+		n.Addf("%d paths in skipped_read_only are longer than %d bytes and are shown cut, ending in ….", skippedLong, maxPathBytes)
+	}
 	if res.SkippedReadOnlyTotal > 0 {
 		n.Addf("%d notes inside read-only folders hold the tag and were left unchanged (skipped_read_only_total is exact).", res.SkippedReadOnlyTotal)
 		if omitted := res.SkippedReadOnlyTotal - len(skippedKept); omitted > 0 {

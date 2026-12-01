@@ -322,10 +322,22 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			return out
 		}
 		resp.Relations, resp.Projects, resp.Types = names(ov.Relations), names(ov.Projects), names(ov.Types)
-		resp.ReadOnlyFolders = []string{}
-		for _, f := range v.ReadOnlyFolders() {
-			resp.ReadOnlyFolders = append(resp.ReadOnlyFolders, c.name(f))
+		// Folder names are paths (set at startup, up to 512 bytes each): they
+		// are kept whole up to maxPathBytes, within a budget.
+		var rc clipper
+		roAll, roLong := pathStrings(&rc, v.ReadOnlyFolders())
+		var roDropped int
+		resp.ReadOnlyFolders, roDropped = fitItems(roAll, overviewListBudget, nil)
+		if resp.ReadOnlyFolders == nil {
+			resp.ReadOnlyFolders = []string{}
 		}
+		if roDropped > 0 {
+			n.Addf("%d read-only folders are not listed in read_only_folders, to keep the response small.", roDropped)
+		}
+		if roLong > 0 {
+			n.Addf("%d read-only folder names are longer than %d bytes and are shown cut, ending in ….", roLong, maxPathBytes)
+		}
+		c.oddPath += rc.oddPath
 		c.addNotes(&n)
 		// Each list gets its own share of the budget, so the whole response
 		// stays far under the cap whatever the vault holds.

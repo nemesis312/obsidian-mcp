@@ -8,7 +8,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
 	"github.com/nemesis312/obsidian-mcp/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 
@@ -64,6 +63,9 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	}
 
 	cfg := config{Vault: *vaultFlag, ShowVersion: *showVersion}
+	if cfg.ShowVersion {
+		return cfg, nil // --version never depends on the other settings
+	}
 	ro := *roFlag
 	if strings.TrimSpace(ro) == "" {
 		ro = getenv(envReadOnlyFolders)
@@ -72,7 +74,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	if strings.TrimSpace(mem) == "" {
 		mem = getenv(envMemoryRoot)
 	}
-	memRoot, err := memory.NormalizeRoot(strings.TrimSpace(mem))
+	memRoot, err := vault.NormalizeMemoryRoot(strings.TrimSpace(mem))
 	if err != nil {
 		return config{}, err
 	}

@@ -282,12 +282,23 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 		if !changed {
 			continue
 		}
+		// A symlink to a note inside a read-only folder is skipped too.
+		if roM != nil {
+			if err := v.checkWritableWith(roM, file); isReadOnlyRefusal(err) {
+				skippedRO = append(skippedRO, file)
+				continue
+			}
+		}
 
 		if busy != nil {
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: busy.Error()})
 			continue
 		}
 		written, err := v.renameTagInNote(renamer, file)
+		if isReadOnlyRefusal(err) { // the writer's own check caught what the plan missed
+			skippedRO = append(skippedRO, file)
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, ErrBusy) {
 				busy = err
@@ -361,4 +372,11 @@ func (v *Vault) rejectAbsoluteTag(tag string) error {
 		return ErrAbsolutePath
 	}
 	return nil
+}
+
+// isReadOnlyRefusal reports whether err is the refusal of a write inside a
+// read-only folder.
+func isReadOnlyRefusal(err error) bool {
+	var pv *PathViolation
+	return errors.As(err, &pv) && pv.Code == CodePathReadOnly
 }
