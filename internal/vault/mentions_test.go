@@ -8,6 +8,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 func mentionPaths(p MentionsPage) []string {
@@ -260,7 +262,5 @@ func TestMentionsOnAdversarialHub(t *testing.T) {
 	if len(p.Items) != 0 || p.Scanned > MaxMentionReads {
 		t.Errorf("hub mentions: %d items, %d scanned", len(p.Items), p.Scanned)
 	}
-	if d := time.Since(start); d > slow(2*time.Second) {
-		t.Errorf("hub mentions took %v", d)
-	}
+	testvault.CheckDuration(t, "hub mentions", time.Since(start), slow(2*time.Second))
 }

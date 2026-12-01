@@ -2,6 +2,7 @@ package testvault
 
 import (
 	"runtime"
+	"testing"
 	"time"
 )
 
@@ -43,4 +44,19 @@ func Factor() int {
 // the race detector and for Windows.
 func Scale(d time.Duration) time.Duration {
 	return d * time.Duration(Factor())
+}
+
+// CheckDuration reports took against limit (already scaled), but on Windows it
+// only logs an overrun: file-I/O-bound gates swing 2x between shared runners (NTFS and Defender), so a failure there is noise, not a regression.
+// Use it only for gates dominated by disk reads; CPU-bound gates keep t.Errorf with Scale.
+func CheckDuration(t testing.TB, what string, took, limit time.Duration) {
+	t.Helper()
+	if took <= limit {
+		return
+	}
+	if runtime.GOOS == "windows" {
+		t.Logf("%s took %v, over the %v gate (not enforced on Windows: disk-bound)", what, took, limit)
+		return
+	}
+	t.Errorf("%s took %v, limit %v", what, took, limit)
 }

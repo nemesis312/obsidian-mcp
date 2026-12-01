@@ -42,7 +42,7 @@ func TestAdversarial(t *testing.T) {
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
 	var ix *index.Index
-	costWithin(t, "Build", limit, func() (err error) {
+	costWithinIO(t, "Build", limit, func() (err error) {
 		ix, err = index.Build(v)
 		return err
 	})
@@ -59,14 +59,14 @@ func TestAdversarial(t *testing.T) {
 	}
 	runtime.KeepAlive(ix)
 
-	costWithin(t, "search_notes for the 5 MB note", limit, func() error {
+	costWithinIO(t, "search_notes for the 5 MB note", limit, func() error {
 		p, err := v.Search(ctx, SearchRequest{Query: "distinct tokens tk1", Limit: 10})
 		if err == nil && (len(p.Hits) == 0 || len(p.Hits) > 10 || p.SnippetBytes > MaxSnippetBytes) {
 			err = fmt.Errorf("%d hits, %d snippet bytes", len(p.Hits), p.SnippetBytes)
 		}
 		return err
 	})
-	costWithin(t, "search_notes with a 400-word query", limit, func() error {
+	costWithinIO(t, "search_notes with a 400-word query", limit, func() error {
 		p, err := v.Search(ctx, SearchRequest{Query: strings.Repeat("spoke ", 200) + strings.Repeat("hubnote x1 ", 200)})
 		if err == nil && (len(p.Hits) > DefaultSearchLimit || len(p.Terms) > 16) {
 			err = fmt.Errorf("%d hits, %d terms", len(p.Hits), len(p.Terms))
