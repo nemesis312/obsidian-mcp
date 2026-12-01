@@ -51,7 +51,7 @@ func main() {
 	// answered, not fatal. Every tool also sits behind the response-size guard.
 	s := server.NewMCPServer("obsidian-mcp", version, tools.ServerOptions()...)
 
-	// 4. Register all 24 tools (the set of tools lives in the tools package)
+	// 4. Register all 28 tools (the set of tools lives in the tools package)
 	tools.RegisterAll(s, v)
 
 	// 5. Serve via stdio
