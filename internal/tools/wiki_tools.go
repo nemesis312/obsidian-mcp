@@ -64,7 +64,7 @@ type staleResponse struct {
 
 func registerListStaleNotes(s *server.MCPServer, v *vault.Vault) {
 	params := []param{
-		dateParam("before", "List notes whose date is before this one. A date alone means the start of that day. The default is 90 days ago.", false),
+		dateParam("before", "List notes whose date is before this one. A date alone means the start of that day. The default is the start of the UTC day 90 days ago.", false),
 	}
 	params = append(params, filterParams("folder", "project", "type")...)
 	params = append(params, limitParam(wikiListDefault, wikiListMax), cursorParam())
@@ -72,7 +72,7 @@ func registerListStaleNotes(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("list_stale_notes",
 		"List the notes that were not updated for a long time, oldest first. It is one of the lint lists of a wiki: review these notes, then update or retire them. "+
 			"A note is stale when its date is before the cutoff. The date is the frontmatter updated value, else the file modification time; nothing else counts (age only). "+
-			"before sets the cutoff and defaults to 90 days ago. "+
+			"before sets the cutoff and defaults to the start of the UTC day 90 days ago, so a call with no before lists the notes not updated since then, and the cutoff stays the same all day. "+
 			"Notes inside a read-only folder are left out: raw sources are not wiki pages to review. "+
 			"folder, project and type limit the list. "+
 			"Returns 50 items by default and 100 at most (limit). "+
@@ -93,7 +93,7 @@ func registerListStaleNotes(s *server.MCPServer, v *vault.Vault) {
 		before := a.Time("before")
 		if before.IsZero() {
 			before = staleCutoff(time.Now())
-			n.Addf("before was not given, so the cutoff is %d days ago.", staleDefaultDays)
+			n.Addf("before was not given, so the cutoff is the start of the UTC day %d days ago (before shows it). It stays the same all day.", staleDefaultDays)
 		}
 		page, err := v.StaleNotes(a.Filter(), before, cur.After, a.Int("limit"))
 		if err != nil {
@@ -222,7 +222,16 @@ func registerListUningestedSources(s *server.MCPServer, v *vault.Vault) {
 			n.Add("The cursor points past the end of the list, so there are no more items.")
 		}
 		if page.Note == "" && page.Total == 0 {
-			n.Add("Every file in the read-only folders is linked from a note outside them.")
+			switch {
+			case page.Files == 0 && a.Given("folder"):
+				n.Add("This folder has no files.")
+			case page.Files == 0:
+				n.Add("The read-only folders have no files.")
+			case a.Given("folder"):
+				n.Add("Every file in this folder is linked from a note outside the read-only folders.")
+			default:
+				n.Add("Every file in the read-only folders is linked from a note outside them.")
+			}
 		}
 		nextCursor := ""
 		if next != "" {

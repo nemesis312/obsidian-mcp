@@ -159,6 +159,9 @@ type SourcePage struct {
 	Next    string
 	Folders []string
 	Note    string
+	// Files counts every file under Folders, linked or not, so an empty list
+	// can be told from a list of files that are all linked.
+	Files int
 }
 
 // UningestedSources lists the files under the read-only folders that no note
@@ -194,8 +197,11 @@ func (v *Vault) UningestedSources(folder, after string, limit int) (SourcePage, 
 	if err != nil {
 		return SourcePage{}, err
 	}
+	page.Folders = roots
 	var items []SourceItem
-	for _, fe := range ix.FilesIn(roots, nil) {
+	all := ix.FilesIn(roots, nil)
+	page.Files = len(all)
+	for _, fe := range all {
 		if ix.LinkedFromOutside(fe.Path, roFolders) {
 			continue
 		}

@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
@@ -783,10 +784,15 @@ func (v *Vault) OverviewWithExtras(f index.Filter, top int) (index.Overview, Ove
 	projects := map[string]struct{}{}
 	for _, p := range paths {
 		if m, _, ok := ix.NoteMeta(p); ok {
-			projects[strings.ToLower(m.Project)] = struct{}{}
+			projects[markdown.Key(index.CleanProject(m.Project))] = struct{}{}
 		}
 	}
 	ex.MemoryProjects = len(projects)
-	_, ex.AgentsMD = ix.Canonical("AGENTS.md")
+	// AGENTS.md counts only when get_note can read it: a regular file inside
+	// the vault (a symlink to a file outside it is not).
+	if canon, ok := ix.Canonical("AGENTS.md"); ok {
+		_, _, rerr := v.ReadNoteHead(canon, 1)
+		ex.AgentsMD = rerr == nil
+	}
 	return ov, ex, nil
 }
