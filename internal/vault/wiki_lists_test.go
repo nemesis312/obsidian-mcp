@@ -344,6 +344,29 @@ func TestUningested50kFiles(t *testing.T) {
 		t.Errorf("total %d items %d", p.Total, len(p.Items))
 	}
 	testvault.CheckDuration(t, "one page of 50k sources", took, testvault.Scale(500*time.Millisecond))
+
+	// Engine only: FilesIn and the LinkedFromOutside loop on the warmed
+	// index, with no refresh and no disk, so the gate is hard.
+	ix, err := v.freshIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro := v.ReadOnlyFolders()
+	start = time.Now()
+	n := 0
+	for _, fe := range ix.FilesIn(ro, nil) {
+		if !ix.LinkedFromOutside(fe.Path, ro) {
+			n++
+		}
+	}
+	engine := time.Since(start)
+	t.Logf("engine part took %v", engine)
+	if n != 49999 {
+		t.Errorf("engine counted %d un-ingested, want 49999", n)
+	}
+	if limit := testvault.Scale(100 * time.Millisecond); engine > limit {
+		t.Errorf("engine part took %v, limit %v", engine, limit)
+	}
 }
 
 func TestUningestedCanvasNotListed(t *testing.T) {

@@ -226,6 +226,8 @@ func (v *Vault) narrowToReadOnly(m *ReadOnlyMatcher, folder string) (string, err
 	if norm == "" {
 		return "", bad()
 	}
+	// Folder stats the path on a lexical miss: accepted, because it is what
+	// detects a symlink alias of a read-only folder.
 	hit := m.Folder(norm)
 	if hit == "" {
 		return "", bad()
