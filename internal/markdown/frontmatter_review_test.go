@@ -43,6 +43,43 @@ func TestBlockScalarLastKey(t *testing.T) {
 	}
 }
 
+// The reader and the editor decode a block scalar at the end of the
+// frontmatter alike: the line break before the closing --- belongs to it.
+func TestParseKeepsFinalNewlineOfLastBlockScalar(t *testing.T) {
+	cases := []struct {
+		name, in, want string
+	}{
+		{"literal clip", "---\ndesc: |\n  a\n  b\n---\n", "a\nb\n"},
+		{"folded clip", "---\ndesc: >\n  a\n  b\n---\n", "a b\n"},
+		{"literal keep", "---\ndesc: |+\n  a\n  b\n---\n", "a\nb\n"},
+		{"literal strip", "---\ndesc: |-\n  a\n  b\n---\n", "a\nb"},
+		{"crlf", "---\r\ndesc: |\r\n  a\r\n  b\r\n---\r\n", "a\nb\n"},
+		{"bom", "\uFEFF---\ndesc: |\n  a\n---\n", "a\n"},
+		{"not last", "---\ndesc: |\n  a\n  b\nz: 1\n---\n", "a\nb\n"},
+		{"plain scalar", "---\ndesc: v\n---\n", "v"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			fm, _, err := markdown.ParseFrontmatter(c.in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fm.Data["desc"] != c.want {
+				t.Errorf("desc = %q, want %q", fm.Data["desc"], c.want)
+			}
+			// Editing a neighbour never changes what the reader sees.
+			out, err := markdown.UpdateFrontmatter(c.in, map[string]any{"zz": 1})
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, _, err := markdown.ParseFrontmatter(out)
+			if err != nil || after.Data["desc"] != fm.Data["desc"] {
+				t.Errorf("after an edit desc = %q, %v", after.Data["desc"], err)
+			}
+		})
+	}
+}
+
 func TestDocumentEndRefused(t *testing.T) {
 	cases := map[string]string{
 		"document end":         "---\na: 1\n...\nb: 2\n---\nx\n",

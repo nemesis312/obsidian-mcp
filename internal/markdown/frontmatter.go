@@ -108,7 +108,9 @@ func parseFrontmatter(content string) (*Frontmatter, string, error) {
 	var data map[string]interface{}
 	var doc yaml.Node
 	if len(fmRaw) > 0 {
-		if err := yaml.Unmarshal([]byte(fmRaw), &doc); err != nil {
+		// The line break before the closing delimiter belongs to the YAML
+		// text: a block scalar in the last key ends with it (clip, keep).
+		if err := yaml.Unmarshal([]byte(fmRaw+"\n"), &doc); err != nil {
 			return nil, content, fmt.Errorf("invalid frontmatter YAML: %w", err)
 		}
 		if err := checkYAMLNode(&doc); err != nil {
