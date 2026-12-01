@@ -5,7 +5,7 @@ This vault is long-term memory and a wiki for AI agents. You reach it through an
 Short rules, most important first:
 
 1. Start a task with `get_session_context`. End it with `save_memory`.
-2. Write a link as plain `[[note name]]` text. Never put a link inside backticks or a code fence: it does not count as a link.
+2. Write a link as plain `[[file-name]]` text, with the file name of the page (without `.md`), never its title. `save_memory` returns the ready-to-paste link in `link`. Never put a link inside backticks or a code fence: it does not count as a link.
 3. Replacing or deleting existing text needs `expected_version`. Copy it from `get_note` or from the result of your last write of that note. Never invent one.
 4. A read-only folder cannot be changed by any write tool. Never try to work around a refusal.
 5. Read the `notes` of every result. They say what was cut, ignored or may be out of date.
@@ -26,7 +26,7 @@ Before a task:
 
 During a task:
 - Read a note with `get_note`, using the `path` from a result.
-- Link what you write with `[[note name]]`.
+- Link what you write with `[[file-name]]`: the `link` that `save_memory` returned, or the file name in a `path` that a search returned. A title such as `[[Acme Corp]]` does not resolve to `acme-corp.md`: it stays an unresolved link.
 
 After a task, or at each decision, bug fix or dead end:
 - Call `save_memory`. See section 3.
@@ -40,23 +40,25 @@ After a task, or at each decision, bug fix or dead end:
 - Where it goes: `{{memory_root}}/<project>/<type>/<YYYY-MM-DD>-<slug>.md`. The wiki types have no date in the name, because they are updated in place and linked by name.
 - Status: a bug starts `open`, everything else `active`. Send `status` (for example `resolved`) to change it.
 - Fields: `content` (at most 65,536 bytes), `tags` (at most 20), `outcome`, `correction`, `related`, `supersedes`, `derived_from`, `id`.
+- The file name is made from the title: "Acme Corp" becomes `acme-corp.md`. Memories other than the wiki types start with the date, such as `2026-12-01-acme-corp.md`; its link is `[[2026-12-01-acme-corp]]`. Copy the `link` from the result instead of working it out.
 
 Identity:
-- A memory is found by its `id` when you send one. Otherwise it is found by `project`, `type` and `title`. Saving again with the same identity updates the same note. It never makes a copy, even when two processes save at the same moment.
+- A memory is found by its `id` when you send one. Otherwise it is found by `project` and `title`. Saving again with the same identity updates the same note. It never makes a copy, even when two processes save at the same moment.
+- A title is unique within a project, whatever the type. Saving a different `type` under an existing title is refused ("a memory keeps its type"). Give the second page a distinct title (for example "Acme Corp (vendor)"), or give it its own `id`. This matters in a wiki: a `source` page and an `entity` page about the same name need different titles.
 - Use a stable `id` (a ticket key, for example) when the title may change.
 - Changing the `type` or the `project` of an existing memory is refused.
 
 Updates are additive:
 - On an existing memory, `content` is added as a dated entry under a `## Updates` heading. The old text is kept.
 - `tags`, `related`, `supersedes` and `derived_from` are added to the existing ones. A field you send (`status`, `outcome`, `correction`) replaces its old value. A field you leave out stays as it is.
-- Saving the same content again reports `unchanged` and writes nothing, so a retry is safe.
+- Sending `content` that repeats the latest entry reports `unchanged` and writes nothing, so a retry is safe. New content is always added as a new entry.
 - To rewrite or remove text, send `replace_body` true with the whole new `content` and `expected_version`. Without `expected_version` the call is refused and nothing changes.
-- The result has `action` (`created`, `updated` or `unchanged`), `id`, `path`, `version`, `superseded`, `not_superseded` and `notes`. Pass `version` as `expected_version` to your next write of that note.
+- The result has `action` (`created`, `updated` or `unchanged`), `id`, `path`, `link`, `version`, `superseded`, `not_superseded` and `notes`. Pass `version` as `expected_version` to your next write of that note.
 
 Links in a save:
-- `related`, `supersedes` and `derived_from` take the file name of a note or its vault path (for example `memory/app/decision/old.md` or `old`). They do not take a title.
-- `related` is written as links under a `## Related` heading, and `derived_from` as a "Derived from" line. A name that matches no note is kept as written (a link to a note that does not exist yet) and the result says so in `notes`.
-- Put `[[name]]` links in `content` too, as plain text, so the graph shows them.
+- `related`, `supersedes` and `derived_from` take the file name of a note or its vault path (for example `memory/app/decision/old.md` or `old`), not a title. `derived_from` also takes the vault path of an existing file that is not a note, such as `raw/demo/report.pdf`.
+- `related` is written as links under a `## Related` heading, and `derived_from` as a "Derived from" line. A name that matches nothing is kept as written (a link to a page that does not exist yet) and the result says so in `notes`. When two notes share a file name, use the vault path.
+- Put `[[file-name]]` links in `content` too, as plain text, so the graph shows them.
 
 Supersedes:
 - `supersedes` marks each target memory `status: superseded` in the same call. It changes nothing else in the old note.
@@ -86,7 +88,7 @@ save_memory(project="billing-api", type="decision", title="Use idempotency keys"
 - If a write is refused because the note changed, the answer holds the current version. Read the note again, redo your change on the new text, then retry.
 - Prefer small edits: `append_to_note` to add text, `edit_section` for one section, `update_frontmatter` for fields. `update_frontmatter` changes only the keys it names and keeps the rest of the frontmatter as written.
 - `create_note` never overwrites: it fails when the note exists.
-- Unknown or misspelt parameters are refused with nothing changed. Read the message and fix the name.
+- Write tools refuse unknown or misspelt parameters with nothing changed: read the message and fix the name. Read tools ignore an unknown parameter and say so in `notes`, so check `notes` when a search seems to ignore a filter.
 - Large lists are paged. When `next_cursor` is present, call again with the same arguments and `cursor` set to `next_cursor`, unchanged. Do not assume the first page is everything.
 
 ## 6. Read-only folders and raw sources
@@ -94,8 +96,8 @@ save_memory(project="billing-api", type="decision", title="Use idempotency keys"
 - A read-only folder holds raw sources that humans curate. No write tool may create, change, move into, move out of or delete anything inside it. A write there is refused with the folder named and nothing changed. Do not retry it in another way.
 - Reading is unchanged. Notes in a read-only folder are indexed, searchable and can be linked to.
 - This server reads notes only. To read a file that is not a Markdown note (a PDF, an image, a data file), use your own file access on the vault folder.
-- `list_uningested_sources` lists the files in the read-only folders that no note outside them links to yet.
-- When a tool must change a note that links to a note in a read-only folder, it skips that note and reports it. Tell the user instead of forcing it.
+- `list_uningested_sources` lists the files in the read-only folders that no note outside them links to yet. Its `folder` must be a read-only folder, or a folder inside one (for example `raw/demo`); it is not a wiki folder.
+- When `move_note` rewrites links, a note inside a read-only folder that links to the moved note is left unchanged and listed in `skipped_read_only`. `rename_tag` likewise skips the notes in read-only folders that hold the tag. Those notes are not errors, but their links or tags may now be out of date: tell the user instead of forcing it.
 
 ## 7. The wiki
 
@@ -112,30 +114,30 @@ Page types:
 - `concept`: an idea, term or topic.
 - `synthesis`: a comparison, an overview, or an answer worth keeping.
 
-`index.md` format. One `##` heading per category, in this set: Sources, Entities, Concepts, Synthesis, Other. Under each, one line per page: a link, a space, a hyphen, a space, a summary of at most 160 characters. (The example is in a code fence on purpose, so these sample links are not real links. In the real file, write them as plain text.)
+`index.md` format. One `##` heading per category, in this set: Sources, Entities, Concepts, Synthesis, Other. Link to each page by its file name (the `link` that `save_memory` returned), not by its title. Under each heading, one line per page: a link, a space, a hyphen, a space, a one-line summary, ideally under 160 characters. (The example is in a code fence on purpose, so these sample links are not real links. In the real file, write them as plain text.)
 
 ```
 ## Sources
 - [[alpha-notes]] - Summary of the alpha notes: scope and main claims.
 ## Entities
-- [[Acme Corp]] - Vendor named in two sources.
+- [[acme-corp]] - Vendor named in two sources.
 ## Concepts
-- [[Zebra Protocol]] - The handshake the sources disagree about.
+- [[zebra-protocol]] - The handshake the sources disagree about.
 ## Synthesis
-- [[Alpha vs beta]] - Comparison of the two sources.
+- [[alpha-vs-beta]] - Comparison of the two sources.
 ## Other
-- [[Open questions]] - Gaps found while linting.
+- [[open-questions]] - Gaps found while linting.
 ```
 
 `log.md` format. Append only, oldest first. Each entry starts with a heading of the form `## [YYYY-MM-DD] <operation> | <Title>`. The operation is `ingest`, `query` or `lint`. The date is UTC. Optional bullets under it link the pages touched.
 
 ```
 ## [2026-12-01] ingest | Alpha notes and beta notes
-- Created [[alpha-notes]] and [[Acme Corp]]
+- Created [[alpha-notes]] and [[acme-corp]]
 ## [2026-12-01] query | How do alpha and beta differ
-- Filed [[Alpha vs beta]]
+- Filed [[alpha-vs-beta]]
 ## [2026-12-02] lint | Weekly pass
-- Found one unresolved link: Zebra Protocol
+- Found one unresolved link: zebra-protocol
 ```
 
 Create the two files with `create_note` when the project has none (it fails if the file exists). Edit `index.md` with `edit_section` or `append_to_note`. Only ever add to `log.md`, with `append_to_note`.
@@ -144,7 +146,7 @@ Create the two files with `create_note` when the project has none (it fails if t
 
 1. Read the source. A Markdown note: `get_note`. Any other file: your own file access.
 2. Call `save_memory` with `type` `source`, a `title`, a short `content` and `derived_from` set to the raw file.
-3. For each entity and concept the source mentions, call `search_memory` first. If a page exists, call `save_memory` again with the same `project`, `type` and `title`: the new facts are added as a dated entry. If not, create it. Link the pages to each other with `related` and with `[[name]]` in `content`. One source can touch 10 to 15 pages.
+3. For each entity and concept the source mentions, call `search_memory` first. If a page exists, call `save_memory` again with the same `project` and `title`: the new facts are added as a dated entry. If not, create it. Titles are unique within a project whatever the type, so a `source` page and an `entity` page must not share a title: title the source page after the document ("Alpha notes") and the entity page after the thing ("Acme Corp"). Link the pages to each other with `related` and with `[[file-name]]` in `content`. One source can touch 10 to 15 pages.
 4. If the new source contradicts or replaces an older claim, say so in the page, and use `supersedes` when a whole memory is replaced.
 5. Add a line to `index.md` for each new page, and edit the line of a page that changed a lot.
 6. Add an `ingest` entry to `log.md`.
@@ -157,11 +159,11 @@ Create the two files with `create_note` when the project has none (it fails if t
 
 ### Lint: check the wiki
 
-Mechanical checks, one tool each. Pass `folder` to limit a list to one wiki, for example `{{memory_root}}/<project>`.
+Mechanical checks, one tool each. `get_orphaned_notes`, `list_unresolved_links` and `list_stale_notes` take a `folder` that limits the list to one wiki, for example `{{memory_root}}/<project>`.
 - `get_orphaned_notes`: notes with no links in or out. `index.md` and `log.md` may show up here. That is expected, unless something links to them.
 - `list_unresolved_links`: names that are linked but have no note. Create the page, or fix the link.
 - `list_stale_notes`: notes not updated since a cutoff, oldest first. `before` sets the cutoff. Without it the cutoff is the start of the UTC day 90 days ago. A note's date is its `updated` frontmatter value, else the file time. Age is the only test. Notes in read-only folders are left out.
-- `list_uningested_sources`: raw files in the read-only folders that no note outside them links to. Ingest them, or link them from a page.
+- `list_uningested_sources`: raw files in the read-only folders that no note outside them links to. Ingest them, or link them from a page. Do not pass the wiki folder to it: its `folder` is a read-only folder.
 
 Each list is paged. Follow `next_cursor` until it is gone.
 
@@ -176,7 +178,7 @@ Fix what you can with `save_memory` and `edit_section`, list what you cannot fix
 
 - Search before you save, so you update instead of duplicating.
 - One memory per decision or bug. Keep titles short and stable.
-- Prefer `[[note name]]` links to prose like "see the other note".
+- Prefer `[[file-name]]` links to prose like "see the other note".
 - Do not paste passwords, API keys or access tokens into a note.
 - When a tool returns an error, read the message. It names the parameter or the rule.
 - When you are unsure what the vault holds, call `get_vault_overview` first.

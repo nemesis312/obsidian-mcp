@@ -1075,6 +1075,26 @@ func (ix *Index) Address(target string) links.Resolution {
 	return links.Resolution{Status: links.Resolved, Path: res.Path}
 }
 
+// AddressAny is Address that also finds a file that is not a note: a name or
+// path that matches an attachment (a PDF, an image) comes back Resolved with
+// Attachment true. Address reports those as unresolved because a note tool
+// cannot use them; a caller that only needs to know whether a link target
+// exists uses this one.
+func (ix *Index) AddressAny(target string) links.Resolution {
+	if strings.TrimSpace(target) == "" {
+		return links.Resolution{Status: links.Unresolved}
+	}
+	ix.mu.RLock()
+	res := ix.resolver.Resolve(addressSource, links.Ref{Kind: links.KindWikilink, Target: target})
+	ix.mu.RUnlock()
+	if res.Status == links.Ambiguous {
+		cands := append([]string(nil), res.Candidates...)
+		sort.Strings(cands)
+		return links.Resolution{Status: links.Ambiguous, Candidates: cands}
+	}
+	return res
+}
+
 // NotePaths returns every indexed note path, sorted, without refreshing.
 func (ix *Index) NotePaths() []string {
 	ix.mu.RLock()

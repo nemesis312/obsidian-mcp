@@ -40,6 +40,7 @@ type saveMemoryResponse struct {
 	Action        string                `json:"action"`
 	ID            string                `json:"id"`
 	Path          string                `json:"path"`
+	Link          string                `json:"link"`
 	Version       string                `json:"version"`
 	Superseded    []string              `json:"superseded"`
 	NotSuperseded []vault.NotSuperseded `json:"not_superseded"`
@@ -50,24 +51,24 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 	newWriteTool("save_memory",
 		"Save a memory as a note under the memory folder: a decision, a bug, a session summary, a lesson, a plain note, or a page of the LLM wiki (source, entity, concept, synthesis). "+
 			"project and title are required; the note's place and name come from them, so send neither a path nor a date. "+
-			"Identity: a memory is found by its id when you send one, otherwise by project, type and title. Saving again with the same identity updates the same note and never makes a copy, even when a second process saves at the same moment. "+
+			"Identity: a memory is found by its id when you send one, otherwise by project and title: a title is unique within a project whatever the type, so saving a different type under an existing title is refused (give the page a distinct title or an id of its own). Saving again with the same identity updates the same note and never makes a copy, even when a second process saves at the same moment. "+
 			"A new note is created with the frontmatter project, type, status (a bug starts open, everything else active), tags, outcome, correction, relations and dates. "+
 			"An update is additive: content is appended as a dated entry under ## Updates, tags and relations are added to the existing ones, and every field you send replaces its old value (status, outcome, correction). Fields you leave out stay as they are. "+
-			"Saving the same content again reports unchanged and writes nothing. "+
+			"Sending content that repeats the latest entry reports unchanged and writes nothing, so a retry is safe. "+
 			"To remove or rewrite text, send replace_body true with the full new content and expected_version (the version from get_note or an earlier save_memory result); without expected_version it is refused with nothing changed. Changing the type or the project of an existing id is refused. "+
 			"content is at most 65,536 bytes (64 KiB), tags at most 20, and each of related, supersedes and derived_from at most 50 entries. "+
 			"related, supersedes and derived_from take the file name of a note or its vault path (memory/app/decision/old.md or old), not a title. related is written as links in a ## Related section of the body, and derived_from as a Derived from line; a name that matches no note is kept as written (a ghost link) and said in notes. A supersedes name that matches no note, or more than one, is reported in not_superseded. "+
 			"supersedes marks each target memory status superseded in the same call; the new note is written first, so repeating the call finishes a marking that was interrupted. "+
 			"Links in content are plain [[name]] links: never put them inside backticks or code fences, where they do not count as links. "+
-			"Returns success, action (created, updated or unchanged), id, path (pass it to get_note), version (pass it as expected_version to a later write), superseded (paths marked), not_superseded (each with path and reason) and notes. "+
+			"Returns success, action (created, updated or unchanged), id, path (pass it to get_note), link (the ready-to-paste wikilink to this note, for example [[acme-corp]]: use it, or the file name in path, to link to the note, never its title), version (pass it as expected_version to a later write), superseded (paths marked), not_superseded (each with path and reason) and notes. "+
 			"Unknown or misspelt parameters are refused with nothing changed. "+
 			"Before saving, find existing memories with search_memory; at the start of a task call get_session_context; to turn corrections into a lessons file call materialize_lessons.",
 		true,
 		reqStrParam("project", "Project the memory belongs to, for example billing-api. Required. Notes of one project share a folder."),
-		reqStrParam("title", "Short title of the memory. Required. With project and type it identifies the memory, so saving the same title again updates it."),
+		reqStrParam("title", "Short title of the memory. Required. With project it identifies the memory, so saving the same title again updates it. A title is unique within a project whatever the type."),
 		strParam("type", "Kind of memory: decision, session, bug, note, lesson, source, entity, concept or synthesis. Any other text is accepted and kept, with a note in the result. Required for a new memory."),
 		strParam("content", "Text of the memory (Markdown). At most 65,536 bytes. On an update it is added as a dated entry; with replace_body it replaces the whole body.").rawText().maxLen(memory.MaxContentBytes),
-		strParam("id", "Stable identity of the memory, for example a ticket key. Optional: without it the identity is project, type and title. At most 128 bytes, no / or \\ characters."),
+		strParam("id", "Stable identity of the memory, for example a ticket key. Optional: without it the identity is project and title. At most 128 bytes, no / or \\ characters."),
 		strParam("status", "Status of the memory, for example open, active, resolved. Default: open for a bug, active for anything else. Only a status you send changes an existing one."),
 		listParam("tags", "Tags to add, without the # sign. Array of strings, or one comma-separated string.", memory.MaxTags),
 		strParam("outcome", "How the work turned out: useful, dead_end or corrected. dead_end and corrected memories become lessons. Another text is kept as sent, with a note in the result, and never becomes a lesson."),
@@ -110,7 +111,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 		}
 		c.addNotes(&n)
 		return jsonResult(saveMemoryResponse{
-			Success: true, Action: res.Action, ID: res.ID, Path: res.Path, Version: res.Version,
+			Success: true, Action: res.Action, ID: res.ID, Path: res.Path, Link: res.Link, Version: res.Version,
 			Superseded: nonNil(superseded), NotSuperseded: nonNilNS(not), Notes: n,
 		})
 	})

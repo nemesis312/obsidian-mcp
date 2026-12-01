@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"sort"
 	"strings"
@@ -50,9 +51,14 @@ func (e *env) guide() (guideOut, int) {
 // snakeRE matches the snake_case words of a text: tool and parameter names.
 var snakeRE = regexp.MustCompile(`\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b`)
 
+// extraNames are the snake_case words the guide may use that are neither a
+// tool nor a parameter: a value of a parameter and fields of responses. Each
+// must be used by the guide (a test fails on an unused one), so the list cannot
+// grow stale.
+var extraNames = []string{"dead_end", "read_with", "read_only_folders", "next_cursor", "not_superseded", "skipped_read_only"}
+
 // knownNames is every snake_case name the guide may use: the tool names, every
-// parameter of every tool, and the few words that are values or response
-// fields.
+// parameter of every tool, and extraNames.
 func knownNames(e *env) map[string]bool {
 	known := map[string]bool{}
 	for _, n := range registeredToolNames(e) {
@@ -61,10 +67,7 @@ func knownNames(e *env) map[string]bool {
 			known[p] = true
 		}
 	}
-	for _, w := range []string{
-		"dead_end", "read_with", "read_only_folders", "agents_md_in_vault", "vault_copy", "next_cursor",
-		"not_superseded", "date_from", "memory_root", "readonly_folders", "estimated_tokens",
-	} {
+	for _, w := range extraNames {
 		known[w] = true
 	}
 	return known
@@ -85,6 +88,11 @@ func TestGuideNamesOnlyRealTools(t *testing.T) {
 		}
 	}
 	both := guide.Template() + "\n" + guide.Instructions()
+	for _, w := range extraNames {
+		if !strings.Contains(both, w) {
+			t.Errorf("%q is allowed by extraNames but the guide never uses it; remove it", w)
+		}
+	}
 	for _, n := range phase5Tools {
 		if !strings.Contains(guide.Template(), n) {
 			t.Errorf("the template does not mention %s", n)
@@ -302,5 +310,161 @@ func TestServerSendsInstructions(t *testing.T) {
 	}
 	if got.Result.Instructions != guide.Instructions() || got.Result.Instructions == "" {
 		t.Errorf("initialize returned instructions %q", got.Result.Instructions)
+	}
+}
+
+var (
+	callRE      = regexp.MustCompile(`\b([a-z]+(?:_[a-z]+)+)\(((?:[a-z_]+=[^\n]*\n?\s*)+)`)
+	argNameRE   = regexp.MustCompile(`\b([a-z][a-z_]*)=`)
+	ofToolRE    = regexp.MustCompile("`([a-z_]+)` of `([a-z]+(?:_[a-z]+)+)`")
+	toolWithRE  = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)` with `([a-z_]+)`")
+	takesFolder = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)` (?:with|takes) (?:a |an )?`([a-z_]+)`")
+)
+
+// Where the template writes a call, tool(param=...), or says "`param` of
+// `tool`" or "`tool` with `param`", the parameter belongs to that tool.
+func TestGuideParamsBelongToTheirTool(t *testing.T) {
+	e := newEnv(t)
+	has := func(tool, param string) bool {
+		st := e.s.GetTool(tool)
+		if st == nil {
+			return false
+		}
+		_, ok := toolSchema(st.Tool).Properties[param]
+		return ok
+	}
+	checked := 0
+	tpl := guide.Template()
+	for _, m := range callRE.FindAllStringSubmatch(tpl, -1) {
+		for _, am := range argNameRE.FindAllStringSubmatch(m[2], -1) {
+			checked++
+			if !has(m[1], am[1]) {
+				t.Errorf("the example call %s(%s=...) names a parameter the tool does not have", m[1], am[1])
+			}
+		}
+	}
+	for _, m := range ofToolRE.FindAllStringSubmatch(tpl, -1) {
+		checked++
+		if !has(m[2], m[1]) {
+			t.Errorf("%q: %s is not a parameter of %s", m[0], m[1], m[2])
+		}
+	}
+	for _, re := range []*regexp.Regexp{toolWithRE, takesFolder} {
+		for _, m := range re.FindAllStringSubmatch(tpl, -1) {
+			if e.s.GetTool(m[1]) == nil {
+				continue // not a tool: "`param` with ..." prose
+			}
+			if !has(m[1], m[2]) {
+				// "`save_memory` with `project`" style: the second word may be
+				// a value or a field, not a parameter. Only flag a name that
+				// is a parameter of some other tool but not of this one.
+				if knownNames(e)[m[2]] && !contains(extraNames, m[2]) {
+					t.Errorf("%q: %s is not a parameter of %s", m[0], m[2], m[1])
+				}
+				continue
+			}
+			checked++
+		}
+	}
+	if checked < 6 {
+		t.Errorf("only %d tool and parameter pairs were checked: the patterns no longer match the template", checked)
+	}
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// The guide says what is true about the links, identity and read-only skips.
+func TestTemplateClaims(t *testing.T) {
+	tpl := guide.Template()
+	for _, want := range []string{
+		"never its title",
+		"unique within a project, whatever the type",
+		"`skipped_read_only`",
+		"repeats the latest entry",
+		"ideally under 160 characters",
+		"Read tools ignore an unknown parameter",
+		"must be a read-only folder",
+	} {
+		if !strings.Contains(tpl, want) {
+			t.Errorf("the template does not say %q", want)
+		}
+	}
+	for _, bad := range []string{"[[Acme Corp]]`, which", "at most 160", "Saving the same content again"} {
+		if strings.Contains(tpl, bad) {
+			t.Errorf("the template still says %q", bad)
+		}
+	}
+	// Every wikilink in an example fence is a slug: no capitals, no spaces.
+	inFence := false
+	for _, line := range strings.Split(tpl, "\n") {
+		if strings.HasPrefix(line, "```") {
+			inFence = !inFence
+			continue
+		}
+		if !inFence {
+			continue
+		}
+		for _, m := range regexp.MustCompile(`\[\[([^\]]*)\]\]`).FindAllStringSubmatch(line, -1) {
+			if !regexp.MustCompile(`^[a-z0-9/_-]+$`).MatchString(m[1]) {
+				t.Errorf("the example link %q is not a file name", m[0])
+			}
+		}
+	}
+}
+
+// A lowercase agents.md at the root is the vault copy, with its real path.
+func TestGetAgentGuideLowercaseFile(t *testing.T) {
+	e := newEnv(t)
+	e.write("agents.md", "# local\n")
+	out, _ := e.guide()
+	if !out.VaultCopy || out.VaultCopyPath != "agents.md" {
+		t.Errorf("vault_copy %v, path %q for agents.md", out.VaultCopy, out.VaultCopyPath)
+	}
+	if !strings.Contains(strings.Join(notesOf(t, out.Notes), " "), "path agents.md") {
+		t.Errorf("the note must name the real path: %s", out.Notes)
+	}
+}
+
+// An AGENTS.md over the read cap cannot be read by get_note, so it is not the
+// vault copy and the overview says to use the built-in guide.
+func TestGetAgentGuideHugeFileIsNotACopy(t *testing.T) {
+	if testing.Short() {
+		t.Skip("creates a 65 MiB sparse file")
+	}
+	e := newEnv(t)
+	e.sparse("AGENTS.md", "# huge\n", vault.MaxNoteBytes+1024)
+	out, _ := e.guide()
+	if out.VaultCopy || out.VaultCopyPath != "" {
+		t.Errorf("vault_copy %v, path %q for a file over the read cap", out.VaultCopy, out.VaultCopyPath)
+	}
+	if rw := e.readWith(); rw != "get_agent_guide" {
+		t.Errorf("read_with is %q for a file over the read cap", rw)
+	}
+}
+
+// The guide is returned even when the vault cannot be scanned.
+func TestGetAgentGuideWithBrokenVault(t *testing.T) {
+	e := newEnv(t)
+	e.write("AGENTS.md", "# local\n")
+	if err := os.RemoveAll(e.root); err != nil {
+		t.Fatal(err)
+	}
+	text, isErr := e.call("get_agent_guide", map[string]any{})
+	if isErr {
+		t.Fatalf("get_agent_guide failed on a vault that cannot be scanned: %s", text)
+	}
+	var out guideOut
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Text == "" || out.VaultCopy || out.VaultCopyPath != "" {
+		t.Errorf("text %d bytes, vault_copy %v, path %q", len(out.Text), out.VaultCopy, out.VaultCopyPath)
 	}
 }

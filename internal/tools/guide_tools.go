@@ -18,10 +18,6 @@ func init() { register(registerGetAgentGuide) }
 // points to get_vault_overview for the rest.
 const guideFolderBudget = 8 * 1024
 
-// guideVaultCopyPath is the note whose presence at the vault root means the
-// vault has its own copy of the guide.
-const guideVaultCopyPath = "AGENTS.md"
-
 type agentGuideResponse struct {
 	Text          string `json:"text"`
 	Source        string `json:"source"`
@@ -41,11 +37,15 @@ func registerGetAgentGuide(s *server.MCPServer, v *vault.Vault) {
 			"When vault_copy is true, read that file with get_note: it is the vault's own version and wins where it differs. "+
 			"get_vault_overview also says, in conventions.read_with, which of get_note and get_agent_guide to use.",
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		copyAt, err := v.AgentsMDAtRoot()
-		if err != nil {
-			return toolError(v, err)
-		}
 		n := a.Notes()
+		// The guide is built into the server, so it is returned even when the
+		// vault cannot be walked: the answer then says no vault copy was found.
+		copyPath, err := v.AgentsMDAtRoot()
+		indexFailed := err != nil
+		if indexFailed {
+			copyPath = ""
+			n.Add("The vault could not be scanned, so it is not known whether it has its own AGENTS.md. This is the built-in guide. Try again, or call get_note with path AGENTS.md.")
+		}
 		var c clipper
 		root, _ := c.path(v.MemoryRoot())
 		folders, long := pathStrings(&c, v.ReadOnlyFolders())
@@ -60,10 +60,12 @@ func registerGetAgentGuide(s *server.MCPServer, v *vault.Vault) {
 			Text:   guide.Render(root, folders),
 			Source: "built_in",
 		}
-		if copyAt {
-			resp.VaultCopy, resp.VaultCopyPath = true, guideVaultCopyPath
-			n.Add("This vault has its own AGENTS.md at its root. Read it with get_note (path AGENTS.md); where it differs from this text, follow the vault's file.")
-		} else {
+		if copyPath != "" {
+			var pc clipper
+			shown, _ := pc.path(copyPath)
+			resp.VaultCopy, resp.VaultCopyPath = true, shown
+			n.Addf("This vault has its own AGENTS.md at its root. Read it with get_note (path %s); where it differs from this text, follow the vault's file.", shown)
+		} else if !indexFailed {
 			n.Add("The vault has no AGENTS.md at its root, so this built-in text is the guide. The server does not create the file; a person can copy this text into the vault to adapt it.")
 		}
 		resp.Notes = n

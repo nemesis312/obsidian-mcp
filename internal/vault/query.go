@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -788,29 +789,41 @@ func (v *Vault) OverviewWithExtras(f index.Filter, top int) (index.Overview, Ove
 		}
 	}
 	ex.MemoryProjects = len(projects)
-	ex.AgentsMD = v.agentsMDReadable(ix)
+	ex.AgentsMD = v.agentsMDPath(ix) != ""
 	return ov, ex, nil
 }
 
-// agentsMDReadable reports whether an AGENTS.md note sits at the vault root and
-// get_note can read it: a regular file inside the vault (a symlink to a file
-// outside it is not).
-func (v *Vault) agentsMDReadable(ix *index.Index) bool {
+// agentsMDPath returns the vault path of the AGENTS.md note at the vault root
+// (as the file system spells it: a lowercase agents.md is found too), or ""
+// when there is none that get_note can read. Not readable: a file that is not
+// a regular file inside the vault (a symlink to a file outside it), and one
+// over MaxNoteBytes.
+func (v *Vault) agentsMDPath(ix *index.Index) string {
 	canon, ok := ix.Canonical("AGENTS.md")
-	if !ok {
-		return false
+	if !ok || strings.Contains(canon, "/") {
+		return ""
 	}
-	_, _, err := v.ReadNoteHead(canon, 1)
-	return err == nil
+	if _, _, err := v.ReadNoteHead(canon, 1); err != nil {
+		return ""
+	}
+	safe, err := v.security.ValidatePath(canon)
+	if err != nil {
+		return ""
+	}
+	if info, err := os.Stat(safe); err != nil || info.Size() > MaxNoteBytes {
+		return ""
+	}
+	return canon
 }
 
-// AgentsMDAtRoot reports whether the vault holds an AGENTS.md note at its root
-// that get_note can read. get_agent_guide and get_vault_overview both use it,
-// so they always agree on how to read the guide.
-func (v *Vault) AgentsMDAtRoot() (bool, error) {
+// AgentsMDAtRoot returns the path of the AGENTS.md note at the vault root that
+// get_note can read, or "" when there is none. get_agent_guide and
+// get_vault_overview both use it, so they always agree on how to read the
+// guide.
+func (v *Vault) AgentsMDAtRoot() (string, error) {
 	ix, err := v.freshIndex()
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	return v.agentsMDReadable(ix), nil
+	return v.agentsMDPath(ix), nil
 }

@@ -28,9 +28,13 @@ type NotSuperseded struct {
 
 // SaveResult is what SaveMemory did. Action is created, updated or unchanged.
 type SaveResult struct {
-	Action        string          `json:"action"`
-	ID            string          `json:"id"`
-	Path          string          `json:"path"`
+	Action string `json:"action"`
+	ID     string `json:"id"`
+	Path   string `json:"path"`
+	// Link is the wikilink to paste into another note to link this one: the
+	// bare file name when it names this note alone, else the path without
+	// ".md".
+	Link          string          `json:"link"`
 	Version       string          `json:"version"`
 	Superseded    []string        `json:"superseded"`
 	NotSuperseded []NotSuperseded `json:"not_superseded"`
@@ -142,7 +146,19 @@ func (v *Vault) SaveMemory(ctx context.Context, r SaveRequest, expected string) 
 	for _, p := range written {
 		v.indexUpdate(p)
 	}
+	if err == nil && res.Path != "" {
+		res.Link = "[[" + v.linkName(res.Path) + "]]"
+	}
 	return res, err
+}
+
+// linkName is the text of a link to note p: its file name without ".md" when
+// that resolves to p alone, else its path without the extension.
+func (v *Vault) linkName(p string) string {
+	if ix := v.idx.Load(); ix != nil {
+		return spellingOf(ix, p)
+	}
+	return strings.TrimSuffix(p, path.Ext(p))
 }
 
 // checkSaveBounds refuses what is plainly over a cap before any lock, walk or
@@ -344,12 +360,19 @@ func (v *Vault) spellLinks(ix *index.Index, r *SaveRequest, res *SaveResult) []s
 				out = append(out, st)
 				continue
 			}
-			a := ix.Address(t)
-			switch a.Status {
-			case links.Resolved:
+			a := ix.AddressAny(t)
+			switch {
+			case a.Status == links.Resolved && a.Attachment:
+				// An existing file that is not a note (a raw PDF, for
+				// example): a real link target, not a ghost. It is written
+				// with its vault path, which is unambiguous. It cannot be
+				// superseded.
+				list[i] = a.Path
+				st.why = "that is a file, not a memory"
+			case a.Status == links.Resolved:
 				st.path = a.Path
 				list[i] = spellingOf(ix, a.Path)
-			case links.Ambiguous:
+			case a.Status == links.Ambiguous:
 				st.why = fmt.Sprintf("the name matches %d notes (%s); pass a path", len(a.Candidates), listPaths(a.Candidates))
 				list[i] = t
 				res.Notes = append(res.Notes, fmt.Sprintf("%s target %q matches several notes; written as given", name, errText(cutEcho(t))))

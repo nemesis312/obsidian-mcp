@@ -60,11 +60,12 @@ func Render(memoryRoot string, readOnly []string) string {
 		ro = "Read-only folders on this server (no write tool can change them): " + strings.Join(parts, ", ") +
 			". `get_vault_overview` shows the full current list in `read_only_folders`."
 	}
-	return strings.NewReplacer(PlaceholderMemoryRoot, memoryRoot, PlaceholderReadOnly, ro).Replace(template)
+	return strings.NewReplacer(PlaceholderMemoryRoot, safeFolder(memoryRoot), PlaceholderReadOnly, ro).Replace(template)
 }
 
 // safeFolder keeps a folder name from breaking the Markdown it is written
-// into: a backtick or a line break would end the code span.
+// into: a backtick would end a code span, a line break would end the line, and
+// a bracket could turn the text into a link.
 func safeFolder(s string) string {
-	return strings.NewReplacer("`", "'", "\n", " ", "\r", " ").Replace(s)
+	return strings.NewReplacer("`", "'", "\n", " ", "\r", " ", "[", "(", "]", ")").Replace(s)
 }

@@ -97,7 +97,7 @@ func TestSaveMemoryTool(t *testing.T) {
 	if isErr {
 		t.Fatalf("create: %s", text)
 	}
-	if got, want := strings.Join(jsonKeys(t, text), ","), "action,id,not_superseded,notes,path,success,superseded,version"; got != want {
+	if got, want := strings.Join(jsonKeys(t, text), ","), "action,id,link,not_superseded,notes,path,success,superseded,version"; got != want {
 		t.Errorf("result keys = %s, want %s", got, want)
 	}
 	var created saveOut

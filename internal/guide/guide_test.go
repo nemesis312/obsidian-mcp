@@ -103,6 +103,19 @@ func TestRender(t *testing.T) {
 	}
 }
 
+// A memory root with Markdown syntax cannot break the text or make a link.
+func TestRenderSanitizesMemoryRoot(t *testing.T) {
+	out := guide.Render("a`b[[c]]d\ne", nil)
+	for _, bad := range []string{"a`b", "[[c]]", "c]]d"} {
+		if strings.Contains(out, bad) {
+			t.Errorf("the guide holds %q from the memory root", bad)
+		}
+	}
+	if !strings.Contains(out, "a'b((c))d e/<project>") {
+		t.Errorf("the sanitized root is not in the guide")
+	}
+}
+
 // The index.md and log.md lines of the template are the lines the acceptance
 // checker accepts (it uses the same expressions), so the two cannot drift.
 func TestTemplateFormats(t *testing.T) {
