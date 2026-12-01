@@ -506,7 +506,7 @@ func (v *Vault) UningestedSources(folder string, after string, limit int) (Sourc
 - Modify: `internal/tools/sweep_test.go` (adds the four names), `cap_test.go`
 
 **Interfaces (flat schemas, in the style of `toolDef`):**
-- `save_memory` (`newWriteTool`, destructive true because `replace_body` can remove text): `project` (required), `title` (required), `type` (enum of the documented values, with a note that any text is accepted), `content`, `id`, `status`, `tags` (array), `outcome` (enum `useful`, `dead_end`, `corrected`), `correction`, `related`, `supersedes`, `derived_from` (arrays of note names), `replace_body` (bool), `expected_version` (guard parameter, required when `replace_body` is true).
+- `save_memory` (`newWriteTool`, destructive true because `replace_body` can remove text): `project` (required), `title` (required), `type` (free text; the documented values are listed in its description, and any other text is accepted with a note), `content`, `id`, `status`, `tags` (array), `outcome` (free text; the documented values `useful`, `dead_end`, `corrected` are listed in its description, and any other text is kept with a note that it never becomes a lesson), `correction`, `related`, `supersedes`, `derived_from` (arrays of note names), `replace_body` (bool), `expected_version` (guard parameter, required when `replace_body` is true).
 - `search_memory`: the `search_notes` parameters except `folder` is kept and `project`, `type`, `status`, `tags`, `since`, `until`, `limit`, `cursor`, `match`, `query` as today. Same result shape as `search_notes`, plus `status` on each hit.
 - `get_session_context`: `project`, `max_tokens`, `include_closed`.
 - `materialize_lessons` (`newWriteTool`, not destructive): `project` (required), `max_lessons`, `dry_run`.

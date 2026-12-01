@@ -591,6 +591,7 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bo
 		return nil, nil, "", form
 	}
 	seen := map[string]bool{}
+	removed := 0     // invalid bytes taken out of the items
 	var longAt []int // positions in the list of all items
 	count := 0
 	for _, s := range raw {
@@ -612,11 +613,16 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bo
 			}
 			continue
 		}
+		// Clean first, so two items that differ only in invalid bytes are one.
+		if clean := cleanItem(s); len(clean) != len(s) {
+			removed += len(s) - len(clean)
+			s = strings.TrimSpace(clean)
+			if s == "" {
+				continue
+			}
+		}
 		if seen[s] {
 			continue
-		}
-		if !utf8.ValidString(s) {
-			s = strings.ToValidUTF8(s, "")
 		}
 		seen[s] = true
 		items = append(items, s)
@@ -631,7 +637,21 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bo
 		longAt = longAt[:sort.SearchInts(longAt, maxItems)]
 		items = items[:maxItems-len(longAt)]
 	}
+	if removed > 0 {
+		if note != "" {
+			note += " "
+		}
+		note += fmt.Sprintf("%s: %d invalid bytes (NUL or invalid UTF-8) were removed from its items.", name, removed)
+	}
 	return items, longAt, note, nil
+}
+
+// cleanItem removes NUL bytes and invalid UTF-8 from a list item.
+func cleanItem(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsRune(s, 0) {
+		return s
+	}
+	return strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", "")
 }
 
 // Accessors. They return the value read by parse (the default when the

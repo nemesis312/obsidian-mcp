@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/memory"
@@ -55,7 +56,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 			"Saving the same content again reports unchanged and writes nothing. "+
 			"To remove or rewrite text, send replace_body true with the full new content and expected_version (the version from get_note or an earlier save_memory result); without expected_version it is refused with nothing changed. Changing the type or the project of an existing id is refused. "+
 			"content is at most 65,536 bytes (64 KiB), tags at most 20, and each of related, supersedes and derived_from at most 50 entries. "+
-			"related, supersedes and derived_from take the file name of a note or its vault path (memory/app/decision/old.md or old), not a title. A name that matches no note, or more than one, is reported in not_superseded and kept as written. "+
+			"related, supersedes and derived_from take the file name of a note or its vault path (memory/app/decision/old.md or old), not a title. related is written as links in a ## Related section of the body, and derived_from as a Derived from line; a name that matches no note is kept as written (a ghost link) and said in notes. A supersedes name that matches no note, or more than one, is reported in not_superseded. "+
 			"supersedes marks each target memory status superseded in the same call; the new note is written first, so repeating the call finishes a marking that was interrupted. "+
 			"Links in content are plain [[name]] links: never put them inside backticks or code fences, where they do not count as links. "+
 			"Returns success, action (created, updated or unchanged), id, path (pass it to get_note), version (pass it as expected_version to a later write), superseded (paths marked), not_superseded (each with path and reason) and notes. "+
@@ -71,7 +72,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 		listParam("tags", "Tags to add, without the # sign. Array of strings, or one comma-separated string.", memory.MaxTags),
 		strParam("outcome", "How the work turned out: useful, dead_end or corrected. dead_end and corrected memories become lessons. Another text is kept as sent, with a note in the result, and never becomes a lesson."),
 		strParam("correction", "For a corrected or dead_end outcome: what to do instead, in one or two sentences. It is the text of the lesson."),
-		listParam("related", "Notes this memory relates to: file names or vault paths of existing notes, not titles. Written as links in the frontmatter.", memory.MaxLinks),
+		listParam("related", "Notes this memory relates to: file names or vault paths of existing notes, not titles. Written as links under a ## Related section of the note body.", memory.MaxLinks),
 		listParam("supersedes", "Memories this one replaces: file names or vault paths, not titles. Each found memory is marked status superseded.", memory.MaxLinks),
 		listParam("derived_from", "Notes this memory was derived from (a raw source, for example): file names or vault paths, not titles.", memory.MaxLinks),
 		boolParam("replace_body", "When true, content replaces the whole body instead of being added as an entry. Needs expected_version.", false),
@@ -88,6 +89,9 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 			return toolError(v, err)
 		}
 		n := a.Notes()
+		if bad := invalidBytes(req.Content); bad > 0 {
+			n.Addf("content had %d invalid bytes (NUL or invalid UTF-8); they were removed.", bad)
+		}
 		for _, note := range res.Notes {
 			n.Add(note)
 		}
@@ -110,6 +114,19 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 			Superseded: nonNil(superseded), NotSuperseded: nonNilNS(not), Notes: n,
 		})
 	})
+}
+
+// invalidBytes counts the NUL bytes and the bytes of invalid UTF-8 in s.
+func invalidBytes(s string) int {
+	n := 0
+	for i := 0; i < len(s); {
+		r, w := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && w == 1 || r == 0 {
+			n++
+		}
+		i += w
+	}
+	return n
 }
 
 func nonNil(s []string) []string {
@@ -275,6 +292,9 @@ func registerMaterializeLessons(s *server.MCPServer, v *vault.Vault) {
 		n := a.Notes()
 		var c clipper
 		c.odd(res.Path)
+		if page, err := v.SearchMemory(ctx, vault.SearchRequest{Filter: index.Filter{Project: a.Str("project")}, Limit: 1}); err == nil && page.Total == 0 {
+			n.Add("The project has no memories, so the block lists nothing. If the name is a typo, find the right one with get_session_context (it lists projects).")
+		}
 		block, cut := fitBlock(res.Block, lessonsBlockBudget)
 		if cut {
 			if res.DryRun {
