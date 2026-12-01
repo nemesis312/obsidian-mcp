@@ -177,6 +177,9 @@ func checkSaveBounds(r SaveRequest) error {
 		return errors.New("replace_body needs content; use delete_note to remove a note")
 	case linkBytes > maxLinkInputBytes:
 		return fmt.Errorf("related, supersedes and derived_from add up to %d bytes, at most 64 KiB are allowed", linkBytes)
+	case titleOver(r.Title):
+		n, _ := memory.TitleOverCap(r.Title)
+		return fmt.Errorf("title is %d bytes, at most %d are allowed; shorten it and put the detail in content", n, memory.MaxTitleBytes)
 	case len(r.Content) > memory.MaxContentBytes:
 		return fmt.Errorf("content is %d bytes, at most %d are allowed", len(r.Content), memory.MaxContentBytes)
 	case len(r.Tags) > memory.MaxTags:
@@ -580,4 +583,10 @@ func (v *Vault) markSuperseded(ix *index.Index, m *ReadOnlyMatcher, p, self stri
 		return false, "not marked: " + err.Error()
 	}
 	return !unchanged, ""
+}
+
+// titleOver reports whether title is over the stored cap once cleaned.
+func titleOver(title string) bool {
+	_, over := memory.TitleOverCap(title)
+	return over
 }

@@ -170,7 +170,7 @@ func listProjects(ix *index.Index, res *ContextResult, asked string) {
 	}
 	msg := "pass project to get its session context; the projects with the most memories are listed, each with its memory count"
 	if asked != "" {
-		msg = "no memories for project " + quoted(asked) + ": " + msg
+		msg = "no memories for project " + quoted(asked) + "; known projects are listed, each with its memory count"
 	}
 	res.Notes = append(res.Notes, msg)
 }

@@ -143,7 +143,7 @@ func TestMaterializeCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Lessons != index.MaxLessons || res.Total != 60 {
+	if res.Lessons != DefaultLessons || DefaultLessons != 20 || res.Total != 60 {
 		t.Errorf("default: %+v", res)
 	}
 	res, err = v.MaterializeLessons(context.Background(), "obs", 1000, true)

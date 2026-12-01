@@ -275,7 +275,7 @@ func registerMaterializeLessons(s *server.MCPServer, v *vault.Vault) {
 			"A lesson is a memory with outcome corrected or dead_end, newest first; superseded memories and wiki pages are not lessons. "+
 			"Only the generated block between the marker lines is written: the file is created with the block, or the block is replaced, or appended when the file has no markers, and every byte outside the markers is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed. "+
 			"Run it after saving corrected or dead_end memories; running it again with nothing new reports unchanged and writes nothing. "+
-			"max_lessons is how many lessons the block lists: default 50, at most 50. "+
+			"max_lessons is how many lessons the block lists: default 20, at most 50. "+
 			"dry_run true shows what would happen and writes nothing; sent empty it is refused, never read as false. "+
 			"Returns success, path, version (of the file after the write), action (created, updated, unchanged, would_create or would_update), lessons (listed in the block), total (all the project has), dry_run and block (the generated block). "+
 			"block is cut, with block_truncated true and a note, when it would not fit in the response; the file on disk always has the whole block, so read it with get_note. "+
@@ -283,7 +283,7 @@ func registerMaterializeLessons(s *server.MCPServer, v *vault.Vault) {
 			"To see lessons without writing, call get_session_context. To record a lesson, use save_memory with outcome corrected or dead_end.",
 		false,
 		reqStrParam("project", "Project whose lessons to write, as used in save_memory. Required."),
-		intParam("max_lessons", "Most lessons the block lists.", index.MaxLessons, 1, index.MaxLessons),
+		intParam("max_lessons", "Most lessons the block lists.", vault.DefaultLessons, 1, index.MaxLessons),
 		boolParam("dry_run", "When true, show the action and the block and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MaterializeLessons(ctx, a.Str("project"), a.Int("max_lessons"), a.Bool("dry_run"))

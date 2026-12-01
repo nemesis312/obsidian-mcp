@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/nemesis312/obsidian-mcp/internal/memory"
 	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
@@ -180,27 +181,20 @@ func TestMemoryAdversarial(t *testing.T) {
 	t.Run("title of 1 MB", func(t *testing.T) {
 		v := newMemVault(t)
 		start := time.Now()
-		res, err := v.SaveMemory(ctx, SaveRequest{Project: "p", Title: strings.Repeat("T", 1<<20), Type: "note", Content: "x"}, "")
+		_, err := v.SaveMemory(ctx, SaveRequest{Project: "p", Title: strings.Repeat("T", 1<<20), Type: "note", Content: "x"}, "")
 		if limit := testvault.Scale(time.Second); time.Since(start) > limit {
 			t.Errorf("took %v, limit %v", time.Since(start), limit)
 		}
-		if err != nil { // refusing is fine, with nothing written
-			if countMd(t, v.Vault) != 0 {
-				t.Error("refused, but a note was written")
-			}
-			return
+		// Write tools are strict: a title over the cap is refused, not cut.
+		if err == nil || !strings.Contains(err.Error(), "300") {
+			t.Fatalf("err = %v, want a refusal naming the 300-byte limit", err)
 		}
-		// The title is cut: the note, its path and its id stay small.
-		if note := v.raw(t, res.Path); len(note) > 8<<10 {
-			t.Errorf("the note is %d bytes", len(note))
+		if countMd(t, v.Vault) != 0 {
+			t.Error("refused, but a note was written")
 		}
-		for _, seg := range strings.Split(res.Path, "/") {
-			if len(seg) > 255 {
-				t.Errorf("a path segment of %d bytes", len(seg))
-			}
-		}
-		if len(res.ID) > 128 || countMd(t, v.Vault) != 1 {
-			t.Errorf("id of %d bytes, %d notes", len(res.ID), countMd(t, v.Vault))
+		// At the cap it is still saved.
+		if _, err := v.SaveMemory(ctx, SaveRequest{Project: "p", Title: strings.Repeat("T", memory.MaxTitleBytes), Type: "note", Content: "x"}, ""); err != nil {
+			t.Errorf("a title of exactly the cap: %v", err)
 		}
 	})
 

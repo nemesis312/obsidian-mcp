@@ -111,7 +111,7 @@ Frontmatter written by `save_memory` (spec §7.5): `id`, `title`, `type`, `proje
 
 ### Lessons
 
-- Computed from the index, never stored: for a project, every memory with `outcome: corrected` (text is `correction`) or `outcome: dead_end` (text is the title and summary), status not `superseded`. Ranked by date, newest first, at most 50 (default 10). `outcome: useful` is not a lesson.
+- Computed from the index, never stored: for a project, every memory with `outcome: corrected` (text is `correction`) or `outcome: dead_end` (text is the title and summary), status not `superseded`. Ranked by date, newest first, at most 50 (`materialize_lessons` lists 20 by default). `outcome: useful` is not a lesson.
 - `materialize_lessons` writes `<memory-root>/<project-slug>/lessons.md`. The generated block is bounded by `<!-- obsidian-mcp:lessons:start -->` and `<!-- obsidian-mcp:lessons:end -->`. A file that does not exist is created with the block. A file with no markers gets the block appended at the end. A file with unbalanced, repeated, nested or fenced markers is refused with nothing changed. Bytes outside the block are never touched. It never runs as a side effect of `save_memory`.
 - `lessons.md` has no `type` frontmatter, like `index.md` and `log.md`, so it is not a memory and cannot feed back into the lessons.
 
@@ -143,7 +143,7 @@ Frontmatter written by `save_memory` (spec §7.5): `id`, `title`, `type`, `proje
 |---|---|---|
 | `save_memory` | `content` at most 64 KiB *(planner's call: memories are short; a larger text belongs in a note)*; `tags` 20; `related`, `supersedes`, `derived_from` 50 each | result is tiny, no cursor |
 | `search_memory` | `limit` 10 / 50 | the phase 4 engine with `Memory` set; `cursor` |
-| `get_session_context` | `max_tokens` 2,000 / 8,000; at least one entry per non-empty section | no cursor; `next` hint |
+| `get_session_context` | `max_tokens` 4,000 / 16,000; at least one entry per non-empty section | no cursor; `next` hint |
 | `materialize_lessons` | `max_lessons` 20 / 50 | `dry_run` default false |
 | `list_stale_notes` | `limit` 50 / 100 | `cursor` |
 | `list_uningested_sources` | `limit` 50 / 100 | `cursor` |

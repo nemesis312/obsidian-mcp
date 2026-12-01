@@ -195,6 +195,16 @@ func dropRune(r rune) bool {
 // cleanLine returns s as one line: invalid UTF-8, control and format
 // characters dropped, runs of whitespace collapsed to one space, trimmed and
 // cut at max bytes on a rune boundary.
+// TitleOverCap reports the length in bytes of title after the same cleaning a
+// stored title gets (NFC, control and invisible runes dropped, whitespace
+// collapsed) and whether that is more than MaxTitleBytes. Write tools use it
+// to refuse a title instead of cutting it.
+func TitleOverCap(title string) (int, bool) {
+	t := norm.NFC.String(title)
+	n := len(cleanLine(t, len(t)+1))
+	return n, n > MaxTitleBytes
+}
+
 func cleanLine(s string, max int) string {
 	var b strings.Builder
 	pending := false

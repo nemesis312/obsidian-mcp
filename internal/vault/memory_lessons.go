@@ -26,12 +26,16 @@ type MaterializeResult struct {
 	Block   string `json:"block"`
 }
 
+// DefaultLessons is how many lessons MaterializeLessons lists when the caller
+// gives no limit; index.MaxLessons is the cap.
+const DefaultLessons = 20
+
 // MaterializeLessons writes the lessons of project into the marker-bounded
 // block of its lessons.md (memory.LessonsPath under the memory root). The
 // lessons are the project's memories with outcome corrected or dead_end,
 // without superseded notes and without wiki pages, newest first, at most
-// maxLessons (0 or less, or more than index.MaxLessons, means
-// index.MaxLessons).
+// maxLessons (0 or less means DefaultLessons; more than index.MaxLessons
+// means index.MaxLessons).
 //
 // The file is created with the block, or the block is replaced in place, or
 // appended when the file has no markers. Every byte outside the markers is
@@ -48,7 +52,10 @@ func (v *Vault) MaterializeLessons(ctx context.Context, project string, maxLesso
 	if strings.TrimSpace(project) == "" {
 		return res, errors.New("project is required")
 	}
-	if maxLessons <= 0 || maxLessons > index.MaxLessons {
+	if maxLessons <= 0 {
+		maxLessons = DefaultLessons
+	}
+	if maxLessons > index.MaxLessons {
 		maxLessons = index.MaxLessons
 	}
 	norm, err := NormalizeNotePath(memory.LessonsPath(v.memRoot, project))

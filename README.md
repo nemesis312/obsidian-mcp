@@ -248,7 +248,7 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `save_memory` | `content` 65,536 bytes; `tags` 20; `related`, `supersedes`, `derived_from` 50 each; `id` 128 bytes | none: the result is small |
 | `search_memory` | `limit` 10 / 50; at most the first 1,000 matches can be paged to | `cursor` |
 | `get_session_context` | `max_tokens` 4,000 / 16,000; a section always keeps its first item | none: `truncated` and `next` say what to call |
-| `materialize_lessons` | `max_lessons` 50 / 50; `dry_run` default `false` | none |
+| `materialize_lessons` | `max_lessons` 20 / 50; `dry_run` default `false` | none |
 | `list_stale_notes`, `list_uningested_sources` | `limit` 50 / 100 | `cursor`, `folder` (`list_stale_notes` also takes `project` and `type`) |
 | `get_agent_guide` | no parameters; about 10 KB of text | none |
 | `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
@@ -313,7 +313,7 @@ relations:
 
 **Supersedes.** `supersedes` marks each target memory `status: superseded` in the same call and changes nothing else in it. The new note is written first, so repeating the call finishes a marking that was interrupted. A target that matches no memory, or more than one, is listed in `not_superseded` with the reason. Superseded memories stay searchable, with their status shown.
 
-**Lessons.** A lesson is a memory with `outcome: corrected` or `outcome: dead_end`; `correction` holds the text of the lesson. `get_session_context` shows the current ones. `materialize_lessons` writes them, newest first and at most 50, between the lines `<!-- obsidian-mcp:lessons:start -->` and `<!-- obsidian-mcp:lessons:end -->` of `<memory root>/<project>/lessons.md`. It creates the file, replaces the block, or appends the block when the file has no markers. Every byte outside the markers is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed. Running it again with nothing new reports `unchanged`, and `dry_run` shows the block without writing. `lessons.md` has no `type`, so it is not a memory.
+**Lessons.** A lesson is a memory with `outcome: corrected` or `outcome: dead_end`; `correction` holds the text of the lesson. `get_session_context` shows the current ones. `materialize_lessons` writes them, newest first, 20 by default and at most 50, between the lines `<!-- obsidian-mcp:lessons:start -->` and `<!-- obsidian-mcp:lessons:end -->` of `<memory root>/<project>/lessons.md`. It creates the file, replaces the block, or appends the block when the file has no markers. Every byte outside the markers is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed. Running it again with nothing new reports `unchanged`, and `dry_run` shows the block without writing. `lessons.md` has no `type`, so it is not a memory.
 
 **Session context.** `get_session_context` returns, in this order, `open_bugs`, `active_decisions`, `lessons` and `hubs`, each with its items, the `total` that belong in it and how many were `omitted`. Resolved and superseded memories are left out unless `include_closed` is true. With no project, or one that has no memories, it lists the projects with their counts. `search_memory` looks only at notes that have both a `project` and a `type`, so `index.md`, `log.md`, `lessons.md` and ordinary notes are never returned.
 

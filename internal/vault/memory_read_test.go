@@ -368,6 +368,19 @@ func TestSessionContextUnknownProject(t *testing.T) {
 			t.Errorf("project %q: no note telling the caller to pass a project", p)
 		}
 	}
+	// The note says what is wrong: no project given, or one given and not found.
+	none, _ := v.SessionContext(context.Background(), ContextRequest{})
+	if n := strings.Join(none.Notes, " "); !strings.Contains(n, "pass project to get its session context") || strings.Contains(n, "no memories for project") {
+		t.Errorf("no project: notes = %v", none.Notes)
+	}
+	missing, _ := v.SessionContext(context.Background(), ContextRequest{Project: "nope"})
+	if n := strings.Join(missing.Notes, " "); !strings.Contains(n, `no memories for project "nope"`) || !strings.Contains(n, "known projects are listed") || strings.Contains(n, "pass project to get") {
+		t.Errorf("unknown project: notes = %v", missing.Notes)
+	}
+	long, _ := v.SessionContext(context.Background(), ContextRequest{Project: strings.Repeat("z", 5000)})
+	if n := strings.Join(long.Notes, " "); len(n) > 1000 || !strings.Contains(n, "no memories for project") {
+		t.Errorf("long unknown project: %d bytes of notes", len(n))
+	}
 	// A known project does not list projects, and a differently cased name is the same project.
 	r, err := v.SessionContext(context.Background(), ContextRequest{Project: "API"})
 	if err != nil || len(r.Projects) != 0 || len(r.Sections) == 0 {

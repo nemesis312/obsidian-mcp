@@ -622,8 +622,11 @@ func TestMaterializeLessonsToolBlockBoundedByWireSize(t *testing.T) {
 		e.write(fmt.Sprintf("memory/obs/note/l%02d.md", i),
 			memoryNote("obs", "note", "active", fmt.Sprint("L", i), "b", "outcome", "corrected", "correction", strings.Repeat("<", 600)))
 	}
+	if def := e.materialize(map[string]any{"project": "obs", "dry_run": true}); def.Lessons != 20 || def.Total != 60 {
+		t.Errorf("default max_lessons: %d lessons of %d, want 20 of 60", def.Lessons, def.Total)
+	}
 	for _, dry := range []bool{true, false} {
-		text, wire, isErr := e.callWire("materialize_lessons", map[string]any{"project": "obs", "dry_run": dry})
+		text, wire, isErr := e.callWire("materialize_lessons", map[string]any{"project": "obs", "dry_run": dry, "max_lessons": 50})
 		if isErr {
 			t.Fatalf("dry=%v: %.300s", dry, text)
 		}
