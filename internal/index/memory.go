@@ -99,9 +99,27 @@ type Lesson struct {
 // total only. An empty project has no lessons. Nothing is stored: the list is
 // computed from the notes. It does not refresh.
 func (ix *Index) Lessons(project string, limit int) (items []Lesson, total int) {
+	return ix.LessonsExcluding(project, limit, nil)
+}
+
+// CleanProject returns project the way the index stores a project name
+// (Meta.Project): white space folded, control and format characters dropped,
+// cut to 200 bytes. A caller that filters by a project name it was given
+// cleans it with this first, so a name the index shortened still matches.
+func CleanProject(project string) string { return cleanText(project, maxKeyBytes) }
+
+// LessonsExcluding is Lessons without the notes whose type is in skipTypes
+// (compared with markdown.Key). The exclusion is applied before the count and
+// before the MaxLessons cap, so total is exact for the remaining set and an
+// excluded note never uses a slot.
+func (ix *Index) LessonsExcluding(project string, limit int, skipTypes []string) (items []Lesson, total int) {
 	want := markdown.Key(cleanText(project, maxKeyBytes))
 	if want == "" {
 		return nil, 0
+	}
+	skip := make([]string, len(skipTypes))
+	for i, t := range skipTypes {
+		skip[i] = markdown.Key(cleanText(t, maxKeyBytes))
 	}
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
@@ -111,6 +129,9 @@ func (ix *Index) Lessons(project string, limit int) (items []Lesson, total int) 
 			continue
 		}
 		if e.keys.outcome != outcomeCorrected && e.keys.outcome != outcomeDeadEnd {
+			continue
+		}
+		if slices.Contains(skip, e.keys.typ) {
 			continue
 		}
 		list = append(list, e)

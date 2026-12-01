@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
-	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/memory"
@@ -86,6 +85,7 @@ type ContextResult struct {
 
 // contextRoot is the memory root used to find a project's index.md and
 // lessons.md. It is the default until the vault carries the configured root.
+// TODO(merge): use v.MemoryRoot()
 func (v *Vault) contextRoot() string { return memory.DefaultRoot }
 
 // SessionContext returns what an agent should know before it works on a
@@ -97,6 +97,11 @@ func (v *Vault) contextRoot() string { return memory.DefaultRoot }
 // empty or unknown project is not an error: the result lists the projects.
 // It never writes and reads no file (summaries come from the index). One stat
 // walk.
+//
+// Only bugs with status "open" and decisions with status "active" are listed
+// (spec 7.5): a bug or decision with no status, or any other status, is not in
+// open_bugs or active_decisions unless IncludeClosed is set, which drops the
+// status condition. A note listed in either section is not repeated in hubs.
 func (v *Vault) SessionContext(ctx context.Context, r ContextRequest) (ContextResult, error) {
 	if err := ctx.Err(); err != nil {
 		return ContextResult{}, err
@@ -119,7 +124,7 @@ func (v *Vault) SessionContext(ctx context.Context, r ContextRequest) (ContextRe
 	}
 	res := ContextResult{MaxTokens: budget, Sections: []ContextSection{}, Notes: notes}
 
-	project := strings.Join(strings.Fields(r.Project), " ")
+	project := index.CleanProject(r.Project)
 	inProject := 0
 	if project != "" {
 		scope, err := scopeOf(index.Filter{Project: project, Memory: true})
@@ -171,6 +176,15 @@ func listProjects(ix *index.Index, res *ContextResult, asked string) {
 	res.Notes = append(res.Notes, msg)
 }
 
+// wikiTypes are the LLM wiki page types; they appear only as hubs.
+var wikiTypes = []string{"source", "entity", "concept", "synthesis"}
+
+// maxContextWire bounds the wire size of the items. Each item is measured as
+// its JSON marshaled a second time (the result may travel as a JSON string,
+// where a quote takes 4 bytes), which is the worst case. 80,000 leaves
+// 22,000 bytes of the 102,400 cap for names, totals and notes.
+const maxContextWire = 80000
+
 // contextCandidate is a section before the budget trims it.
 type contextCandidate struct {
 	name  string
@@ -178,6 +192,7 @@ type contextCandidate struct {
 	total int
 	notes []string
 	costs []int
+	wire  []int
 }
 
 func contextSections(ix *index.Index, project string, closed bool) ([]*contextCandidate, error) {
@@ -225,11 +240,11 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 	// Lessons are the index's own list (superseded notes are never lessons),
 	// minus wiki pages, which appear only as hubs.
 	l := &contextCandidate{name: "lessons"}
-	lessons, total := ix.Lessons(project, index.MaxLessons)
+	lessons, total := ix.LessonsExcluding(project, index.MaxLessons, wikiTypes)
 	l.total = total
 	for _, les := range lessons {
 		it, ok := itemOf(les.Path)
-		if !ok || memory.IsWikiType(it.Type) {
+		if !ok {
 			l.total--
 			continue
 		}
@@ -243,6 +258,12 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 		l.notes = append(l.notes, "lessons never include superseded notes, even with include_closed")
 	}
 
+	listedAbove := map[string]bool{}
+	for _, c := range []*contextCandidate{b, d} {
+		for _, it := range c.items {
+			listedAbove[it.Path] = true
+		}
+	}
 	hf := index.Filter{Project: project, Memory: true}
 	if !closed {
 		hf.NotStatuses = []string{memory.StatusResolved, memory.StatusSuperseded}
@@ -254,6 +275,10 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 	ov := ix.Overview(index.OverviewOptions{Scope: hscope, Top: contextHubs})
 	h := &contextCandidate{name: "hubs", total: len(ov.Hubs)}
 	for _, hub := range ov.Hubs {
+		if listedAbove[hub.Path] {
+			h.total--
+			continue
+		}
 		if it, ok := itemOf(hub.Path); ok {
 			h.items = append(h.items, it)
 		} else {
@@ -269,17 +294,22 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 // fillBudget keeps the first item of every non-empty section, then adds the
 // items of each section in priority order while they fit.
 func fillBudget(res *ContextResult, secs []*contextCandidate, budget int) {
-	used := 0
+	used, wire := 0, 0
+	sizeCut := false
 	keep := make([]int, len(secs))
 	for i, c := range secs {
 		c.costs = make([]int, len(c.items))
+		c.wire = make([]int, len(c.items))
 		for j, it := range c.items {
 			b, _ := json.Marshal(it)
 			c.costs[j] = search.EstimateTokens(string(b))
+			w, _ := json.Marshal(string(b))
+			c.wire[j] = len(w) + 1 // the comma
 		}
 		if len(c.items) > 0 {
 			keep[i] = 1
 			used += c.costs[0]
+			wire += c.wire[0]
 		}
 	}
 	if used > budget {
@@ -287,9 +317,17 @@ func fillBudget(res *ContextResult, secs []*contextCandidate, budget int) {
 	}
 	for i, c := range secs {
 		for keep[i] < len(c.items) && used+c.costs[keep[i]] <= budget {
+			if wire+c.wire[keep[i]] > maxContextWire {
+				sizeCut = true
+				break
+			}
 			used += c.costs[keep[i]]
+			wire += c.wire[keep[i]]
 			keep[i]++
 		}
+	}
+	if sizeCut {
+		res.Notes = append(res.Notes, "the response size limit trimmed items before max_tokens did; use search_memory for the rest")
 	}
 	res.EstimatedTokens = used
 	for i, c := range secs {
