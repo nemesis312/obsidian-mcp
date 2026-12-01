@@ -92,3 +92,35 @@ func TestSessionContextHubsSkipListedNotes(t *testing.T) {
 		}
 	}
 }
+
+// The session context finds index.md and lessons.md under the configured
+// memory root, not under the default one.
+func TestSessionContextUsesConfiguredMemoryRoot(t *testing.T) {
+	v, err := New(t.TempDir(), WithMemoryRoot("notes/mem"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mrNote(t, v, "notes/mem/api/session/a.md", "api", "session", "Alpha", "active", "2026-12-02", "")
+	writeRaw(t, v, "notes/mem/api/index.md", "# Index\n")
+	writeRaw(t, v, "notes/mem/api/lessons.md", "# Lessons\n")
+	// Files under the default root must not be picked up.
+	mrNote(t, v, "memory/other/session/b.md", "other", "session", "Beta", "active", "2026-12-02", "")
+	writeRaw(t, v, "memory/other/index.md", "# Index\n")
+	r, err := v.SessionContext(context.Background(), ContextRequest{Project: "api"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.IndexPath != "notes/mem/api/index.md" {
+		t.Errorf("index path = %q", r.IndexPath)
+	}
+	if r.LessonsPath != "notes/mem/api/lessons.md" {
+		t.Errorf("lessons path = %q", r.LessonsPath)
+	}
+	r, err = v.SessionContext(context.Background(), ContextRequest{Project: "other"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.IndexPath != "" {
+		t.Errorf("index path under the default root = %q, want none", r.IndexPath)
+	}
+}

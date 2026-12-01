@@ -84,9 +84,8 @@ type ContextResult struct {
 }
 
 // contextRoot is the memory root used to find a project's index.md and
-// lessons.md. It is the default until the vault carries the configured root.
-// TODO(merge): use v.MemoryRoot()
-func (v *Vault) contextRoot() string { return memory.DefaultRoot }
+// lessons.md: the one the vault was configured with (WithMemoryRoot).
+func (v *Vault) contextRoot() string { return v.MemoryRoot() }
 
 // SessionContext returns what an agent should know before it works on a
 // project: its open bugs, active decisions, lessons and hub notes, newest
