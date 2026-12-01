@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 // floodNote is a note of about size bytes made only of distinct wikilinks.
@@ -75,10 +76,7 @@ func TestFloodNotesStayCheap(t *testing.T) {
 	}
 	d := time.Since(start)
 	t.Logf("create next to 10 flood notes: %v", d)
-	limit := 100 * time.Millisecond
-	if testvaultRace() {
-		limit = 1500 * time.Millisecond
-	}
+	limit := testvault.Scale(100 * time.Millisecond)
 	if d > limit {
 		t.Errorf("creating a note took %v with 10 flood notes, want under %v", d, limit)
 	}

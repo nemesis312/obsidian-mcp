@@ -30,13 +30,8 @@ func wl(names ...string) string {
 	return sb.String()
 }
 
-// scale multiplies a time limit under the race detector.
-func scale(d time.Duration) time.Duration {
-	if testvault.RaceEnabled {
-		return d * 10
-	}
-	return d
-}
+// scale widens a time limit for the race detector and Windows.
+func scale(d time.Duration) time.Duration { return testvault.Scale(d) }
 
 // rl parses a relation or panics.
 func rl(s string) index.Relation {

@@ -11,10 +11,7 @@ import (
 // A note of 100,000 short lines with no blank line used to stall every
 // edit_section call for over a minute while the heading scan ran.
 func TestEditSectionLargeParagraphNoteIsPrompt(t *testing.T) {
-	limit := 5 * time.Second
-	if testvault.RaceEnabled {
-		limit *= 15
-	}
+	limit := testvault.Scale(5 * time.Second)
 	e := newEnv(t)
 	body := strings.Repeat("some words\n", 100_000)
 	e.write("big.md", "# Top\n"+body+"## Tail\nend\n")

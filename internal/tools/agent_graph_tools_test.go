@@ -428,12 +428,8 @@ func hubOf(t *testing.T, e *env) string {
 	return o.Hubs[0].Path
 }
 
-func raceFactor() time.Duration {
-	if testvault.RaceEnabled {
-		return 15
-	}
-	return 1
-}
+// raceFactor is the multiplier of every time gate (race detector, Windows).
+func raceFactor() time.Duration { return time.Duration(testvault.Factor()) }
 
 func TestQueryGraphToolRelationFilter(t *testing.T) {
 	e := graphEnv(t)

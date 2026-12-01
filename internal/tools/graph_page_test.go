@@ -13,13 +13,8 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 )
 
-// raceScale multiplies a time limit when the race detector slows the run.
-func raceScale() time.Duration {
-	if testvault.RaceEnabled {
-		return 12
-	}
-	return 1
-}
+// raceScale is the multiplier of every time gate (race detector, Windows).
+func raceScale() time.Duration { return time.Duration(testvault.Factor()) }
 
 // graphOf joins pages of get_link_graph the way a viewer does.
 type graphOf struct {

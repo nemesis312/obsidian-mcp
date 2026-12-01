@@ -15,13 +15,8 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
-// slow scales a time limit under the race detector.
-func slow(d time.Duration) time.Duration {
-	if raceEnabled || testvault.RaceEnabled {
-		return d * 10
-	}
-	return d
-}
+// slow widens a time limit for the race detector and Windows.
+func slow(d time.Duration) time.Duration { return testvault.Scale(d) }
 
 // queryFixture writes a small vault that exercises search, the graph and
 // mentions. Its shape:

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 func put(t *testing.T, v *Vault, rel, content string) {
@@ -179,8 +181,8 @@ func TestRenameTag_StopsAfterBusy(t *testing.T) {
 
 	start := time.Now()
 	res, err := v.RenameTag("a", "b")
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("RenameTag took %v, want < 1s", d)
+	if d := time.Since(start); d > testvault.Scale(time.Second) {
+		t.Errorf("RenameTag took %v, want < 1s (scaled)", d)
 	}
 	if err != nil {
 		t.Fatal(err)

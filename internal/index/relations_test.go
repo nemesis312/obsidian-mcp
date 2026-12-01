@@ -381,10 +381,7 @@ func TestHostileFrontmatterIndexesFast(t *testing.T) {
 	}
 	legit.WriteString("relations:\n  supersedes: \"[[X]]\"\n---\nBody [[Y]].\n")
 
-	limit := 500 * time.Millisecond
-	if testvault.RaceEnabled {
-		limit *= 15
-	}
+	limit := testvault.Scale(500 * time.Millisecond)
 	tests := []struct {
 		name  string
 		note  string

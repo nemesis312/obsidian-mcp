@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 // fragments is what randomNote draws from: ASCII, CRLF, a BOM, NUL, 2-, 3- and
@@ -256,10 +258,7 @@ func TestReadNoteRangeCostOnBigNote(t *testing.T) {
 	if allocPer > 1<<20 {
 		t.Errorf("a window of a 5 MB note allocated %d bytes: the file must be streamed, not read whole", allocPer)
 	}
-	limit := 50 * time.Millisecond
-	if raceEnabled {
-		limit *= 10
-	}
+	limit := testvault.Scale(50 * time.Millisecond)
 	if per > limit {
 		t.Errorf("one window of a 5 MB note took %v, want under %v", per, limit)
 	}

@@ -3,6 +3,7 @@ package tools_test
 import (
 	"encoding/json"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -65,11 +66,22 @@ func (e *env) pageAll(args map[string]any) (all []string, calls int) {
 	return nil, 0
 }
 
+// hostileFill is three characters that cost six bytes each in the JSON of a
+// response ("<" becomes \u003c) and one byte on disk. Windows refuses "<", ">"
+// and the rest of :"/\|?* in file names, so there it is "&&&": legal, and
+// escaped to \u0026 just the same.
+func hostileFill() string {
+	if runtime.GOOS == "windows" {
+		return "&&&"
+	}
+	return "<&>"
+}
+
 func TestListVaultFilesPagesPastLongPaths(t *testing.T) {
 	e := newEnv(t)
 	budget := 1000 - len(e.root) - 8
 	long := pathOf("d", "p", min(558, budget))
-	wide := "zz" + strings.Repeat("<", 175) + ".md"
+	wide := "zz" + strings.Repeat(hostileFill()[:1], 175) + ".md"
 	want := []string{"a.md", "b.md", "c.md", long, "mzz.md", wide, "zzz1.md", "zzz2.md", "zzz3.md"}
 	for _, p := range want {
 		e.write(p, "x")
@@ -90,7 +102,7 @@ func TestListVaultFilesPagesTwentyEscapedPaths(t *testing.T) {
 	n := 1000 - len(e.root) - 8
 	var want []string
 	for i := 0; i < 20; i++ {
-		p := pathOf(fmt.Sprintf("%02d", i), "<&>", n)
+		p := pathOf(fmt.Sprintf("%02d", i), hostileFill(), n)
 		e.write(p, "x")
 		want = append(want, p)
 	}

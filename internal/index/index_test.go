@@ -13,6 +13,7 @@ import (
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 // fakeSource is an in-memory vault. It is safe for concurrent use.
@@ -646,8 +647,8 @@ func TestManyDuplicateBasenamesAndRefs(t *testing.T) {
 
 	start := time.Now()
 	ix := build(t, src)
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("Build took %v, want under 2s", d)
+	if d := time.Since(start); d > testvault.Scale(2*time.Second) {
+		t.Errorf("Build took %v, want under 2s (scaled)", d)
 	}
 	out, err := ix.Outgoing("big.md")
 	if err != nil {
@@ -662,8 +663,8 @@ func TestManyDuplicateBasenamesAndRefs(t *testing.T) {
 	if err := ix.Update("new/index.md"); err != nil {
 		t.Fatal(err)
 	}
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("Update adding a path took %v, want under 2s", d)
+	if d := time.Since(start); d > testvault.Scale(2*time.Second) {
+		t.Errorf("Update adding a path took %v, want under 2s (scaled)", d)
 	}
 }
 
@@ -679,8 +680,8 @@ func TestManySuffixCandidatesAndRefs(t *testing.T) {
 
 	start := time.Now()
 	ix := build(t, newFake(notes))
-	if d := time.Since(start); d > 2*time.Second {
-		t.Errorf("Build took %v, want under 2s", d)
+	if d := time.Since(start); d > testvault.Scale(2*time.Second) {
+		t.Errorf("Build took %v, want under 2s (scaled)", d)
 	}
 	out, err := ix.Outgoing("big.md")
 	if err != nil {
@@ -769,8 +770,8 @@ func TestRelativeSpellingsBounded(t *testing.T) {
 
 	start := time.Now()
 	ix := build(t, newFake(notes))
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("Build took %v, want under 1s", d)
+	if d := time.Since(start); d > testvault.Scale(time.Second) {
+		t.Errorf("Build took %v, want under 1s (scaled)", d)
 	}
 	out, err := ix.Outgoing("d7/big.md")
 	if err != nil {
@@ -803,8 +804,8 @@ func TestEquivalentSpellingsBounded(t *testing.T) {
 
 	start := time.Now()
 	ix := build(t, newFake(notes))
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("Build took %v, want under 1s", d)
+	if d := time.Since(start); d > testvault.Scale(time.Second) {
+		t.Errorf("Build took %v, want under 1s (scaled)", d)
 	}
 	out, err := ix.Outgoing("big.md")
 	if err != nil {
@@ -830,8 +831,8 @@ func TestEquivalentSpellingsAcrossNotesMemoized(t *testing.T) {
 
 	start := time.Now()
 	ix := build(t, newFake(notes))
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("Build took %v, want under 1s", d)
+	if d := time.Since(start); d > testvault.Scale(time.Second) {
+		t.Errorf("Build took %v, want under 1s (scaled)", d)
 	}
 	_, edges := ix.Graph()
 	got := 0
@@ -952,5 +953,20 @@ func TestRefSets(t *testing.T) {
 	_, _, again := ix.RefSets()
 	if again["A.md"][0].Raw != "[[B]]" {
 		t.Error("RefSets returned the index's own slice")
+	}
+}
+
+// On a case-sensitive file system two paths that differ only in case are two
+// notes; Canonical returns an exact path as it is and only folds a path that
+// is not a note.
+func TestCanonicalKeepsAnExactPathOfCaseOnlyDuplicates(t *testing.T) {
+	ix := build(t, newFake(map[string]string{"Notes/Alpha.md": "x", "notes/alpha.md": "y"}))
+	for _, p := range []string{"Notes/Alpha.md", "notes/alpha.md"} {
+		if got, ok := ix.Canonical(p); !ok || got != p {
+			t.Errorf("Canonical(%q) = %q, %v, want itself", p, got, ok)
+		}
+	}
+	if got, ok := ix.Canonical("NOTES/ALPHA.md"); ok && got != "Notes/Alpha.md" && got != "notes/alpha.md" {
+		t.Errorf("Canonical of a third spelling = %q", got)
 	}
 }

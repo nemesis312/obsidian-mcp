@@ -770,10 +770,7 @@ func TestParseOutsideLock(t *testing.T) {
 	done.Store(true)
 	wg.Wait()
 
-	limit := 100 * time.Millisecond
-	if testvault.RaceEnabled {
-		limit *= 10
-	}
+	limit := testvault.Scale(100 * time.Millisecond)
 	t.Logf("Refresh of 2,000 new notes: %v; longest wait of a reader: %v", refresh, time.Duration(worst.Load()))
 	if time.Duration(worst.Load()) > limit {
 		t.Errorf("a reader waited %v, want under %v", time.Duration(worst.Load()), limit)

@@ -2,12 +2,9 @@ package search_test
 
 import (
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
-// scaled returns d, or ten times d under the race detector.
-func scaled(d time.Duration) time.Duration {
-	if raceEnabled {
-		return 10 * d
-	}
-	return d
-}
+// scaled widens a time limit for the race detector and Windows.
+func scaled(d time.Duration) time.Duration { return testvault.Scale(d) }

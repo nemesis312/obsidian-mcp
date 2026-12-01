@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 // sparse creates a file of size bytes that holds head at its start and zeros
@@ -136,7 +137,7 @@ func TestReadNoteRangeSizeLimit(t *testing.T) {
 			t.Errorf("error must name %q: %v", want, err)
 		}
 	}
-	if d := time.Since(start); d > 50*time.Millisecond {
+	if d := time.Since(start); d > testvault.Scale(50*time.Millisecond) {
 		t.Errorf("a note over the limit must be refused without reading it (took %v)", d)
 	}
 	sparse(t, v, "gib3.md", "", 3<<30)

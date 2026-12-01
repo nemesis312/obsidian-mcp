@@ -203,12 +203,8 @@ func copyVault(t *testing.T, src string, e *env) {
 	}
 }
 
-func scaled(d time.Duration) time.Duration {
-	if testvault.RaceEnabled {
-		return d * 8
-	}
-	return d
-}
+// scaled widens a time limit for the race detector and Windows.
+func scaled(d time.Duration) time.Duration { return testvault.Scale(d) }
 
 // ---- list_all_tags ----
 

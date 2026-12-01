@@ -518,11 +518,17 @@ func hasMDExt(p string) bool { return len(p) > 3 && strings.EqualFold(p[len(p)-3
 
 // Canonical returns the indexed note path matching path, ignoring case, NFC
 // form and an optional ".md". It accepts "\" or "/" and never returns
-// attachments.
+// attachments. A path that is exactly an indexed note is returned as it is: on
+// a case-sensitive file system "notes/a.md" and "Notes/A.md" are two notes, and
+// folding the first into the second would label the wrong note.
 func (ix *Index) Canonical(path string) (string, bool) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	return ix.canonicalLocked(slash(path))
+	p := slash(path)
+	if _, ok := ix.notes[p]; ok {
+		return p, true
+	}
+	return ix.canonicalLocked(p)
 }
 
 func (ix *Index) canonicalLocked(path string) (string, bool) {

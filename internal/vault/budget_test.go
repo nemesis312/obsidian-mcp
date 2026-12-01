@@ -14,18 +14,10 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
-// budgetScale multiplies every time gate: the race detector slows code 5-20x
-// and Windows runners have slow file systems. It is the only way a gate moves.
-func budgetScale() time.Duration {
-	n := time.Duration(1)
-	if raceEnabled {
-		n *= 10
-	}
-	if runtime.GOOS == "windows" {
-		n *= 3
-	}
-	return n
-}
+// budgetScale multiplies every time gate by testvault.Factor: the race
+// detector slows code 5-20x and Windows runners have slow file systems. It is
+// the only way a gate moves.
+func budgetScale() time.Duration { return time.Duration(testvault.Factor()) }
 
 // budgetRow is one operation of the phase 4 budget table (plan, Task 12). Run
 // does one call; Setup, when set, runs before each call and is not timed.

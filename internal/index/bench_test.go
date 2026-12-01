@@ -305,10 +305,7 @@ func TestOrphans5kLinkless(t *testing.T) {
 		t.Fatalf("orphans = %d, want %d", len(orphans), benchNotes)
 	}
 	t.Logf("Orphans over %d linkless notes: %v", benchNotes, elapsed)
-	limit := 2 * time.Second
-	if testvault.RaceEnabled {
-		limit *= 10 // the race detector slows code 5-20x
-	}
+	limit := testvault.Scale(2 * time.Second)
 	if elapsed > limit {
 		t.Errorf("Orphans took %v, want under %v", elapsed, limit)
 	}

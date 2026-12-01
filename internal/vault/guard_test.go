@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
 const (
@@ -214,7 +216,7 @@ func TestGuardInProcessTimeout(t *testing.T) {
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("want ErrBusy, got %v", err)
 	}
-	if d := time.Since(start); d > 2*time.Second {
+	if d := time.Since(start); d > testvault.Scale(2*time.Second) {
 		t.Fatalf("in-process wait not bounded by the timeout: %v", d)
 	}
 }

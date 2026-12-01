@@ -16,10 +16,7 @@ func TestReadToolsOn10kVault(t *testing.T) {
 	}
 	e := shared10kEnv(t)
 	st := shared10k.stats
-	limit := 20.0
-	if testvault.RaceEnabled {
-		limit = 150
-	}
+	limit := 20.0 * float64(testvault.Factor())
 
 	start := nowSeconds()
 	var all []string

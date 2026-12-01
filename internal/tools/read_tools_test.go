@@ -698,10 +698,7 @@ func TestGetNoteAdversarialNotes(t *testing.T) {
 	for _, c := range cases {
 		byName[c.Name] = c
 	}
-	limit := 20.0
-	if testvault.RaceEnabled {
-		limit = 120
-	}
+	limit := 20.0 * float64(testvault.Factor())
 	for _, name := range []string{"big-distinct-note", "long-token", "combining-marks", "many-links", "long-paragraph"} {
 		c, ok := byName[name]
 		if !ok {

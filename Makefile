@@ -18,7 +18,7 @@ build: ## Build the binary
 
 test: ## Run tests
 	@echo "Running tests..."
-	@go test -v -race ./...
+	@go test -v -race -timeout 30m ./...
 
 bench: ## Run benchmarks
 	@echo "Running benchmarks..."
@@ -26,7 +26,7 @@ bench: ## Run benchmarks
 
 coverage: ## Run tests with coverage
 	@echo "Running tests with coverage..."
-	@go test -v -race -coverprofile=coverage.out ./...
+	@go test -v -race -timeout 30m -coverprofile=coverage.out ./...
 	@go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report written to coverage.html"
 

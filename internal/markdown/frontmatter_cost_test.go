@@ -10,13 +10,8 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/testvault"
 )
 
-// limit scales a time limit under the race detector.
-func limit(d time.Duration) time.Duration {
-	if testvault.RaceEnabled {
-		return d * 15
-	}
-	return d
-}
+// limit scales a time limit for the race detector and Windows.
+func limit(d time.Duration) time.Duration { return testvault.Scale(d) }
 
 func flowNote(entry func(i int) string, n int) string {
 	var b strings.Builder
