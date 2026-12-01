@@ -65,7 +65,9 @@ func New(root string, opts ...Option) (*Vault, error) {
 		return nil, v.optErr
 	}
 	// The one place the memory root is validated: a bad --memory-root stops
-	// the server instead of silently falling back to the default.
+	// the server instead of silently falling back to the default. The root
+	// (the default when none was given) is always checked against the
+	// read-only folders, and has one spelling from here on.
 	mr, err := memory.NormalizeRoot(v.memRootSetting)
 	if err != nil {
 		return nil, err
@@ -74,15 +76,13 @@ func New(root string, opts ...Option) (*Vault, error) {
 	if v.now == nil {
 		v.now = time.Now
 	}
-	if len(v.roEntries) > 0 {
-		clean, _, err := NormalizeReadOnly(v.roEntries, v.memRoot)
-		if err != nil {
-			return nil, err
-		}
-		v.readOnly = make([]roFolder, len(clean))
-		for i, c := range clean {
-			v.readOnly[i] = roFolder{name: c, fold: segKeys(strings.Split(c, "/"))}
-		}
+	clean, _, err := NormalizeReadOnly(v.roEntries, v.memRoot)
+	if err != nil {
+		return nil, err
+	}
+	v.readOnly = make([]roFolder, len(clean))
+	for i, c := range clean {
+		v.readOnly[i] = roFolder{name: c, fold: segKeys(strings.Split(c, "/"))}
 	}
 	return v, nil
 }

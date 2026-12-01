@@ -45,9 +45,15 @@ func TestParseConfig(t *testing.T) {
 		{name: "memory root conflict from env", args: []string{"--readonly-folders=RAW"}, env: map[string]string{"OBSIDIAN_MEMORY_ROOT": "raw/m"}, wantErr: "memory root"},
 		{name: "bad memory root", args: []string{"--memory-root=../x"}, wantErr: ".."},
 		{name: "too many", args: []string{"--readonly-folders=" + strings.Repeat("a,", vault.MaxReadOnlyFolders) + "z"}, wantErr: "maximum"},
+		{name: "default memory root as read-only", args: []string{"--readonly-folders=memory"}, wantErr: "memory root"},
+		{name: "inside the default memory root", args: []string{"--readonly-folders=Memory/x"}, wantErr: "memory root"},
+		{name: "default memory root inside read-only", args: []string{"--readonly-folders=memory"}, env: map[string]string{"OBSIDIAN_MEMORY_ROOT": "elsewhere"}, wantRO: []string{"memory"}, wantMem: "elsewhere"},
 		{name: "unknown flag", args: []string{"--nope"}, wantErr: "nope"},
 	}
 	for _, c := range cases {
+		if c.wantErr == "" && c.wantMem == "" {
+			c.wantMem = "memory" // the default root
+		}
 		t.Run(c.name, func(t *testing.T) {
 			cfg, err := parseConfig(c.args, env(c.env))
 			if c.wantErr != "" {

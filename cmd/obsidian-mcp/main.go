@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/nemesis312/obsidian-mcp/internal/memory"
 	"github.com/nemesis312/obsidian-mcp/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/internal/vault"
 
@@ -34,8 +35,8 @@ type config struct {
 	// ReadOnly are the read-only folders as vault.NormalizeReadOnly returns
 	// them (vault-relative, "/" separators, duplicates collapsed).
 	ReadOnly []string
-	// MemoryRoot is the vault-relative memory root, "" when none is set. It
-	// is checked against ReadOnly here and again by vault.New.
+	// MemoryRoot is the normalized vault-relative memory root ("memory" when
+	// none is set). It is checked against ReadOnly here and again by vault.New.
 	MemoryRoot string
 }
 
@@ -71,13 +72,17 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	if strings.TrimSpace(mem) == "" {
 		mem = getenv(envMemoryRoot)
 	}
-	cfg.MemoryRoot = strings.TrimSpace(mem)
+	memRoot, err := memory.NormalizeRoot(strings.TrimSpace(mem))
+	if err != nil {
+		return config{}, err
+	}
+	cfg.MemoryRoot = memRoot
 
 	var entries []string
 	if strings.TrimSpace(ro) != "" {
 		entries = strings.Split(ro, ",")
 	}
-	clean, _, err := vault.NormalizeReadOnly(entries, cfg.MemoryRoot)
+	clean, _, err := vault.NormalizeReadOnly(entries, memRoot)
 	if err != nil {
 		return config{}, err
 	}

@@ -224,6 +224,12 @@ func TestMemoryRootConflictsWithReadOnly(t *testing.T) {
 		{nil, "../x", false},
 		{nil, "/abs", false},
 		{[]string{"raw"}, "", true},
+		// The default root "memory" is checked when none is configured.
+		{[]string{"memory"}, "", false},
+		{[]string{"Memory/x"}, "", false},
+		{[]string{"memory/x/y"}, "", false},
+		{[]string{"memory2"}, "", true},
+		{[]string{"memory"}, "elsewhere", true},
 	} {
 		v, err := New(dir, WithReadOnlyFolders(c.ro), WithMemoryRoot(c.mem))
 		if (err == nil) != c.ok {
@@ -232,8 +238,12 @@ func TestMemoryRootConflictsWithReadOnly(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), dir) {
 			t.Errorf("error leaks the root: %v", err)
 		}
-		if err == nil && c.mem != "" && v.MemoryRoot() != strings.TrimSuffix(c.mem, "/") {
-			t.Errorf("MemoryRoot = %q", v.MemoryRoot())
+		want := c.mem
+		if want == "" {
+			want = "memory"
+		}
+		if err == nil && v.MemoryRoot() != want {
+			t.Errorf("MemoryRoot = %q, want %q", v.MemoryRoot(), want)
 		}
 	}
 }
