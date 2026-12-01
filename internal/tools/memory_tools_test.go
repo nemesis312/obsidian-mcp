@@ -40,6 +40,17 @@ func seedMemoryWidgets(t *testing.T, e *env) {
 var capMemoryCalls = []capCall{
 	{tool: "search_memory", args: map[string]any{"query": "token memory decision"}},
 	{tool: "get_session_context", args: map[string]any{}},
+	// "atlas" is a project of the generated vault: about 200 typed notes.
+	{tool: "get_session_context", args: map[string]any{"project": "atlas"}},
+	{tool: "search_memory", args: map[string]any{"query": "the", "project": "atlas", "status": "active"}},
+}
+
+// capMemoryAdvCalls are the same on the adversarial vault: its notes carry
+// huge tags, a note of 5 MB and ghosts, and hardly any project.
+var capMemoryAdvCalls = []capCall{
+	{tool: "search_memory", args: map[string]any{"query": "spoke see hubnote"}},
+	{tool: "search_memory", args: map[string]any{"query": "distinct tokens tk1"}},
+	{tool: "get_session_context", args: map[string]any{}},
 }
 
 // capMemoryWrites runs the memory write tools in the cap sweep's write step.

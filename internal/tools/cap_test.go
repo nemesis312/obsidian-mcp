@@ -31,6 +31,7 @@ var defaultBudgetBytes = map[string]int{
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
 	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
+	"search_memory": 8 << 10, "get_session_context": 18 << 10,
 	// The guide is a fixed text of about 12 KB of text; on the wire it is
 	// escaped twice, and it must stay well under half the hard cap.
 	"get_agent_guide": 40 << 10,
@@ -143,6 +144,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_uningested_sources", args: map[string]any{}},
 		{tool: "get_agent_guide", args: map[string]any{}},
 	}
+	callsAdv = append(callsAdv, capMemoryAdvCalls...)
 
 	covered := map[string]bool{}
 	run := func(t *testing.T, e *env, vaultName string, calls []capCall) {
@@ -309,19 +311,28 @@ func TestRepeatedPagingIsStable(t *testing.T) {
 		big       bool // run on the 10,000-note vault: the 1,500-note one has too few items for a second page
 		// each returns the identity of one item of the page.
 		id func(raw json.RawMessage) string
+		// mk, when set, builds the vault of this case (a tool that needs a
+		// setting the shared vaults do not have).
+		mk func(t *testing.T) *env
 	}{
-		{"search_notes", "results", map[string]any{"query": "the"}, 120, false, itemPath},
-		{"get_neighbors", "neighbors", map[string]any{"path": hub, "depth": 2}, 400, false, itemPath},
-		{"get_orphaned_notes", "orphans", map[string]any{}, 100, true, strID},
-		{"list_unresolved_links", "unresolved", map[string]any{}, 600, true, nil},
-		{"get_link_graph", "nodes", map[string]any{}, 150, false, noteNodeID},
-		{"list_vault_files", "files", map[string]any{}, 100, false, strID},
+		{"search_notes", "results", map[string]any{"query": "the"}, 120, false, itemPath, nil},
+		{"get_neighbors", "neighbors", map[string]any{"path": hub, "depth": 2}, 400, false, itemPath, nil},
+		{"get_orphaned_notes", "orphans", map[string]any{}, 100, true, strID, nil},
+		{"list_unresolved_links", "unresolved", map[string]any{}, 600, true, nil, nil},
+		{"get_link_graph", "nodes", map[string]any{}, 150, false, noteNodeID, nil},
+		{"list_vault_files", "files", map[string]any{}, 100, false, strID, nil},
+		{"search_memory", "results", map[string]any{"query": "token memory decision"}, 400, false, itemPath, nil},
+		{"list_stale_notes", "items", map[string]any{"before": "2999-01-01"}, 100, false, itemPath, nil},
+		{"list_uningested_sources", "items", map[string]any{}, 20, false, itemPath, uningestedVault},
 	}
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
 			e := e
 			if c.big {
 				e = shared10kEnv(t)
+			}
+			if c.mk != nil {
+				e = c.mk(t)
 			}
 			seen := map[string]int{}
 			args := map[string]any{}
@@ -380,6 +391,18 @@ func TestRepeatedPagingIsStable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// uningestedVault is a vault with a read-only folder holding 230 files that no
+// note links, so list_uningested_sources pages three times at its default
+// limit.
+func uningestedVault(t *testing.T) *env {
+	t.Helper()
+	e := newROEnv(t, []string{"raw"})
+	for i := 0; i < 230; i++ {
+		e.write(fmt.Sprintf("raw/bulk/f%03d.pdf", i), "x")
+	}
+	return e
 }
 
 // noteNodeID is the id of a get_link_graph node that is a note. Ghosts and
