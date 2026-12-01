@@ -101,8 +101,10 @@ func (v *Vault) addressForWrite(arg string) (string, error) {
 // modifyNote is the guarded read-check-write cycle shared by the modifying
 // methods: it takes the write guard, re-reads rel from disk, compares its
 // version with expected (when not empty), and writes edit's result. The
-// guard is released before the index is updated.
+// guard is released before the index is updated. An edit that returns the
+// content it was given writes nothing.
 func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) (string, error)) (NoteSnapshot, error) {
+	unchanged := false
 	snap, err := func() (NoteSnapshot, error) {
 		if writeLockHook != nil {
 			writeLockHook()
@@ -125,6 +127,12 @@ func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) 
 		if err != nil {
 			return NoteSnapshot{}, err
 		}
+		if updated == current {
+			// Nothing changed: no write, so the modification time and the
+			// version stay, and the index sees no event.
+			unchanged = true
+			return snapshot(rel, current), nil
+		}
 		if err := v.writeNoteLocked(rel, updated); err != nil {
 			return NoteSnapshot{}, err
 		}
@@ -133,7 +141,9 @@ func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) 
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
-	v.indexUpdate(rel)
+	if !unchanged {
+		v.indexUpdate(rel)
+	}
 	return snap, nil
 }
 

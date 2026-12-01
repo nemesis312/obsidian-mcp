@@ -1,7 +1,6 @@
 package markdown
 
 import (
-	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
@@ -212,65 +211,6 @@ func (c *nodeChecker) walk(n *yaml.Node) (int, error) {
 		c.cost[n] = total
 	}
 	return total, nil
-}
-
-// UpdateFrontmatter replaces frontmatter in markdown while preserving body
-func UpdateFrontmatter(content string, updates map[string]interface{}) (string, error) {
-	// The byte order mark, if any, stays first, once. A second one is part of
-	// the first line, so the note has no frontmatter.
-	prefix := ""
-	if strings.HasPrefix(content, bom) {
-		prefix, content = bom, stripBOM(content)
-	}
-	fm, body, err := parseFrontmatter(content)
-	if err != nil {
-		return "", err
-	}
-
-	// Merge updates
-	if fm == nil {
-		fm = &Frontmatter{Data: make(map[string]interface{})}
-	}
-	if fm.Data == nil {
-		fm.Data = make(map[string]interface{})
-	}
-
-	for k, v := range updates {
-		if v == nil {
-			delete(fm.Data, k)
-		} else {
-			fm.Data[k] = v
-		}
-	}
-
-	// Serialize updated frontmatter
-	var yamlBuf bytes.Buffer
-	encoder := yaml.NewEncoder(&yamlBuf)
-	encoder.SetIndent(2)
-
-	if err := encoder.Encode(fm.Data); err != nil {
-		return "", fmt.Errorf("failed to encode frontmatter: %w", err)
-	}
-	encoder.Close()
-
-	yamlStr := strings.TrimSpace(yamlBuf.String())
-
-	// The read side refuses some frontmatter it can be asked to write (a "<<"
-	// key with a scalar value, thousands of keys, a "---" line inside a
-	// string). Check what is about to be written parses back, so a write never
-	// leaves a note whose frontmatter cannot be read.
-	header := frontmatterDelimiter + "\n" + yamlStr + "\n" + frontmatterDelimiter + "\n"
-	if _, _, err := parseFrontmatter(header); err != nil {
-		return "", fmt.Errorf("the frontmatter to write would not be readable back (%w); nothing was written", err)
-	}
-
-	// Reconstruct note
-	var result strings.Builder
-	result.WriteString(prefix)
-	result.WriteString(header)
-	result.WriteString(body)
-
-	return result.String(), nil
 }
 
 // HasFrontmatter checks if content has frontmatter
