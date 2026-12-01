@@ -304,10 +304,14 @@ func newTool(name, desc string, ps []param) *toolDef {
 // newReadTool declares a tool that only reads.
 func newReadTool(name, desc string, ps ...param) *toolDef { return newTool(name, desc, ps) }
 
+// readOnlyDesc ends the description of every write tool (newWriteTool adds
+// it, so a tool added later has it too).
+const readOnlyDesc = "A path inside a read-only folder (set with --readonly-folders) is refused with nothing changed; get_vault_overview lists the read-only folders."
+
 // newWriteTool declares a tool that changes notes. destructive says it can
 // overwrite or delete existing content.
 func newWriteTool(name, desc string, destructive bool, ps ...param) *toolDef {
-	d := newTool(name, desc, ps)
+	d := newTool(name, desc+" "+readOnlyDesc, ps)
 	d.writes, d.destructive = true, destructive
 	return d
 }

@@ -354,14 +354,19 @@ type moveResultOut struct {
 	UpdatedTotal  int                   `json:"updated_total"`
 	Warnings      []string              `json:"warnings"`
 	WarningsTotal int                   `json:"warnings_total"`
-	Truncated     bool                  `json:"truncated"`
-	Notes         Notes                 `json:"notes"`
+	// SkippedReadOnly lists the notes inside a read-only folder whose links
+	// were not rewritten (absent when there are none).
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
+	Truncated            bool     `json:"truncated"`
+	Notes                Notes    `json:"notes"`
 }
 
 const (
 	moveFailedBudget   = 35 * 1024
-	moveUpdatedBudget  = 35 * 1024
+	moveUpdatedBudget  = 30 * 1024
 	moveWarningsBudget = 12 * 1024
+	moveSkippedBudget  = 8 * 1024
 	maxLinksPerNote    = 20
 	maxLinkEditBytes   = 300
 	maxWarningBytes    = 400
@@ -431,6 +436,9 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 	}
 	warnKept, _ := fitItems(warnOut, moveWarningsBudget, nil)
 
+	skippedAll, skippedTooLong := pathStrings(&c, res.SkippedReadOnly)
+	skippedKept, _ := fitItems(skippedAll, moveSkippedBudget, nil)
+
 	c.odd(res.From, res.To)
 	c.addNotes(n)
 	failedOmitted := len(failed) - len(failedKept)
@@ -445,6 +453,13 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 	if warnOmitted > 0 {
 		n.Addf("%d of the %d warnings are not listed in warnings (only the first %d are, as many as fit the response size limit). warnings_total is exact.", warnOmitted, len(warnings), len(warnKept))
 	}
+	if res.SkippedReadOnlyTotal > 0 {
+		n.Addf("%d notes inside read-only folders link the moved note in a way the move would have rewritten. They were left as they are; their links may no longer lead to it. skipped_read_only_total is exact.", res.SkippedReadOnlyTotal)
+		if omitted := res.SkippedReadOnlyTotal - len(skippedKept); omitted > 0 {
+			n.Addf("%d of them are not listed in skipped_read_only (only the first %d are, sorted by path).", omitted, len(skippedKept))
+		}
+		noteLongPaths(n, skippedTooLong)
+	}
 	if linksCut > 0 {
 		n.Addf("%d updated notes had more than %d links rewritten; only the first %d of each are listed. links_total on each entry is exact.", linksCut, maxLinksPerNote, maxLinksPerNote)
 	}
@@ -455,6 +470,7 @@ func boundMoveResult(res vault.MoveResult, n *Notes) moveResultOut {
 		Success: true, From: res.From, To: res.To, Version: res.Version, DryRun: res.DryRun,
 		Failed: failedKept, FailedTotal: len(failed), Updated: updatedKept, UpdatedTotal: len(updated),
 		Warnings: warnKept, WarningsTotal: len(warnings),
+		SkippedReadOnly: skippedKept, SkippedReadOnlyTotal: res.SkippedReadOnlyTotal,
 		Truncated: failedOmitted > 0 || updatedOmitted > 0 || warnOmitted > 0 || linksCut > 0,
 	}
 }
@@ -475,6 +491,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
 			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
 			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
+			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. A source or a destination inside a read-only folder is refused, a dry run included. "+
 			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
 			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
 		true,

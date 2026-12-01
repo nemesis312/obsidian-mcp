@@ -43,6 +43,10 @@ func WithReadOnlyFolders(folders []string) Option {
 	return func(v *Vault) { v.roEntries = append(v.roEntries, folders...) }
 }
 
+// MaxSkippedReadOnly is the most read-only notes a move or a tag rename
+// lists as skipped; the exact count is reported beside the list.
+const MaxSkippedReadOnly = 100
+
 // readOnlyKey is the key read-only folder names are compared under. It is
 // deliberately stronger than readOnlyKey (which links use): file systems
 // fold more than ToLower+NFC does (APFS and NTFS equate "ſources" with

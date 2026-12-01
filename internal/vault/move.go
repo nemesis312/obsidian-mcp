@@ -41,6 +41,12 @@ type MoveResult struct {
 	Updated  []LinkChange    `json:"updated"`
 	Failed   []RenameFailure `json:"failed"`
 	Warnings []string        `json:"warnings"`
+	// SkippedReadOnly lists (at most MaxSkippedReadOnly, sorted) the notes
+	// inside a read-only folder whose links the move would have rewritten
+	// and did not; SkippedReadOnlyTotal is the exact count. Both are empty
+	// when no read-only folder is set.
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
 }
 
 // ErrDestinationExists is returned when a move's destination already exists.
@@ -69,6 +75,7 @@ type movePlan struct {
 	ownEdits       []LinkEdit
 	linkers        []plannedNote // sorted by path; the moved note is not one
 	failed         []planFailure // sorted by path
+	skippedRO      []string      // linkers inside a read-only folder, sorted
 	warnings       []string
 	notes, atts    []string // the path sets links were resolved against
 }
@@ -133,6 +140,16 @@ func (v *Vault) MoveNote(ctx context.Context, arg, dest, expected string, dryRun
 	dst, err := v.moveDestination(dest)
 	if err != nil {
 		return MoveResult{}, err
+	}
+	// Refused before any plan is built, a dry run included: the source and
+	// the destination must both be writable.
+	if len(v.readOnly) > 0 {
+		m := v.NewReadOnlyMatcher()
+		for _, rel := range []string{src, dst} {
+			if err := v.checkWritableWith(m, rel); err != nil {
+				return MoveResult{}, err
+			}
+		}
 	}
 	if dst == src {
 		return MoveResult{}, errMoveToSelf
@@ -337,10 +354,11 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 	afterNotes = append(afterNotes, dst)
 	m := &mover{
 		src: src, dst: dst,
-		before: links.NewResolver(notes, atts),
-		after:  links.NewResolver(afterNotes, atts),
-		warned: map[string]bool{},
-		memo:   map[targetKey]string{},
+		before:  links.NewResolver(notes, atts),
+		after:   links.NewResolver(afterNotes, atts),
+		warned:  map[string]bool{},
+		memo:    map[targetKey]string{},
+		inbound: map[string]bool{},
 	}
 
 	// The moved note, from its fresh content.
@@ -373,12 +391,36 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 	}
 
 	// Linkers: a note is a candidate when one of its distinct refs resolves
-	// elsewhere after the move. It is then read and rewritten in full.
+	// elsewhere after the move. It is then read and rewritten in full. A
+	// candidate inside a read-only folder is not read: it is listed as
+	// skipped, and the move goes on.
+	var roM *ReadOnlyMatcher
+	if len(v.readOnly) > 0 {
+		roM = v.NewReadOnlyMatcher()
+	}
+	roInbound, otherInbound := 0, 0 // notes linking the moved note: skipped, and the rest
 	for _, n := range notes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if n == src || !m.isCandidate(n, refs[n]) {
+		if n == src {
+			continue
+		}
+		cand := m.isCandidate(n, refs[n])
+		if roM != nil && (cand || m.inbound[n]) {
+			ro := roM.IsReadOnly(n)
+			switch {
+			case ro && cand:
+				p.skippedRO = append(p.skippedRO, n)
+				if m.inbound[n] {
+					roInbound++
+				}
+				continue
+			case m.inbound[n] && !ro:
+				otherInbound++
+			}
+		}
+		if !cand {
 			continue
 		}
 		c, err := v.ReadNote(n)
@@ -406,6 +448,10 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 		case len(edits) > 0:
 			p.linkers = append(p.linkers, plannedNote{path: n, version: ver, content: out, edits: edits})
 		}
+	}
+	sort.Strings(p.skippedRO)
+	if roInbound > 0 && otherInbound == 0 {
+		m.warnings = append(m.warnings, fmt.Sprintf("%s is linked only from read-only notes (%d): their links to it were not updated and no longer lead to it; see skipped_read_only", dst, roInbound))
 	}
 	p.warnings = m.warnings
 	sort.Strings(p.warnings)
@@ -575,6 +621,10 @@ func (p *movePlan) result(dryRun bool) MoveResult {
 	for _, f := range p.failed {
 		res.Failed = append(res.Failed, RenameFailure{Path: f.path, Error: f.reason})
 	}
+	if n := len(p.skippedRO); n > 0 {
+		res.SkippedReadOnly = append([]string(nil), p.skippedRO[:min(n, MaxSkippedReadOnly)]...)
+		res.SkippedReadOnlyTotal = n
+	}
 	return res
 }
 
@@ -714,6 +764,9 @@ type mover struct {
 	warnings      []string
 	warned        map[string]bool
 	memo          map[targetKey]string // TargetFor results
+	// inbound is the set of notes with a link that resolved to src before
+	// the move (isCandidate fills it).
+	inbound map[string]bool
 }
 
 // targetKey is what links.TargetFor's result depends on: the linking note's
@@ -760,6 +813,9 @@ func (m *mover) isCandidate(n string, refs []links.Ref) bool {
 	cand := false
 	for _, ref := range refs {
 		intended, actual := m.targets(n, n, ref)
+		if intended == m.dst {
+			m.inbound[n] = true
+		}
 		switch {
 		case intended == actual:
 		case intended == "":

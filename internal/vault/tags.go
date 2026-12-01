@@ -187,6 +187,12 @@ type RenameFailure struct {
 type RenameResult struct {
 	Renamed []string        `json:"renamed"`
 	Failed  []RenameFailure `json:"failed"`
+	// SkippedReadOnly lists (at most MaxSkippedReadOnly, sorted) the notes
+	// inside a read-only folder that hold the tag and were left unchanged;
+	// SkippedReadOnlyTotal is the exact count. Both are empty when no
+	// read-only folder is set.
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
 }
 
 // RenameTag is RenameTagContext without cancellation.
@@ -237,6 +243,11 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 
 	renamer := markdown.NewTagRenamer(oldTag, newTag) // compiled patterns are shared; built once per rename
 
+	var roM *ReadOnlyMatcher
+	if len(v.readOnly) > 0 {
+		roM = v.NewReadOnlyMatcher()
+	}
+	var skippedRO []string
 	var busy error // the first ErrBusy; no more locks are tried after it
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -253,6 +264,14 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 		_, changed, skipped, err := renamer.RenameNoteSkipping(content)
 		if err != nil {
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: err.Error()})
+			continue
+		}
+		// A note inside a read-only folder is never written: it is counted
+		// when the rename would have changed it, and nothing else is said.
+		if roM != nil && roM.IsReadOnly(file) {
+			if changed {
+				skippedRO = append(skippedRO, file)
+			}
 			continue
 		}
 		if skipped != "" {
@@ -282,6 +301,11 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 		}
 	}
 
+	if n := len(skippedRO); n > 0 {
+		sort.Strings(skippedRO)
+		res.SkippedReadOnly = skippedRO[:min(n, MaxSkippedReadOnly)]
+		res.SkippedReadOnlyTotal = n
+	}
 	return res, nil
 }
 

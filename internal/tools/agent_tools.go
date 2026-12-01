@@ -265,8 +265,11 @@ type overviewResponse struct {
 	Relations             []nameCountJSON `json:"relations"`
 	Projects              []nameCountJSON `json:"projects"`
 	Types                 []nameCountJSON `json:"types"`
-	Hints                 []string        `json:"hints"`
-	Notes                 Notes           `json:"notes"`
+	// ReadOnlyFolders are the vault-relative folders no write tool changes,
+	// as the server was set up with (--readonly-folders).
+	ReadOnlyFolders []string `json:"read_only_folders"`
+	Hints           []string `json:"hints"`
+	Notes           Notes    `json:"notes"`
 }
 
 func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
@@ -278,6 +281,7 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			"plus lists of hubs (the notes with the most distinct neighbors), top tags, relations, projects and types. "+
 			"Each list holds 10 entries by default and 25 at most (top). "+
 			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
+			"read_only_folders lists the folders the write tools refuse to change (empty when none are set). "+
 			"Call it first to learn what a vault holds and where to look. "+
 			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
 			"It reads no note files.",
@@ -318,6 +322,10 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			return out
 		}
 		resp.Relations, resp.Projects, resp.Types = names(ov.Relations), names(ov.Projects), names(ov.Types)
+		resp.ReadOnlyFolders = []string{}
+		for _, f := range v.ReadOnlyFolders() {
+			resp.ReadOnlyFolders = append(resp.ReadOnlyFolders, c.name(f))
+		}
 		c.addNotes(&n)
 		// Each list gets its own share of the budget, so the whole response
 		// stays far under the cap whatever the vault holds.
