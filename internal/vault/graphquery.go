@@ -61,14 +61,20 @@ const (
 // snippet. Zero Depth, FanOut and MaxTokens take their defaults. Relation
 // limits the walk to one relation ("links_to" for plain links).
 type GraphQueryRequest struct {
-	Query       string
-	Seeds       []string
-	Filter      index.Filter
-	Depth       int
-	FanOut      int
-	MaxTokens   int
-	Relation    string
-	IncludeTags bool
+	Query string
+	Seeds []string
+	// TooLongSeeds are the positions, in the caller's seed list, of seeds the
+	// caller dropped because they were longer than maxSeedBytes (the text is
+	// not kept). Seeds holds the others in order, so the caller's list is Seeds
+	// with a hole at each of these positions, counted from 0 and ascending.
+	// Each one is a too_long problem of that seed only; the other seeds run.
+	TooLongSeeds []int
+	Filter       index.Filter
+	Depth        int
+	FanOut       int
+	MaxTokens    int
+	Relation     string
+	IncludeTags  bool
 	// ExtraNotes are notes about the call's arguments that the caller already
 	// knows (unknown or misspelt parameters, clamped values, ignored filters,
 	// cut seeds). They are always returned, first in Notes, and the token budget
@@ -272,7 +278,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	if len(q.Terms) == 0 && strings.TrimSpace(r.Query) != "" {
 		return GraphQueryResult{}, argErrorf("the query has no searchable words: use letters or digits, at least 2 characters (1 for CJK)")
 	}
-	if len(q.Terms) == 0 && len(r.Seeds) == 0 {
+	if len(q.Terms) == 0 && len(r.Seeds) == 0 && len(r.TooLongSeeds) == 0 {
 		return GraphQueryResult{}, argErrorf("give a query or seeds")
 	}
 
@@ -296,7 +302,7 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 	var seeds []index.Seed
 	var callerOrder []string
 	var scores map[string]float64
-	explicit := len(r.Seeds) > 0
+	explicit := len(r.Seeds) > 0 || len(r.TooLongSeeds) > 0
 	if len(q.Terms) > 0 {
 		sc := scope
 		if explicit {
@@ -323,14 +329,23 @@ func (v *Vault) QueryGraph(ctx context.Context, r GraphQueryRequest) (GraphQuery
 		}
 	}
 	if explicit {
-		list := r.Seeds
-		if len(list) > MaxQuerySeeds {
-			res.SeedsIgnored = len(list) - MaxQuerySeeds
-			list = list[:MaxQuerySeeds]
+		total := len(r.Seeds) + len(r.TooLongSeeds)
+		slots := total
+		if slots > MaxQuerySeeds {
+			res.SeedsIgnored = slots - MaxQuerySeeds
+			slots = MaxQuerySeeds
 			res.Notes = append(res.Notes, fmt.Sprintf("only the first %d seeds were used; %d ignored", MaxQuerySeeds, res.SeedsIgnored))
 		}
 		seen := map[string]bool{}
-		for _, s := range list {
+		si, li := 0, 0
+		for k := 0; k < slots; k++ {
+			if li < len(r.TooLongSeeds) && (r.TooLongSeeds[li] <= k || si >= len(r.Seeds)) {
+				li++
+				res.SeedProblems = append(res.SeedProblems, SeedProblem{Reason: "too_long"})
+				continue
+			}
+			s := r.Seeds[si]
+			si++
 			t := strings.TrimSpace(s)
 			switch {
 			case t == "":

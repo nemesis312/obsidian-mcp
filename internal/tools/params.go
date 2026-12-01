@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -34,7 +35,10 @@ import (
 //   - list: an array of text, or a string that holds a JSON array, or one
 //     comma-separated string. Items are trimmed, empty ones dropped, duplicates
 //     removed (the first stays). More than the maximum is refused, or cut with
-//     a note for a truncating list.
+//     a note for a truncating list. An item over the longest allowed refuses the
+//     call, except in a list that drops long items (seeds of query_graph): the
+//     item is left out, its position is reported (args.LongItems) and the
+//     others are still used.
 //   - enum: text matched ignoring case and surrounding spaces.
 //   - date: YYYY-MM-DD or RFC 3339 text.
 //   - names: a parameter sent as Limit, MAXTOKENS or max-tokens is read as
@@ -52,6 +56,7 @@ type args struct {
 	def   *toolDef
 	vals  map[string]any
 	given map[string]bool
+	long  map[string][]int // lists that drop long items: where the dropped ones were
 	notes Notes
 }
 
@@ -67,7 +72,7 @@ type args struct {
 // still honoured, because it can only mean that parameter. A parameter marked
 // guard() that is sent empty or null is an error too, never "use the default".
 func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
-	a := &args{def: d, vals: map[string]any{}, given: map[string]bool{}}
+	a := &args{def: d, vals: map[string]any{}, given: map[string]bool{}, long: map[string][]int{}}
 	raw, err := argumentObject(req)
 	if err != nil {
 		return a, err
@@ -118,7 +123,20 @@ func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
 			a.vals[p.name] = p.zero()
 			continue
 		}
-		val, note, err := p.coerce(v)
+		var val any
+		var note string
+		var err error
+		if p.kind == kList {
+			var items []string
+			var long []int
+			items, long, note, err = coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong)
+			val = items
+			if len(long) > 0 {
+				a.long[p.name] = long
+			}
+		} else {
+			val, note, err = p.coerce(v)
+		}
 		if err != nil {
 			return a, err
 		}
@@ -379,7 +397,7 @@ func (p param) coerce(v any) (val any, note string, err error) {
 		}
 		return nil, "", fmt.Errorf("%s must be one of: %s", p.name, strings.Join(p.allowed, ", "))
 	case kList:
-		items, note, err := coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate)
+		items, _, note, err := coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong)
 		if err != nil {
 			return nil, "", err
 		}
@@ -534,8 +552,13 @@ func coerceBool(v any) (bool, error) {
 	return false, errBadType
 }
 
-// coerceList reads v as a list of text items (see the rules at the top).
-func coerceList(name string, v any, maxItems, itemMax int, truncate bool) ([]string, string, error) {
+// coerceList reads v as a list of text items (see the rules at the top). With
+// dropLong, an item over itemMax is left out instead of refusing the call, and
+// its position is returned in long: the index it has in the list of all items
+// (trimmed, not empty, not repeated), long ones included, counted before the
+// list is cut to maxItems. A long item beyond the first maxItems is only
+// counted in the cut note. Dropping keeps no copy of the item.
+func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bool) (items []string, long []int, note string, err error) {
 	form := fmt.Errorf("%s must be an array of strings, or one comma-separated string", name)
 	var raw []string
 	switch x := v.(type) {
@@ -544,53 +567,71 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate bool) ([]str
 	case []any:
 		for _, e := range x {
 			if e == nil {
-				return nil, "", fmt.Errorf("%s must not contain null; send an array of strings", name)
+				return nil, nil, "", fmt.Errorf("%s must not contain null; send an array of strings", name)
 			}
 			s, err := coerceText(e, -1)
 			if err != nil {
-				return nil, "", form
+				return nil, nil, "", form
 			}
 			raw = append(raw, s)
 		}
 	case string:
 		if len(x) > maxListInputBytes {
-			return nil, "", fmt.Errorf("%s is too long: send at most %d bytes", name, maxListInputBytes)
+			return nil, nil, "", fmt.Errorf("%s is too long: send at most %d bytes", name, maxListInputBytes)
 		}
 		t := strings.TrimSpace(x)
 		if strings.HasPrefix(t, "[") {
 			var arr []any
 			if json.Unmarshal([]byte(t), &arr) == nil {
-				return coerceList(name, arr, maxItems, itemMax, truncate)
+				return coerceList(name, arr, maxItems, itemMax, truncate, dropLong)
 			}
 		}
 		raw = strings.Split(x, ",")
 	default:
-		return nil, "", form
+		return nil, nil, "", form
 	}
 	seen := map[string]bool{}
-	var items []string
+	var longAt []int // positions in the list of all items
+	count := 0
 	for _, s := range raw {
 		s = strings.TrimSpace(s)
-		if s == "" || seen[s] {
+		if s == "" {
 			continue
 		}
 		if len(s) > itemMax {
-			return nil, "", fmt.Errorf("an item of %s is longer than %d bytes", name, itemMax)
+			if !dropLong {
+				return nil, nil, "", fmt.Errorf("an item of %s is longer than %d bytes", name, itemMax)
+			}
+			// Repeats are told apart by a hash-sized key, so a long item is not
+			// kept in memory.
+			key := fmt.Sprintf("\x00%x", sha256.Sum256([]byte(s)))
+			if !seen[key] {
+				seen[key] = true
+				longAt = append(longAt, count)
+				count++
+			}
+			continue
+		}
+		if seen[s] {
+			continue
 		}
 		if !utf8.ValidString(s) {
 			s = strings.ToValidUTF8(s, "")
 		}
 		seen[s] = true
 		items = append(items, s)
+		count++
 	}
-	if len(items) > maxItems {
+	if count > maxItems {
 		if !truncate {
-			return nil, "", fmt.Errorf("%s accepts at most %d items; %d were sent", name, maxItems, len(items))
+			return nil, nil, "", fmt.Errorf("%s accepts at most %d items; %d were sent", name, maxItems, count)
 		}
-		note := fmt.Sprintf("%s had %d items; only the first %d were used.", name, len(items), maxItems)
-		return items[:maxItems], note, nil
+		note = fmt.Sprintf("%s had %d items; only the first %d were used.", name, count, maxItems)
+		// Keep the first maxItems of all items, long ones included.
+		longAt = longAt[:sort.SearchInts(longAt, maxItems)]
+		items = items[:maxItems-len(longAt)]
 	}
-	return items, "", nil
+	return items, longAt, note, nil
 }
 
 // Accessors. They return the value read by parse (the default when the
@@ -615,6 +656,13 @@ func (a *args) Bool(name string) bool { return a.value(name).(bool) }
 
 // Enum is an enum parameter, one of its allowed values.
 func (a *args) Enum(name string) string { return a.value(name).(string) }
+
+// LongItems returns where the items of a list parameter that were dropped for
+// being too long stood, in the order described at coerceList (nil when none).
+func (a *args) LongItems(name string) []int {
+	a.value(name)
+	return append([]int(nil), a.long[name]...)
+}
 
 // List is a list parameter (nil when not sent). The slice is the caller's.
 func (a *args) List(name string) []string {

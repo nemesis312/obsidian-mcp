@@ -141,6 +141,35 @@ func TestStringsArgForms(t *testing.T) {
 	}
 }
 
+// A list that drops long items leaves an item over itemMax out, reports where
+// it stood and still uses the others; a plain list refuses the call.
+func TestListDropsLongItems(t *testing.T) {
+	d := testDef(listParam("seeds", "s", 4).itemMax(10).droppingLong().truncating())
+	long := strings.Repeat("é", 50)
+	a := mustParse(t, d, map[string]any{"seeds": []any{"ok", long, long, "b", strings.Repeat("x", 11), "c", "d"}})
+	// Items: ok, long, b, long2, c, d. The long repeat counts once; the cut
+	// keeps the first 4 of them: ok, long, b, long2.
+	if got := a.List("seeds"); len(got) != 2 || got[0] != "ok" || got[1] != "b" {
+		t.Errorf("kept items: %q", got)
+	}
+	if got := a.LongItems("seeds"); len(got) != 2 || got[0] != 1 || got[1] != 3 {
+		t.Errorf("long positions: %v", got)
+	}
+	if !strings.Contains(strings.Join(notesText(a.Notes()), "|"), "had 6 items; only the first 4 were used") {
+		t.Errorf("cut note: %v", a.Notes())
+	}
+	for _, form := range []any{"ok," + long, `["ok","` + long + `"]`} {
+		a := mustParse(t, d, map[string]any{"seeds": form})
+		if len(a.List("seeds")) != 1 || len(a.LongItems("seeds")) != 1 || a.LongItems("seeds")[0] != 1 {
+			t.Errorf("form %T: %q %v", form, a.List("seeds"), a.LongItems("seeds"))
+		}
+	}
+	strict := testDef(listParam("seeds", "s", 5).itemMax(10))
+	if _, err := parseArgs(t, strict, map[string]any{"seeds": []any{"ok", strings.Repeat("x", 11)}}); err == nil || !strings.Contains(err.Error(), "longer than 10 bytes") {
+		t.Errorf("without droppingLong a long item refuses the call: %v", err)
+	}
+}
+
 func TestEnumArgListsAllowed(t *testing.T) {
 	d := testDef(enumParam("match", "m", "any", "any", "all"))
 	for in, want := range map[string]string{"": "any", "all": "all", " ALL ": "all", "Any": "any"} {

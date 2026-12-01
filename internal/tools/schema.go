@@ -83,6 +83,7 @@ type param struct {
 	maxItems int  // kList
 	itemCap  int  // kList: longest item in bytes; 0 means maxListItemBytes
 	truncate bool // kList: keep the first maxItems and say so, instead of refusing
+	dropLong bool // kList: leave out an item over itemCap and report its position, instead of refusing
 	endOfDay bool // kDate: a date-only value means the end of that day
 	noFp     bool // left out of the cursor fingerprint
 	isGuard  bool // protects a write: sent empty or null is an error
@@ -175,8 +176,16 @@ func (p param) rawText() param { p.raw = true; return p }
 func (p param) maxLen(n int) param { p.maxBytes = n; return p }
 
 // itemMax sets the longest item of a list parameter, in bytes (default
-// maxListItemBytes). An item over it is refused with the parameter's name.
+// maxListItemBytes). An item over it is refused with the parameter's name,
+// unless the parameter is also droppingLong().
 func (p param) itemMax(n int) param { p.itemCap = n; return p }
+
+// droppingLong makes a list leave out an item longer than itemMax instead of
+// refusing the whole call. The tool reads where the dropped items stood with
+// args.LongItems and must report each one itself (query_graph turns them into
+// too_long seed problems and runs the other seeds). Use it only on a read tool
+// whose items are independent.
+func (p param) droppingLong() param { p.dropLong = true; return p }
 
 // itemLimit is the longest item of the list parameter p, in bytes.
 func (p param) itemLimit() int {

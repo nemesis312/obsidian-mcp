@@ -1550,12 +1550,46 @@ func TestQueryGraphToolLongSeeds(t *testing.T) {
 	if len(out.Seeds) != 1 || !containsNote(out.Notes, "read as seeds") {
 		t.Errorf("a renamed parameter must still work: %v %v", out.Seeds, out.Notes)
 	}
-	// Over 1,024 bytes: the list is refused, naming the parameter and the limit.
+	// Over 1,024 bytes the seed is reported (see TestQueryGraphToolOverlongSeeds);
+	// the call is not refused.
+}
+
+// A seed over 1,024 bytes is a too_long problem of that seed alone: the other
+// seeds run and a note says how many were not used. Read tools are lenient.
+func TestQueryGraphToolOverlongSeeds(t *testing.T) {
+	e := graphEnv(t)
 	tooLong := strings.Repeat("x", 1025)
-	for _, form := range []any{[]any{"other", tooLong}, "other," + tooLong, []any{tooLong}} {
+	for _, form := range []any{[]any{"auth", tooLong}, "auth," + tooLong, []string{"auth", tooLong}} {
+		out, text := e.qg(map[string]any{"seeds": form, "depth": 1})
+		if len(out.Seeds) != 1 || out.Seeds[0] != "auth.md" || len(out.Nodes) < 2 {
+			t.Errorf("form %T: auth must still run: seeds=%v nodes=%v", form, out.Seeds, out.paths())
+		}
+		if len(out.SeedProblems) != 1 || out.SeedProblems[0].Reason != "too_long" {
+			t.Errorf("form %T: want one too_long problem: %+v", form, out.SeedProblems)
+		}
+		if !containsNote(out.Notes, "1 seed was not used") || !containsNote(out.Notes, "too_long") {
+			t.Errorf("form %T: a note must say a seed was not used: %v", form, out.Notes)
+		}
+		if len(text) > 20000 {
+			t.Errorf("form %T: the response must not echo the whole seed: %d bytes", form, len(text))
+		}
+	}
+	// A long multi-byte seed is dropped the same way, wherever it stands.
+	multi := strings.Repeat("é", 600) // 1,200 bytes
+	out, _ := e.qg(map[string]any{"seeds": []any{multi, "auth"}})
+	if len(out.SeedProblems) != 1 || out.SeedProblems[0].Reason != "too_long" || len(out.Seeds) != 1 {
+		t.Errorf("a long multi-byte seed: %+v %v", out.SeedProblems, out.Seeds)
+	}
+	// Exactly 1,024 bytes is still a name, not a too_long seed.
+	out, _ = e.qg(map[string]any{"seeds": []any{"auth", strings.Repeat("x", 1024)}})
+	if len(out.SeedProblems) != 1 || out.SeedProblems[0].Reason != "not_found" {
+		t.Errorf("1,024 bytes is a name: %+v", out.SeedProblems)
+	}
+	// Every seed too long: the same clear error as any list of unusable seeds.
+	for _, form := range []any{[]any{tooLong}, []any{tooLong, tooLong + "y"}} {
 		msg := e.errOf("query_graph", map[string]any{"seeds": form})
-		if !strings.Contains(msg, "an item of seeds is longer than 1024 bytes") {
-			t.Errorf("error for %T: %s", form, msg)
+		if !strings.Contains(msg, "None of the seeds names a note") || !strings.Contains(msg, "longer than 1,024 bytes") {
+			t.Errorf("all seeds too long (%T): %s", form, msg)
 		}
 	}
 }
