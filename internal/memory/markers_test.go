@@ -94,7 +94,7 @@ func TestReplaceBlock(t *testing.T) {
 		{"block at the start", block + "\ntail", next, next + "\ntail"},
 		{"block at the very end without newline", "head\n" + block, next, "head\n" + next},
 		{"stale text inside is dropped", "a\n" + s + "\nold stuff\n- x\n" + e + "\nb\n", next, "a\n" + next + "\nb\n"},
-		{"marker with surrounding blanks", "a\n  " + s + "  \nold\n\t" + e + " \nb\n", next, "a\n" + next + " \nb\n"},
+		{"marker with surrounding blanks", "a\n  " + s + "  \nold\n\t" + e + " \nb\n", next, "a\n  " + next + " \nb\n"},
 		{"markers in prose mention are fine when absent", "uses obsidian-mcp:lessons only as words\n", block, "uses obsidian-mcp:lessons only as words\n\n" + block + "\n"},
 	}
 	for _, tc := range tests {

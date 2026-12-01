@@ -428,3 +428,31 @@ func TestMaterializeRace(t *testing.T) {
 		}
 	}
 }
+
+// Two project names with one slug share one lessons.md; writing it for either
+// would overwrite the other's block, so it is refused with nothing written.
+func TestMaterializeRefusesSharedSlug(t *testing.T) {
+	v := newMemVault(t)
+	v.save(t, SaveRequest{Project: "My App", Title: "A", Type: "decision", Content: "x", Outcome: "corrected", Correction: "first project"})
+	v.now = t0.Add(time.Hour)
+	v.save(t, SaveRequest{Project: "my-app", Title: "B", Type: "decision", Content: "x", Outcome: "corrected", Correction: "second project"})
+	for _, project := range []string{"My App", "my-app"} {
+		for _, dry := range []bool{false, true} {
+			_, err := v.MaterializeLessons(context.Background(), project, 0, dry)
+			if err == nil {
+				t.Fatalf("%q dry=%v: no error", project, dry)
+			}
+			for _, want := range []string{"My App", "my-app", "distinct"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("%q: error lacks %q: %v", project, want, err)
+				}
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(v.Root(), filepath.FromSlash(memory.LessonsPath(v.MemoryRoot(), "my-app")))); !os.IsNotExist(err) {
+		t.Errorf("lessons.md was written: %v", err)
+	}
+	if _, err := v.MaterializeLessons(context.Background(), "other thing", 0, true); err != nil {
+		t.Errorf("an unrelated project is refused: %v", err)
+	}
+}

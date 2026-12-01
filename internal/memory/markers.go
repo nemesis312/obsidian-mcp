@@ -2,6 +2,7 @@ package memory
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
@@ -37,15 +38,18 @@ func ReplaceBlock(file, block string) (string, error) {
 	ends := indexAll(file, LessonsEnd)
 	eol := eolOf(file)
 	if len(starts) == 0 && len(ends) == 0 {
-		out := padBlank(file, eol) + toEOL(block, eol) + eol
-		if len(indexAll(markdown.MaskCode(out), LessonsStart)) != 1 {
+		// The appended block is ours: it is in code only when the file ends
+		// inside a fence that never closes. No mask of the file is built.
+		if _, open := markdown.CodeScan(file, nil); open {
 			return "", fmt.Errorf("the file ends inside an unclosed code block; close it so the block can be appended")
 		}
-		return out, nil
+		return padBlank(file, eol) + toEOL(block, eol) + eol, nil
 	}
 
-	if masked := markdown.MaskCode(file); len(indexAll(masked, LessonsStart)) != len(starts) ||
-		len(indexAll(masked, LessonsEnd)) != len(ends) {
+	at := append(append([]int(nil), starts...), ends...)
+	slices.Sort(at)
+	in, _ := markdown.CodeScan(file, at)
+	if slices.Contains(in, true) {
 		return "", fmt.Errorf("a lessons marker is inside a code block or code span; " +
 			"move it out, or remove it so a new block is appended")
 	}
@@ -64,18 +68,16 @@ func ReplaceBlock(file, block string) (string, error) {
 		return "", fmt.Errorf("a lessons marker is inside the frontmatter")
 	}
 
-	from, ok := ownLine(file, starts[0], len(LessonsStart))
-	if !ok {
+	if _, ok := ownLine(file, starts[0], len(LessonsStart)); !ok {
 		return "", fmt.Errorf("the start marker must be on a line of its own")
 	}
-	_, ok = ownLine(file, ends[0], len(LessonsEnd))
-	if !ok {
+	if _, ok := ownLine(file, ends[0], len(LessonsEnd)); !ok {
 		return "", fmt.Errorf("the end marker must be on a line of its own")
 	}
 	to := ends[0] + len(LessonsEnd)
-	// The line's own indentation before the start marker is part of the block;
-	// trailing blanks after the end marker are kept outside it.
-	return file[:from] + toEOL(block, lineEOL(file, starts[0])) + file[to:], nil
+	// Everything before the start marker, its line's indentation included, and
+	// everything after the end marker (trailing blanks too) is kept.
+	return file[:starts[0]] + toEOL(block, lineEOL(file, starts[0])) + file[to:], nil
 }
 
 // indexAll returns the offsets of every non-overlapping occurrence of sub.

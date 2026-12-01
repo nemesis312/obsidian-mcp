@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 	"github.com/nemesis312/obsidian-mcp/internal/memory"
 )
 
@@ -90,6 +91,12 @@ func (v *Vault) materializeLocked(project string, maxLessons int, norm, rel stri
 	if err != nil {
 		return false, err
 	}
+	if other, err := sharedSlugProject(ix, project, rel); err != nil {
+		return false, err
+	} else if other != "" {
+		return false, fmt.Errorf("the projects %q and %q share one lessons file (%s), so each run would overwrite the other's block; rename one of them so the two names have distinct slugs",
+			errText(cutEcho(project)), errText(cutEcho(other)), rel)
+	}
 	items, total := ix.LessonsExcluding(project, maxLessons, wikiTypes)
 	lessons := make([]memory.Lesson, len(items))
 	for i, it := range items {
@@ -142,4 +149,34 @@ func (v *Vault) materializeLocked(project string, maxLessons int, norm, rel stri
 	}
 	res.Action = "updated"
 	return true, nil
+}
+
+// slugPage is how many notes sharedSlugProject reads from the index at a time.
+const slugPage = 1000
+
+// sharedSlugProject returns the name of a project other than project whose
+// memories live in the folder of the lessons file rel (the layout puts every
+// memory of a slug there), or "" when there is none. Two names with one slug
+// ("My App", "my-app") would share the file. It reads the index only.
+func sharedSlugProject(ix *index.Index, project, rel string) (string, error) {
+	dir := ""
+	if i := strings.LastIndexByte(rel, '/'); i >= 0 {
+		dir = rel[:i]
+	}
+	scope, err := index.Filter{Folder: dir, Memory: true}.Normalize()
+	if err != nil {
+		return "", err
+	}
+	want := markdown.Key(index.CleanProject(project))
+	for off := 0; ; off += slugPage {
+		paths, total := ix.ListNotes(scope, false, off, slugPage)
+		for _, p := range paths {
+			if meta, _, ok := ix.NoteMeta(p); ok && markdown.Key(index.CleanProject(meta.Project)) != want {
+				return meta.Project, nil
+			}
+		}
+		if len(paths) == 0 || off+slugPage >= total {
+			return "", nil
+		}
+	}
 }
