@@ -18,11 +18,15 @@ const (
 	statusSuperseded = "superseded"
 )
 
-// ByID returns, sorted, the paths of the notes whose Meta.ID is id, compared
-// with markdown.Key (case-insensitive, NFC). One note is the identity; more
-// than one means a human copied a file, and the caller decides. The slice is
-// the caller's. It does not refresh.
-func (ix *Index) ByID(id string) []string {
+// ByIDAny returns, sorted, the paths of every note whose Meta.ID is id,
+// compared with markdown.Key (case-insensitive, NFC), memory or not. A human
+// note can carry an "id" of its own (a Zettelkasten "202612011200"), so a hit
+// here is not proof of a memory. A caller that is about to write must use
+// ByIDMemory to find the note to update, and ByIDAny to find out whether the id
+// belongs to a note that is not a memory, which it must refuse and never adopt
+// (identity keys are never written into a human note). The slice is the
+// caller's. It does not refresh.
+func (ix *Index) ByIDAny(id string) []string {
 	key := markdown.Key(cleanText(id, maxIDBytes))
 	if key == "" {
 		return nil
@@ -30,6 +34,32 @@ func (ix *Index) ByID(id string) []string {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	return slices.Clone(ix.byID[key])
+}
+
+// ByID is ByIDAny: every note with the id, memory or not. It is kept for
+// callers that want any note; identity lookups for a save use ByIDMemory.
+func (ix *Index) ByID(id string) []string { return ix.ByIDAny(id) }
+
+// ByIDMemory returns, sorted, the paths of the memories (Meta.Memory: a
+// project and a type) whose Meta.ID is id, compared like ByIDAny. One path is
+// the identity; more than one means a human copied a file, and the caller
+// decides. A note that has the id but is not a memory is not in the result:
+// the caller learns of it with ByIDAny. The slice is the caller's. It does not
+// refresh.
+func (ix *Index) ByIDMemory(id string) []string {
+	key := markdown.Key(cleanText(id, maxIDBytes))
+	if key == "" {
+		return nil
+	}
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	var out []string
+	for _, p := range ix.byID[key] {
+		if e := ix.notes[p]; e != nil && e.meta.Memory {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // ByTriple returns, sorted, the paths of the memories that have no id and the

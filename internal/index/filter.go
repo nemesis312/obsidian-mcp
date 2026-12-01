@@ -17,6 +17,10 @@ const MaxFilterTags = 10
 const (
 	MaxFilterTypes    = 10
 	MaxFilterStatuses = 10
+	// MaxExcludeFolders also bounds the vault's read-only folders, which feed
+	// ExcludeFolders: the vault caps its read-only folder count at this value
+	// (20), so a Filter built from them always normalizes. Change the two
+	// together.
 	MaxExcludeFolders = 20
 )
 
@@ -48,11 +52,18 @@ const (
 //     ExcludeFolders itself; no tool parameter feeds them.
 //
 // Blank entries of Types, NotStatuses and ExcludeFolders are dropped.
+//
+// Memory, Types, NotStatuses and ExcludeFolders are not part of the cursor
+// fingerprint of internal/tools/params.go today because no tool parameter
+// feeds them. If a tool ever exposes one, add it to that fingerprint, or a
+// cursor made under one filter would be accepted under another.
 type Filter struct {
 	Folder, Project, Type, Status string
 	Tags                          []string
 	Since, Until                  time.Time
 
+	// Memory, Types, NotStatuses and ExcludeFolders: if a tool exposes any of
+	// them, add them to the cursor fingerprint in internal/tools/params.go.
 	Memory         bool
 	Types          []string
 	NotStatuses    []string

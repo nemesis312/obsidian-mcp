@@ -55,6 +55,12 @@ func (ix *Index) FilesIn(folders, notIn []string) []FileEntry {
 // the index holds it (a note path is also matched like Canonical). A link
 // from the file to itself does not count, and neither does a link to a ghost.
 // With no valid folder, any other note counts as outside. It does not refresh.
+//
+// An ambiguous link (a basename that matches several files) counts for every
+// file it may mean, not only the one the tie-break picks, up to
+// maxAmbCandidates: a false "linked" costs a missed report, a false "not
+// linked" sends a reader to ingest a file that is already ingested. The
+// graph (Outgoing, Backlinks) still shows the winner only.
 func (ix *Index) LinkedFromOutside(path string, folders []string) bool {
 	fk := folderKeys(folders)
 	p := slash(path)
@@ -81,7 +87,7 @@ func (ix *Index) LinkedFromOutside(path string, folders []string) bool {
 			return true
 		}
 	}
-	for _, from := range ix.inAtt[p] {
+	for _, from := range ix.linkedBy()[p] {
 		if outside(from) {
 			return true
 		}

@@ -156,7 +156,7 @@ func TestMetaTitleAndKeysAreBoundedAndClean(t *testing.T) {
 	huge := strings.Repeat("h", 900_000)
 	src := newFake(map[string]string{
 		"h1.md":    "# " + huge + "\nbody\n",
-		"fm.md":    "---\ntitle: " + strings.Repeat("é", 100_000) + "\nproject: " + strings.Repeat("p", 5000) + "\ntype: " + strings.Repeat("t", 300) + "\nstatus: " + strings.Repeat("s", 129) + "\n---\nbody",
+		"fm.md":    "---\ntitle: " + strings.Repeat("é", 100_000) + "\nproject: " + strings.Repeat("p", 5000) + "\ntype: " + strings.Repeat("t", 300) + "\nstatus: " + strings.Repeat("s", 201) + "\n---\nbody",
 		"esc.md":   "---\ntitle: \"A\\e[31mred\\e[0m\\u2028B\\u0085C\\u00a0D\\u202eevil\\u200bhidden\\u2066x\\ufeffy\"\nproject: \"a\\nb\\tc\"\n---\nbody",
 		"sum.md":   "line one\u2028two\u0007bell \x1b[2Jclear \u202etxt\u00a0end\n",
 		"names.md": "x",
@@ -178,20 +178,20 @@ func TestMetaTitleAndKeysAreBoundedAndClean(t *testing.T) {
 		}
 	}
 	m, _, _ := ix.NoteMeta("h1.md")
-	check("h1 title", m.Title, 256)
-	if len(m.Title) != 256 {
+	check("h1 title", m.Title, 300)
+	if len(m.Title) != 300 {
 		t.Errorf("a long H1 should fill the title: %d bytes", len(m.Title))
 	}
 	m, _, _ = ix.NoteMeta("fm.md")
-	check("fm title", m.Title, 256)
-	check("project", m.Project, 128)
-	check("type", m.Type, 128)
-	check("status", m.Status, 128)
-	if len(m.Type) != 128-0 && len(m.Type) != 128 || len(m.Status) != 128 {
-		t.Errorf("type %d bytes, status %d bytes: both should be cut to 128", len(m.Type), len(m.Status))
+	check("fm title", m.Title, 300)
+	check("project", m.Project, 200)
+	check("type", m.Type, 200)
+	check("status", m.Status, 200)
+	if len(m.Type) != 200 || len(m.Status) != 200 {
+		t.Errorf("type %d bytes, status %d bytes: both should be cut to 200", len(m.Type), len(m.Status))
 	}
 	m, _, _ = ix.NoteMeta("esc.md")
-	check("esc title", m.Title, 256)
+	check("esc title", m.Title, 300)
 	if want := "A[31mred[0m B C Devilhiddenxy"; m.Title != want {
 		t.Errorf("esc title = %q, want %q", m.Title, want)
 	}

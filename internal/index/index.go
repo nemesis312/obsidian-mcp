@@ -102,7 +102,14 @@ type entry struct {
 	// refsCut is true when the note had more than MaxNoteRefs distinct links;
 	// the rest are not indexed and the note is flagged Partial.
 	refsCut bool
-	stat    FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
+	// fmSrc is the parsed frontmatter, kept from parse to prepare so the
+	// metadata reads scalars as written; prepare clears it.
+	fmSrc *markdown.Frontmatter
+	// amb holds, for every ambiguous ref of the note, the candidates of its
+	// resolution (at most maxAmbCandidates, in tie-break order). See
+	// LinkedFromOutside.
+	amb  [][]string
+	stat FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
 	// mtime is the file modification time seen when the note was read, even for
 	// an unreadable note. It is the note's date when its frontmatter has none.
 	mtime time.Time
@@ -129,9 +136,15 @@ type Index struct {
 	atts     map[string]attInfo
 	resolver *links.Resolver
 	in       map[string][]Edge // note path -> edges pointing to it, self-links included
-	// inAtt maps an attachment path to the notes that link it, one entry per
-	// edge, so "is this file linked from outside a folder" is a lookup.
-	inAtt map[string][]string
+	// inAtt maps a file path (an attachment, or a note reached only through
+	// an ambiguous link) to the notes that link it, so "is this file linked
+	// from outside a folder" is a lookup. It is built on first use after the
+	// index changes (see linkedBy), not by every Update, so a write costs
+	// nothing for it. inAttMu guards inAtt and inAttOK, which readers
+	// holding only ix.mu.RLock may fill.
+	inAttMu sync.Mutex
+	inAtt   map[string][]string
+	inAttOK bool
 	// byID maps a folded Meta.ID to the sorted paths of the notes that carry
 	// it; byTriple maps a tripleKey to the sorted paths of the memories with
 	// no id and that project, type and title. Both change only under ix.mu,
@@ -197,7 +210,6 @@ func Build(src Source) (*Index, error) {
 		atts:     map[string]attInfo{},
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
-		inAtt:    map[string][]string{},
 		byID:     map[string][]string{},
 		byTriple: map[string][]string{},
 		written:  map[string]uint64{},
@@ -768,14 +780,10 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		}
 	}
 	in := make(map[string][]Edge)
-	inAtt := make(map[string][]string)
 	for _, e := range ix.notes {
 		for _, edge := range e.Out {
-			switch edge.ToKind {
-			case NodeNote:
+			if edge.ToKind == NodeNote {
 				in[edge.To] = append(in[edge.To], edge)
-			case NodeAttachment:
-				inAtt[edge.To] = append(inAtt[edge.To], e.Path)
 			}
 		}
 	}
@@ -783,7 +791,46 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		sortEdges(list)
 	}
 	ix.in = in
-	ix.inAtt = inAtt
+	ix.inAttMu.Lock()
+	ix.inAtt, ix.inAttOK = nil, false
+	ix.inAttMu.Unlock()
+}
+
+// maxAmbCandidates is the most candidates kept of one ambiguous link. Real
+// ambiguities have two or three; the cap bounds a hostile vault (one basename
+// in thousands of folders) to a fixed cost per link.
+const maxAmbCandidates = 64
+
+// linkedBy returns inAtt, building it first when the index changed since it
+// was last built. The caller holds ix.mu (read or write), so ix.notes does not
+// change while it is built. For every note and every edge to an attachment it
+// lists the note; for every ambiguous link it lists the note under every
+// candidate, not only the tie-break winner the edge points to: a file that an
+// ambiguous embed may mean counts as linked, because calling a linked file
+// un-ingested is worse than missing an un-ingested one. The ambiguous
+// candidates of notes are only here, not in ix.in, so Backlinks and the graph
+// still show the edges Outgoing shows. The result must not be changed.
+func (ix *Index) linkedBy() map[string][]string {
+	ix.inAttMu.Lock()
+	defer ix.inAttMu.Unlock()
+	if ix.inAttOK {
+		return ix.inAtt
+	}
+	m := make(map[string][]string)
+	for _, e := range ix.notes {
+		for _, edge := range e.Out {
+			if edge.ToKind == NodeAttachment {
+				m[edge.To] = append(m[edge.To], e.Path)
+			}
+		}
+		for _, cands := range e.amb {
+			for _, c := range cands {
+				m[c] = append(m[c], e.Path)
+			}
+		}
+	}
+	ix.inAtt, ix.inAttOK = m, true
+	return m
 }
 
 type edgeKey struct {
@@ -818,6 +865,9 @@ type memoVal struct {
 	toKind    NodeKind
 	to        string
 	ambiguous bool
+	// cands are the candidates of an ambiguous resolution, at most
+	// maxAmbCandidates. Shared by every ref that hits the memo; never changed.
+	cands []string
 }
 
 // resolveMemo caches resolutions for one resolver, so a target shared by many
@@ -843,6 +893,9 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 		v.toKind, v.to = NodeNote, res.Path
 	}
 	v.ambiguous = res.Status == links.Ambiguous
+	if v.ambiguous {
+		v.cands = res.Candidates[:min(len(res.Candidates), maxAmbCandidates)]
+	}
 	if ref.Target != "" {
 		memo[k] = v
 	}
@@ -855,6 +908,7 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 // it, so the set of (From, To) pairs is the one plain links alone give.
 func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 	out := []Edge{}
+	e.amb = nil
 	seen := map[edgeKey]bool{}
 	var typed map[edgeKey]bool
 	for _, r := range e.refs {
@@ -874,6 +928,9 @@ func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 		v := ix.resolveRef(e.Path, r.Ref, memo)
 		if v.toKind == NodeGhost && v.to == "" {
 			continue // "[[/]]", "[[./]]": names no file
+		}
+		if v.ambiguous {
+			e.amb = append(e.amb, v.cands)
 		}
 		if r.rel == "" && r.fmOnly && typed[edgeKey{v.toKind, v.to, ""}] {
 			continue
@@ -936,6 +993,7 @@ func parse(path, content string) *entry {
 		if fm, _, err := markdown.ParseFrontmatter(content); err == nil {
 			if fm != nil {
 				e.Frontmatter = fm.Data
+				e.fmSrc = fm
 			}
 			rels, _, _ := markdown.ParseRelations(content)
 			typed := map[typedKey]bool{}

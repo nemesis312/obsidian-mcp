@@ -14,6 +14,45 @@ const frontmatterDelimiter = "---"
 type Frontmatter struct {
 	Data map[string]interface{}
 	Raw  string
+	// doc is the parsed YAML, kept so ScalarText can read a value as it is
+	// written. It is nil when there is no YAML.
+	doc *yaml.Node
+}
+
+// ScalarText returns the text of the top-level scalar value of key as the
+// YAML source writes it, not as YAML decodes it: 2026-12-01, 007, 1e3, 0x1F,
+// 1.50 and 12345678901234567890123 come back unchanged, where Data holds a
+// time, 7, 1000, 31, 1.5 and a float. A quoted or block string is its
+// unescaped text. ok is false when the key is absent, is not a top-level
+// string, integer, float, boolean or timestamp (a null, a list, a map), or
+// is only reached through a merge key; the caller falls back to Data.
+func (f *Frontmatter) ScalarText(key string) (text string, ok bool) {
+	if f == nil || f.doc == nil || f.doc.Kind != yaml.DocumentNode || len(f.doc.Content) == 0 {
+		return "", false
+	}
+	m := f.doc.Content[0]
+	if m.Kind != yaml.MappingNode {
+		return "", false
+	}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		k := m.Content[i]
+		if k.Kind != yaml.ScalarNode || k.Value != key {
+			continue
+		}
+		v := m.Content[i+1]
+		for depth := 0; v.Kind == yaml.AliasNode && v.Alias != nil && depth < 8; depth++ {
+			v = v.Alias
+		}
+		if v.Kind != yaml.ScalarNode {
+			return "", false
+		}
+		switch v.ShortTag() {
+		case "!!str", "!!int", "!!float", "!!bool", "!!timestamp":
+			return v.Value, true
+		}
+		return "", false
+	}
+	return "", false
 }
 
 // stripBOM removes exactly one leading byte order mark.
@@ -67,8 +106,8 @@ func parseFrontmatter(content string) (*Frontmatter, string, error) {
 
 	// Parse YAML
 	var data map[string]interface{}
+	var doc yaml.Node
 	if len(fmRaw) > 0 {
-		var doc yaml.Node
 		if err := yaml.Unmarshal([]byte(fmRaw), &doc); err != nil {
 			return nil, content, fmt.Errorf("invalid frontmatter YAML: %w", err)
 		}
@@ -85,6 +124,9 @@ func parseFrontmatter(content string) (*Frontmatter, string, error) {
 	fm := &Frontmatter{
 		Data: data,
 		Raw:  fmRaw,
+	}
+	if doc.Kind != 0 {
+		fm.doc = &doc
 	}
 
 	return fm, body, nil
