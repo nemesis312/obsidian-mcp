@@ -286,6 +286,11 @@ func (v *Vault) saveLocked(ctx context.Context, r SaveRequest, expected string) 
 			if wrote {
 				written = append(written, t.path)
 			}
+			// Superseding across projects is allowed, but never silent.
+			if tm, _, ok := ix.NoteMeta(t.path); ok && markdown.Key(index.CleanProject(tm.Project)) != markdown.Key(index.CleanProject(r.Project)) {
+				res.Notes = append(res.Notes, fmt.Sprintf("%s belongs to project %s, not %s, and was marked superseded anyway (marked anyway)",
+					quoted(t.path), quoted(tm.Project), quoted(r.Project)))
+			}
 		}
 	}
 	return res, written, nil
