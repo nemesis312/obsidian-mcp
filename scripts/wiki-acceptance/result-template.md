@@ -1,7 +1,10 @@
 # Acceptance result: <client name>
 
 Fill one sheet per client (Claude Code, Codex CLI) and paste both into the PR
-description. A failure in either client blocks the merge. A failure is a
+description. Before you paste, replace every local path (the workspace, the
+vault, your home directory, the binary) with a placeholder such as `<work>` or
+`<vault>`, in the checker output and the tool messages too: the checker prints
+vault-relative paths only, but a client's error text can hold your paths. A failure in either client blocks the merge. A failure is a
 finding: fix the tool description or the template (not the checker) and run
 both clients again.
 
@@ -11,7 +14,7 @@ both clients again.
 | Client and version | |
 | Model name and version | |
 | Server commit (`obsidian-mcp --version`) | |
-| Vault workspace (from `prepare`) | |
+| Vault fixture (always `testdata/wiki-acceptance/vault`; do not write the workspace path) | |
 | Operator | |
 
 ## Counts

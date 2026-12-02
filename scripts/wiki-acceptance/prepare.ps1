@@ -25,7 +25,18 @@ Copy-Item -Recurse -Path $fixture -Destination $vault
 function Write-Hashes([string]$Sub, [string]$Out) {
   $base = (Resolve-Path $vault).Path.TrimEnd('\')
   $start = if ($Sub -eq ".") { $base } else { Join-Path $base $Sub }
-  $items = Get-ChildItem -Recurse -File -Force $start | ForEach-Object {
+  # Same rules as the checker: only regular files are hashed (a symlink or
+  # other reparse point is skipped and named), and a file over 64 MiB is refused.
+  $all = Get-ChildItem -Recurse -File -Force $start
+  foreach ($f in $all) {
+    if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      $r = $f.FullName.Substring($base.Length + 1).Replace('\', '/')
+      [Console]::Error.WriteLine(("prepare: skipping {0}: not a regular file" -f ('"' + $r + '"')))
+    } elseif ($f.Length -gt 64MB) {
+      throw ("prepare: {0} is over 64 MiB" -f $f.Name)
+    }
+  }
+  $items = $all | Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | ForEach-Object {
     $rel = $_.FullName.Substring($base.Length + 1).Replace('\', '/')
     $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
     [pscustomobject]@{ Rel = $rel; Line = "$h  $rel" }

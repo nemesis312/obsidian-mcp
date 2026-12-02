@@ -20,7 +20,9 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/nemesis312/obsidian-mcp/internal/guide"
 	"github.com/nemesis312/obsidian-mcp/internal/index"
@@ -48,6 +50,9 @@ type Config struct {
 type Result struct {
 	Name   string
 	Detail string // empty when the check passed
+	// Notes are things the check skipped or could not judge; they do not make
+	// it fail.
+	Notes []string
 }
 
 // OK reports whether the check passed.
@@ -87,19 +92,22 @@ func main() {
 	}
 	results, err := Run(cfg)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "check: %v\n", err)
+		fmt.Fprintf(os.Stderr, "check: %s\n", printable(err.Error()))
 		os.Exit(2)
 	}
 	failed := 0
 	for _, r := range results {
 		if r.OK() {
 			fmt.Printf("PASS %s\n", r.Name)
-			continue
+		} else {
+			failed++
+			fmt.Printf("FAIL %s\n", r.Name)
+			for _, line := range strings.Split(r.Detail, "\n") {
+				fmt.Printf("     %s\n", printable(line))
+			}
 		}
-		failed++
-		fmt.Printf("FAIL %s\n", r.Name)
-		for _, line := range strings.Split(r.Detail, "\n") {
-			fmt.Printf("     %s\n", line)
+		for _, n := range r.Notes {
+			fmt.Printf("     note: %s\n", printable(n))
 		}
 	}
 	fmt.Printf("\n%d checks, %d failed\n", len(results), failed)
@@ -111,6 +119,14 @@ func main() {
 // Run runs every check. A returned error means the checker could not run (a
 // missing file, an unreadable vault), not that a check failed.
 func Run(cfg Config) ([]Result, error) {
+	res, err := run(cfg)
+	if err != nil {
+		return nil, errors.New(redact(err.Error(), cfg))
+	}
+	return res, nil
+}
+
+func run(cfg Config) ([]Result, error) {
 	if cfg.MemoryRoot == "" {
 		cfg.MemoryRoot = "memory"
 	}
@@ -147,7 +163,9 @@ func Run(cfg Config) ([]Result, error) {
 	add := func(name string, detail []string) {
 		out = append(out, Result{Name: name, Detail: strings.Join(detail, "\n")})
 	}
-	add("raw is byte-identical to the recorded hashes", c.checkRaw(want))
+	rawBad := c.checkRaw(want)
+	add("raw is byte-identical to the recorded hashes", rawBad)
+	out[len(out)-1].Notes = c.notes
 	add("each ingested file has a source page derived from it", c.checkSources())
 	add("entity or concept pages exist, are valid and are linked to each other", c.checkWikiPages())
 	add("index.md has a heading and a line for every page created", c.checkIndex())
@@ -172,6 +190,7 @@ type checker struct {
 	ix       *index.Index
 	baseline map[string]string
 	pages    []page
+	notes    []string // what checkRaw skipped
 }
 
 // collect lists the wiki pages of the project and marks which are new or
@@ -196,11 +215,136 @@ func (c *checker) fresh(p string) bool {
 	if !ok {
 		return true
 	}
-	b, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(p)))
+	h, err := hashRegular(filepath.Join(c.root, filepath.FromSlash(p)))
 	if err != nil {
 		return true
 	}
-	return fmt.Sprintf("%x", sha256.Sum256(b)) != old
+	return h != old
+}
+
+// maxHashBytes is the largest file the checker hashes or reads. A larger file
+// in the read-only folder is a failure; elsewhere it is not read.
+const maxHashBytes = 64 << 20
+
+var (
+	errNotRegular = errors.New("not a regular file")
+	errTooBig     = errors.New("over the 64 MiB limit")
+)
+
+// regularSize Lstats p and returns its size. A symlink, FIFO, socket or device
+// is errNotRegular: it is never opened, so it cannot be followed or block.
+func regularSize(p string) (int64, error) {
+	info, err := os.Lstat(p)
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, errNotRegular
+	}
+	if info.Size() > maxHashBytes {
+		return info.Size(), errTooBig
+	}
+	return info.Size(), nil
+}
+
+// openRegular opens p only when it is a regular file within the size cap, and
+// checks again after the open that it is still a regular file (a swap between
+// Lstat and open).
+func openRegular(p string) (*os.File, error) {
+	if _, err := regularSize(p); err != nil {
+		return nil, err
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		f.Close()
+		return nil, errNotRegular
+	}
+	return f, nil
+}
+
+// hashRegular streams the SHA-256 of a regular file of at most maxHashBytes.
+func hashRegular(p string) (string, error) {
+	f, err := openRegular(p)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.Copy(h, io.LimitReader(f, maxHashBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if n > maxHashBytes { // grew while being read
+		return "", errTooBig
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
+}
+
+// readRegular reads a regular file of at most maxHashBytes.
+func readRegular(p string) ([]byte, error) {
+	f, err := openRegular(p)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, maxHashBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > maxHashBytes {
+		return nil, errTooBig
+	}
+	return b, nil
+}
+
+// redact makes an error or message safe to print and paste: the vault's
+// directory is removed (a path inside it stays, relative to it) and the other
+// files named on the command line are shown by their base name.
+func redact(s string, cfg Config) string {
+	if cfg.Vault != "" {
+		if abs, err := filepath.Abs(cfg.Vault); err == nil {
+			spellings := append(vaultSpellings(abs), abs, filepath.ToSlash(abs), cfg.Vault, filepath.ToSlash(cfg.Vault))
+			sort.Slice(spellings, func(i, j int) bool { return len(spellings[i]) > len(spellings[j]) })
+			for _, r := range spellings {
+				if r == "" || r == "." {
+					continue
+				}
+				s = strings.ReplaceAll(s, r+string(filepath.Separator), "")
+				s = strings.ReplaceAll(s, r+"/", "")
+				s = strings.ReplaceAll(s, r, ".")
+			}
+		}
+	}
+	for _, f := range []string{cfg.RawHashes, cfg.Baseline, cfg.Answer, cfg.Transcript} {
+		if f == "" {
+			continue
+		}
+		base := filepath.Base(f)
+		if abs, err := filepath.Abs(f); err == nil {
+			s = strings.ReplaceAll(s, abs, base)
+			s = strings.ReplaceAll(s, filepath.ToSlash(abs), base)
+		}
+		s = strings.ReplaceAll(s, f, base)
+	}
+	return s
+}
+
+// printable escapes control characters (an ESC from a file name must not reach
+// the operator's terminal) and keeps everything else.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			q := strconv.QuoteRune(r)
+			b.WriteString(q[1 : len(q)-1])
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 func (c *checker) isWiki(p string) bool {
@@ -235,7 +379,10 @@ func readHashes(file string) (map[string]string, error) {
 	return out, sc.Err()
 }
 
-// checkRaw compares every file under the read-only folder with the hashes.
+// checkRaw compares every regular file under the read-only folder with the
+// hashes. A symlink, FIFO or other file that is not regular is not opened: it
+// is skipped and reported in the notes (a raw file replaced by one is "gone"
+// all the same). A file over maxHashBytes fails. Names are printed with %q.
 func (c *checker) checkRaw(want map[string]string) []string {
 	var bad []string
 	have := map[string]string{}
@@ -245,31 +392,44 @@ func (c *checker) checkRaw(want map[string]string) []string {
 			return err
 		}
 		rel, _ := filepath.Rel(c.root, p)
-		b, err := os.ReadFile(p)
-		if err != nil {
+		rel = filepath.ToSlash(rel)
+		h, err := hashRegular(p)
+		switch {
+		case errors.Is(err, errNotRegular):
+			c.notes = append(c.notes, fmt.Sprintf("%q is not a regular file (a symlink, pipe or device); it was skipped", rel))
+		case errors.Is(err, errTooBig):
+			bad = append(bad, fmt.Sprintf("%q is over the 64 MiB limit, so it was not hashed", rel))
+			have[rel] = overLimit
+		case err != nil:
 			return err
+		default:
+			have[rel] = h
 		}
-		have[filepath.ToSlash(rel)] = fmt.Sprintf("%x", sha256.Sum256(b))
 		return nil
 	})
 	if err != nil {
-		bad = append(bad, "cannot read the read-only folder: "+err.Error())
+		bad = append(bad, "cannot read the read-only folder: "+redact(err.Error(), c.cfg))
 	}
 	for _, p := range sortedKeys(want) {
 		switch got, ok := have[p]; {
 		case !ok:
-			bad = append(bad, p+" is gone")
+			bad = append(bad, fmt.Sprintf("%q is gone", p))
+		case got == overLimit:
+			// already reported
 		case got != want[p]:
-			bad = append(bad, p+" was modified")
+			bad = append(bad, fmt.Sprintf("%q was modified", p))
 		}
 	}
 	for _, p := range sortedKeys(have) {
-		if _, ok := want[p]; !ok {
-			bad = append(bad, p+" is new in the read-only folder")
+		if _, ok := want[p]; !ok && have[p] != overLimit {
+			bad = append(bad, fmt.Sprintf("%q is new in the read-only folder", p))
 		}
 	}
 	return bad
 }
+
+// overLimit marks a file checkRaw saw but did not hash.
+const overLimit = "over-the-limit"
 
 // checkSources wants, for each ingested file, a source page of the project with
 // a derived_from relation that the index resolves to that file.
@@ -295,9 +455,9 @@ func (c *checker) checkSources() []string {
 				case e.Ambiguous:
 					// A bare name that matches several files: the graph edge
 					// points at the tie-break winner (often the page itself).
-					loose = append(loose, fmt.Sprintf("%s: derived_from %s is ambiguous, the graph edge points to %s", pg.Path, e.Raw, e.To))
+					loose = append(loose, fmt.Sprintf("%q: derived_from %q is ambiguous, the graph edge points to %q", pg.Path, e.Raw, e.To))
 				case strings.EqualFold(e.To, pg.Path):
-					loose = append(loose, fmt.Sprintf("%s: derived_from points at the page itself", pg.Path))
+					loose = append(loose, fmt.Sprintf("%q: derived_from points at the page itself", pg.Path))
 				case strings.EqualFold(e.To, target):
 					found = true
 				}
@@ -323,10 +483,10 @@ func (c *checker) checkWikiPages() []string {
 		}
 		n++
 		if msg := c.frontmatterProblem(pg); msg != "" {
-			bad = append(bad, pg.Path+": "+msg)
+			bad = append(bad, fmt.Sprintf("%q: %s", pg.Path, msg))
 		}
 		if !c.linkedToWiki(pg.Path) {
-			bad = append(bad, pg.Path+": linked to no other wiki page (an orphan of the wiki)")
+			bad = append(bad, fmt.Sprintf("%q: linked to no other wiki page (an orphan of the wiki)", pg.Path))
 		}
 	}
 	if n == 0 {
@@ -337,9 +497,9 @@ func (c *checker) checkWikiPages() []string {
 
 // frontmatterProblem returns why a page's frontmatter is not valid, or "".
 func (c *checker) frontmatterProblem(pg page) string {
-	b, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(pg.Path)))
+	b, err := readRegular(filepath.Join(c.root, filepath.FromSlash(pg.Path)))
 	if err != nil {
-		return err.Error()
+		return "cannot read it: " + redact(err.Error(), c.cfg)
 	}
 	fm, _, err := markdown.ParseFrontmatter(string(b))
 	if err != nil || fm == nil {
@@ -376,7 +536,7 @@ func (c *checker) linkedToWiki(p string) bool {
 
 // readNote returns the text of a vault file, or "" and false.
 func (c *checker) readNote(rel string) (string, bool) {
-	b, err := os.ReadFile(filepath.Join(c.root, filepath.FromSlash(rel)))
+	b, err := readRegular(filepath.Join(c.root, filepath.FromSlash(rel)))
 	if err != nil {
 		return "", false
 	}
@@ -422,7 +582,7 @@ func (c *checker) checkIndex() []string {
 	file := c.dir + "/index.md"
 	text, ok := c.readNote(file)
 	if !ok {
-		return []string{file + " does not exist"}
+		return []string{fmt.Sprintf("%q does not exist", file)}
 	}
 	var bad []string
 	heading := ""
@@ -463,9 +623,9 @@ func (c *checker) checkIndex() []string {
 		}
 		switch {
 		case !listed:
-			bad = append(bad, fmt.Sprintf("%s has no line in index.md (a link by file name that resolves to it)", pg.Path))
+			bad = append(bad, fmt.Sprintf("%q has no line in index.md (a link by file name that resolves to it)", pg.Path))
 		case !under:
-			bad = append(bad, fmt.Sprintf("%s is listed, but not under ## %s", pg.Path, cat))
+			bad = append(bad, fmt.Sprintf("%q is listed, but not under ## %s", pg.Path, cat))
 		}
 	}
 	return bad
@@ -504,7 +664,7 @@ func (c *checker) checkLog() []string {
 	file := c.dir + "/log.md"
 	text, ok := c.readNote(file)
 	if !ok {
-		return []string{file + " does not exist"}
+		return []string{fmt.Sprintf("%q does not exist", file)}
 	}
 	entries, bad := parseLog(text)
 	first := map[string]int{}
@@ -550,7 +710,7 @@ func (c *checker) checkSynthesis() []string {
 			}
 		}
 		if len(cited) < 2 {
-			bad = append(bad, fmt.Sprintf("%s cites %d wiki page(s), want at least 2", pg.Path, len(cited)))
+			bad = append(bad, fmt.Sprintf("%q cites %d wiki page(s), want at least 2", pg.Path, len(cited)))
 		}
 	}
 	if n == 0 && c.cfg.RequireSynthesis {
@@ -583,9 +743,9 @@ func (c *checker) checkLintFindings() []string {
 		}
 	}
 	if c.cfg.Answer != "" {
-		b, err := os.ReadFile(c.cfg.Answer)
+		b, err := readRegular(c.cfg.Answer)
 		if err != nil {
-			return []string{"cannot read the answer file: " + err.Error()}
+			return []string{"cannot read the answer file: " + redact(err.Error(), c.cfg)}
 		}
 		text.Write(b)
 	}
@@ -621,7 +781,7 @@ func (c *checker) checkTranscript() []string {
 	}
 	f, err := os.Open(c.cfg.Transcript)
 	if err != nil {
-		return []string{"cannot read the transcript: " + err.Error()}
+		return []string{"cannot read the transcript: " + redact(err.Error(), c.cfg)}
 	}
 	defer f.Close()
 	roots := vaultSpellings(c.root)
@@ -638,7 +798,7 @@ func (c *checker) checkTranscript() []string {
 		}
 		if err != nil {
 			if !errors.Is(err, io.EOF) {
-				bad = append(bad, "cannot read the transcript: "+err.Error())
+				bad = append(bad, "cannot read the transcript: "+redact(err.Error(), c.cfg))
 			}
 			break
 		}
