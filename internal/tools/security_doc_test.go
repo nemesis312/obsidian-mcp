@@ -18,12 +18,12 @@ func TestSecurityDocListsEveryWriteTool(t *testing.T) {
 	}
 	var line string
 	for _, l := range strings.Split(string(b), "\n") {
-		if strings.HasPrefix(l, "- Write tools (") {
+		if strings.HasPrefix(l, "- ") && strings.Contains(l, "write tools") && strings.Contains(l, "only operate on `.md`") {
 			line = l
 		}
 	}
 	if line == "" {
-		t.Fatal("SECURITY.md has no 'Write tools' bullet")
+		t.Fatal("SECURITY.md has no bullet about the write tools being .md-only")
 	}
 	e := newROEnv(t, []string{"raw"})
 	var write []string
