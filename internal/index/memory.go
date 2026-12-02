@@ -3,6 +3,7 @@ package index
 import (
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
@@ -113,6 +114,25 @@ func CleanProject(project string) string { return cleanText(project, maxKeyBytes
 // before the MaxLessons cap, so total is exact for the remaining set and an
 // excluded note never uses a slot.
 func (ix *Index) LessonsExcluding(project string, limit int, skipTypes []string) (items []Lesson, total int) {
+	return ix.LessonsIn(project, limit, skipTypes, "")
+}
+
+// LessonsIn is LessonsExcluding limited to the notes under folder (whole path
+// segments, compared with markdown.Key like Filter.Folder). The vault passes
+// its memory root, so a note with memory frontmatter outside it (a web clip,
+// a loose note) is never a lesson. An empty folder means the whole vault. An
+// invalid folder selects nothing.
+func (ix *Index) LessonsIn(project string, limit int, skipTypes []string, folder string) (items []Lesson, total int) {
+	prefix := ""
+	if folder != "" {
+		n, err := normFolder(folder)
+		if err != nil {
+			return nil, 0
+		}
+		if n != "" {
+			prefix = markdown.Key(n) + "/"
+		}
+	}
 	want := markdown.Key(cleanText(project, maxKeyBytes))
 	if want == "" {
 		return nil, 0
@@ -126,6 +146,9 @@ func (ix *Index) LessonsExcluding(project string, limit int, skipTypes []string)
 	var list []*entry
 	for _, e := range ix.notes {
 		if !e.meta.Memory || e.keys.project != want || e.keys.status == statusSuperseded {
+			continue
+		}
+		if prefix != "" && !strings.HasPrefix(e.keys.path, prefix) {
 			continue
 		}
 		if e.keys.outcome != outcomeCorrected && e.keys.outcome != outcomeDeadEnd {

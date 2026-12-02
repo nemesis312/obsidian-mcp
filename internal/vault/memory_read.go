@@ -138,7 +138,7 @@ func (v *Vault) SessionContext(ctx context.Context, r ContextRequest) (ContextRe
 	}
 	res.Project = project
 
-	secs, err := contextSections(ix, project, r.IncludeClosed)
+	secs, err := contextSections(ix, project, r.IncludeClosed, v.contextRoot())
 	if err != nil {
 		return ContextResult{}, err
 	}
@@ -194,7 +194,7 @@ type contextCandidate struct {
 	wire  []int
 }
 
-func contextSections(ix *index.Index, project string, closed bool) ([]*contextCandidate, error) {
+func contextSections(ix *index.Index, project string, closed bool, root string) ([]*contextCandidate, error) {
 	itemOf := func(path string) (ContextItem, bool) {
 		m, date, ok := ix.NoteMeta(path)
 		if !ok {
@@ -222,8 +222,8 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 		}
 		return c, nil
 	}
-	bugs := index.Filter{Project: project, Memory: true, Type: "bug", Status: "open"}
-	decisions := index.Filter{Project: project, Memory: true, Type: "decision", Status: "active"}
+	bugs := index.Filter{Folder: root, Project: project, Memory: true, Type: "bug", Status: "open"}
+	decisions := index.Filter{Folder: root, Project: project, Memory: true, Type: "decision", Status: "active"}
 	if closed {
 		bugs.Status, decisions.Status = "", ""
 	}
@@ -236,10 +236,11 @@ func contextSections(ix *index.Index, project string, closed bool) ([]*contextCa
 		return nil, err
 	}
 
+	// Only notes under the memory root count for these three sections.
 	// Lessons are the index's own list (superseded notes are never lessons),
 	// minus wiki pages, which appear only as hubs.
 	l := &contextCandidate{name: "lessons"}
-	lessons, total := ix.LessonsExcluding(project, index.MaxLessons, wikiTypes)
+	lessons, total := ix.LessonsIn(project, index.MaxLessons, wikiTypes, root)
 	l.total = total
 	for _, les := range lessons {
 		it, ok := itemOf(les.Path)

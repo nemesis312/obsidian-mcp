@@ -315,6 +315,8 @@ relations:
 
 **Lessons.** A lesson is a memory with `outcome: corrected` or `outcome: dead_end`; `correction` holds the text of the lesson. `get_session_context` shows the current ones. `materialize_lessons` writes them, newest first, 20 by default and at most 50, between the lines `<!-- obsidian-mcp:lessons:start -->` and `<!-- obsidian-mcp:lessons:end -->` of `<memory root>/<project>/lessons.md`. It creates the file, replaces the block, or appends the block when the file has no markers. Every byte outside the markers is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed. Running it again with nothing new reports `unchanged`, and `dry_run` shows the block without writing. `lessons.md` has no `type`, so it is not a memory.
 
+Only notes under the memory root count as memory for lessons and for the `open_bugs`, `active_decisions` and `lessons` sections of the session context. A note elsewhere in the vault (for example a clip in a read-only `raw/` folder) with the same frontmatter is not a lesson, so text from outside the memory root never reaches `lessons.md`. `search_memory` and `hubs` still see those notes.
+
 **Session context.** `get_session_context` returns, in this order, `open_bugs`, `active_decisions`, `lessons` and `hubs`, each with its items, the `total` that belong in it and how many were `omitted`. Resolved and superseded memories are left out unless `include_closed` is true. With no project, or one that has no memories, it lists the projects with their counts. `search_memory` looks only at notes that have both a `project` and a `type`, so `index.md`, `log.md`, `lessons.md` and ordinary notes are never returned.
 
 ```json

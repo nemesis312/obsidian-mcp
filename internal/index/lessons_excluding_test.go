@@ -7,6 +7,27 @@ import (
 	"github.com/nemesis312/obsidian-mcp/internal/index"
 )
 
+// LessonsIn counts only the notes under the folder, on whole segments.
+func TestLessonsInFolder(t *testing.T) {
+	files := map[string]string{
+		"memory/a.md":     lessonNote("p", "decision", "active", "corrected", "in", "In", "2026-12-01"),
+		"memory2/b.md":    lessonNote("p", "decision", "active", "corrected", "near", "Near", "2026-12-01"),
+		"raw/c.md":        lessonNote("p", "decision", "active", "corrected", "raw", "Raw", "2026-12-01"),
+		"Memory/sub/d.md": lessonNote("p", "decision", "active", "dead_end", "deep", "Deep", "2026-12-01"),
+	}
+	ix := build(t, newFake(files))
+	items, total := ix.LessonsIn("p", index.MaxLessons, nil, "memory")
+	if total != 2 || len(items) != 2 {
+		t.Errorf("under memory: %d items, total %d, want 2", len(items), total)
+	}
+	if _, total := ix.LessonsIn("p", 10, nil, ""); total != 4 {
+		t.Errorf("no folder: total %d, want 4", total)
+	}
+	if _, total := ix.LessonsIn("p", 10, nil, "../x"); total != 0 {
+		t.Errorf("invalid folder selects nothing, total %d", total)
+	}
+}
+
 // The excluded types are dropped before the count and before the cap.
 func TestLessonsExcludingBeforeTheCap(t *testing.T) {
 	files := map[string]string{}

@@ -104,7 +104,7 @@ func (v *Vault) materializeLocked(project string, maxLessons int, norm, rel stri
 		return false, fmt.Errorf("the projects %q and %q share one lessons file (%s), so each run would overwrite the other's block; rename one of them so the two names have distinct slugs",
 			errText(cutEcho(project)), errText(cutEcho(other)), rel)
 	}
-	items, total := ix.LessonsExcluding(project, maxLessons, wikiTypes)
+	items, total := ix.LessonsIn(project, maxLessons, wikiTypes, v.memRoot)
 	lessons := make([]memory.Lesson, len(items))
 	for i, it := range items {
 		lessons[i] = memory.Lesson{Path: it.Path, Title: it.Title, Text: it.Text, Outcome: it.Outcome, Date: it.Date}

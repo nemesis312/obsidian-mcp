@@ -459,7 +459,7 @@ func TestSessionContextLargeProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	start := time.Now()
-	secs, err := contextSections(ix, "big", false)
+	secs, err := contextSections(ix, "big", false, v.MemoryRoot())
 	if err != nil {
 		t.Fatal(err)
 	}

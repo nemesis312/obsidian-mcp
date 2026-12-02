@@ -78,6 +78,7 @@ save_memory(project="billing-api", type="decision", title="Use idempotency keys"
 
 - A lesson is a memory with `outcome` set to `corrected` or `dead_end`. Put what to do instead in `correction`, in one or two sentences: that text is the lesson. A memory with outcome `useful`, or with any other outcome text, is not a lesson.
 - `get_session_context` shows the current lessons. `materialize_lessons` writes them into `{{memory_root}}/<project>/lessons.md`, between marker lines, so they can be read without a search.
+- Only notes under the memory root (`{{memory_root}}`) count as memory for lessons and for the open bugs, active decisions and lessons of `get_session_context`. A note elsewhere in the vault with memory frontmatter is not a lesson.
 - Only the block between the markers is written. Everything outside it is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed.
 - `dry_run` true shows what would happen and writes nothing. Running it again with nothing new reports `unchanged`.
 - `lessons.md` is not a memory. Do not give it a `type`.
