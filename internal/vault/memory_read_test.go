@@ -54,7 +54,13 @@ func mrTreeHash(t testing.TB, root string) [32]byte {
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(h, "%s|%v|%d|%d\n", filepath.ToSlash(rel), d.IsDir(), info.Size(), info.ModTime().UnixNano())
+		// A folder's size and mtime are left out: NTFS settles a folder's
+		// mtime lazily, and the entries it holds are hashed on their own.
+		if d.IsDir() {
+			fmt.Fprintf(h, "%s|dir\n", filepath.ToSlash(rel))
+		} else {
+			fmt.Fprintf(h, "%s|file|%d|%d\n", filepath.ToSlash(rel), info.Size(), info.ModTime().UnixNano())
+		}
 		if !d.IsDir() {
 			b, err := os.ReadFile(p)
 			if err != nil {

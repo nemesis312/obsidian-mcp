@@ -226,12 +226,14 @@ func TestSlugGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	want, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); got != string(want) {
-		gl, wl := strings.Split(got, "\n"), strings.Split(string(want), "\n")
+	// A checkout with autocrlf (Windows) turns the golden's LF into CRLF.
+	want := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	if got := out.String(); got != want {
+		gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
 		for i := range gl {
 			if i >= len(wl) || gl[i] != wl[i] {
 				t.Fatalf("golden line %d differs (run with -update after a deliberate change)\n got  %q\n want %q", i+1, gl[i], func() string {

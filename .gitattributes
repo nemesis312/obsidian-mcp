@@ -1,2 +1,9 @@
 # Golden files are compared byte for byte: never convert their line endings.
 internal/markdown/testdata/** -text
+
+# Text that is embedded into the binary, parsed by tests or hashed by the
+# acceptance scripts must be LF on every checkout (Windows included).
+internal/guide/** text eol=lf
+internal/memory/testdata/** text eol=lf
+scripts/wiki-acceptance/** text eol=lf
+testdata/wiki-acceptance/** text eol=lf

@@ -486,7 +486,14 @@ func snapshotTree(t *testing.T, dir string) map[string]fileState {
 			return err
 		}
 		rel, _ := filepath.Rel(dir, p)
-		st := fileState{mod: info.ModTime()}
+		// A folder's own mtime is left out: NTFS settles it lazily, so it can
+		// move to the mtime of a file written just before the snapshot. The
+		// entries a folder holds are still compared, so a created or removed
+		// file shows up as a different key.
+		st := fileState{}
+		if !d.IsDir() {
+			st.mod = info.ModTime()
+		}
 		if d.Type()&fs.ModeSymlink != 0 {
 			st.data, err = os.Readlink(p)
 			if err != nil {

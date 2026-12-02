@@ -1,8 +1,6 @@
 package tools_test
 
 import (
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -12,12 +10,9 @@ import (
 // must be every write tool the server registers, so a new write tool cannot
 // ship without the document naming it.
 func TestSecurityDocListsEveryWriteTool(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", "SECURITY.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	b := readRepoText(t, "SECURITY.md")
 	var line string
-	for _, l := range strings.Split(string(b), "\n") {
+	for _, l := range strings.Split(b, "\n") {
 		if strings.HasPrefix(l, "- ") && strings.Contains(l, "write tools") && strings.Contains(l, "only operate on `.md`") {
 			line = l
 		}

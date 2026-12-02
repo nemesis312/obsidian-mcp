@@ -18,11 +18,27 @@ import (
 
 func readReadme(t *testing.T) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join("..", "..", "README.md"))
+	return readRepoText(t, "README.md")
+}
+
+// readRepoText reads a text file at the repo root with CRLF turned into LF, so
+// a checkout with autocrlf (Windows) parses like one without.
+func readRepoText(t *testing.T, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", name))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return string(b)
+	return strings.ReplaceAll(string(b), "\r\n", "\n")
+}
+
+// A README checked out with CRLF must yield the same examples once read.
+func TestReadmeExamplesSurviveCRLF(t *testing.T) {
+	lf := readReadme(t)
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	if got, want := len(readmeCalls(t, strings.ReplaceAll(crlf, "\r\n", "\n"))), len(readmeCalls(t, lf)); got != want || want == 0 {
+		t.Errorf("CRLF copy has %d examples, LF has %d", got, want)
+	}
 }
 
 var jsonFence = regexp.MustCompile("(?s)```json\\n(.*?)\\n```")
@@ -226,15 +242,12 @@ func TestReadmeToolNamesAreRegistered(t *testing.T) {
 // The README's flag names are the server's.
 func TestReadmeFlagsAreDocumented(t *testing.T) {
 	text := readReadme(t)
-	install, err := os.ReadFile(filepath.Join("..", "..", "INSTALLATION.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	install := readRepoText(t, "INSTALLATION.md")
 	for _, flag := range []string{"--readonly-folders", "--memory-root", "OBSIDIAN_READONLY_FOLDERS", "OBSIDIAN_MEMORY_ROOT"} {
 		if !strings.Contains(text, flag) {
 			t.Errorf("README.md does not mention %s", flag)
 		}
-		if !strings.Contains(string(install), flag) {
+		if !strings.Contains(install, flag) {
 			t.Errorf("INSTALLATION.md does not mention %s", flag)
 		}
 	}

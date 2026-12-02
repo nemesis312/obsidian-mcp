@@ -12,7 +12,12 @@ import (
 )
 
 //go:embed agents_template.md
-var template string
+var embeddedTemplate string
+
+// template is the embedded text with CRLF turned into LF. The guide is served
+// to clients as LF whatever the line endings of the checkout the binary was
+// built from (.gitattributes asks for LF; this is the second line of defence).
+var template = strings.ReplaceAll(embeddedTemplate, "\r\n", "\n")
 
 // Placeholders of the template. Render fills them from the running
 // configuration, and only from it: they are the memory root and the read-only
