@@ -589,6 +589,11 @@ func (v *Vault) markSuperseded(ix *index.Index, m *ReadOnlyMatcher, p, self stri
 	if err := v.checkWritableWith(m, p); err != nil {
 		return false, err.Error()
 	}
+	// The guard is held while the note is read and written whole: a target
+	// over the index read cap is left alone.
+	if st, err := v.StatNote(p); err == nil && st.Size > index.MaxReadBytes {
+		return false, fmt.Sprintf("the note is %d bytes, over the %d byte (8 MiB) limit for marking a note, so it was left as it is", st.Size, index.MaxReadBytes)
+	}
 	meta, _, ok := ix.NoteMeta(p)
 	if !ok || !meta.Memory {
 		return false, "not a memory (it has no project and type), so it was left as it is"
