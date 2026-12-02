@@ -16,7 +16,7 @@ obsidian-mcp is a local MCP server with filesystem access limited to a single va
 
 - Every path is validated against the vault root. Paths that escape the vault, including via symlinks, are rejected.
 - `.git/` and `.obsidian/` are blocked.
-- Write tools (`create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`) only operate on `.md` files.
+- All ten write tools (`create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section`, `move_note`, `rename_tag`, `save_memory`, `materialize_lessons`) only operate on `.md` files.
 - Read-only folders (`--readonly-folders`) are enforced at one choke point every write passes. A path is inside a read-only folder when the file system says so (each existing ancestor directory is compared by identity with the folder, so case and Unicode folding, 8.3 short names and symlinks cannot get around it) or when its folded name matches (for folders that do not exist yet; this over-matches on case-sensitive file systems on purpose). Writes go through the parent folder opened as an `os.Root` and verified just before the write, and are checked again right after it; a write that fails the second check is rolled back.
 - The server communicates over stdio and opens no network listener.
 - The server does not execute note contents.
