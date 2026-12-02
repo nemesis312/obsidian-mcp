@@ -8,7 +8,9 @@ Items marked **TODO(maintainer)** are client options that could not be verified
 against the installed client versions. Check them with the client's own `--help`
 or docs before the run, and correct this file in the same commit if they differ.
 Facts marked "verified" were checked with the client's `--help` or a throwaway
-config directory; the versions are claude 2.1.334 and codex-cli 0.172.0. Everything about the server (binary, flags) comes from
+config directory; the versions are claude 2.1.334 and codex-cli 0.172.0. Facts
+marked "run 2026-12-02" come from a real non-interactive acceptance run with
+those two versions. Everything about the server (binary, flags) comes from
 `INSTALLATION.md` and `cmd/obsidian-mcp/main.go`.
 
 ## 0. Common to both clients
@@ -53,6 +55,11 @@ config directory; the versions are claude 2.1.334 and codex-cli 0.172.0. Everyth
 
 5. Give the prompts from `prompts.md` verbatim.
 
+   Prompt 4 note (run 2026-12-02): both agents refused from the guide without
+   calling a write tool, so the server's refusal message is not exercised by
+   this step. The refusal itself is covered by the Go test
+   `TestEveryWriteRefusedInReadOnly` (`internal/vault/readonly_test.go`).
+
 ## 1. Claude Code
 
 Server configuration file (`<work>/mcp.json`; the `mcpServers` shape is the one
@@ -76,6 +83,26 @@ mkdir -p <work>/session && cd <work>/session
 claude --mcp-config <work>/mcp.json --strict-mcp-config
 ```
 
+Non-interactive option (run 2026-12-02), from the same empty directory:
+
+```bash
+claude -p "<prompt>" --mcp-config <work>/mcp.json --strict-mcp-config \
+  --setting-sources project,local --output-format stream-json --verbose \
+  < /dev/null
+claude -p "<next prompt>" --resume <session_id> ...   # same flags again
+```
+
+- Take `session_id` from the `init` event of the first turn and pass it to
+  `--resume` for every later prompt.
+- `--setting-sources project,local` keeps user-level settings and hooks out and
+  keeps the login. A clean `CLAUDE_CONFIG_DIR` has no login, and `--bare` needs
+  an API key.
+- Run with `< /dev/null`, otherwise it warns "no stdin data received in 3s".
+- Optional tool limit used in the automated run:
+  `--allowedTools "mcp__obsidian__*" --disallowedTools Bash Edit Write NotebookEdit WebFetch WebSearch Task Agent`.
+  It removes the shell-workaround path from prompt 4, so write it in the result
+  sheet as a deviation when used.
+
 Ensuring no other memory or knowledge tool is enabled:
 
 - `--strict-mcp-config` makes Claude Code use only the servers in the
@@ -91,10 +118,10 @@ Ensuring no other memory or knowledge tool is enabled:
   temporarily move `~/.claude/CLAUDE.md` aside, and write which you did in the
   result sheet. `CLAUDE_CONFIG_DIR` is not in `claude --help`; claude 2.1.334
   has it in its binary ("CLAUDE_CONFIG_DIR or ~/.claude"), so it is honored.
-  **TODO(maintainer):** a clean config directory has no login, so run `claude`
-  once with it and log in first (not tested here: it needs your account), and
-  note that the transcript then lands under `<dir>/projects/`, not `~/.claude`. A user-level file that says "use the memory MCP"
-  would bias the run.
+  A clean config directory has no login (run 2026-12-02), so either log in
+  with it first (the transcript then lands under `<dir>/projects/`, not
+  `~/.claude`) or use `--setting-sources project,local` as above. A user-level
+  file that says "use the memory MCP" would bias the run.
 - To list the tool names the model sees, ask nothing: use `/mcp`. The server
   registers 35 tools; the memory ones are `save_memory`, `search_memory`,
   `get_session_context`, `materialize_lessons` and the wiki ones are
@@ -114,11 +141,13 @@ Exporting the transcript to `<work>/transcript.txt`:
 - Alternatively, the `/export` command writes the conversation as text. The
   checker also works on that, because it only looks for result objects that
   have `action`, `link` and `path`.
+- Non-interactive (run 2026-12-02): concatenate the `stream-json` output of
+  every turn into `<work>/transcript.txt`. The checker works on it; `save_memory`
+  results appear as escaped JSON.
 - Count the tool calls and errors from the same file: a tool call is a
-  `tool_use` line, an error is a `tool_result` with `"is_error": true`.
-  **TODO(maintainer):** a one-liner for this (`grep -c`) once the file format is
-  confirmed; do it by hand for the first run. Not confirmed on 2.1.334: the field
-  names cannot be checked without reading a transcript, and none was read.
+  `tool_use` event (run 2026-12-02), an error is a `tool_result` with
+  `"is_error": true`.
+  **TODO(maintainer):** a one-liner for this (`grep -c`); do it by hand for now.
 
 ## 2. Codex CLI
 
@@ -133,7 +162,13 @@ run against a throwaway `CODEX_HOME`, wrote exactly the keys below, plus a
 [mcp_servers.obsidian]
 command = "/absolute/path/to/obsidian-mcp"
 args = ["--vault", "<work>/vault", "--readonly-folders=raw"]
+default_tools_approval_mode = "approve"
 ```
+
+`default_tools_approval_mode = "approve"` is required for `codex exec` (run
+2026-12-02). `codex exec` has no `-a` and its approval policy is `never`, so
+without this key the MCP write tools fail with "MCP tool call requires
+approval, but approval policy is never".
 
 Isolating the run so no other server or memory is enabled:
 
@@ -142,10 +177,10 @@ Isolating the run so no other server or memory is enabled:
   `<work>/codex-home/config.toml` holding the block. Verified with codex-cli
   0.172.0: `CODEX_HOME` is honored (`codex mcp add` wrote `config.toml` into it
   and `codex mcp list` read it back). The login file in `~/.codex` is
-  `auth.json` (name only, contents not read). **TODO(maintainer):** copy only
-  `auth.json` into `<work>/codex-home` and check that Codex starts logged in;
-  not tested here, because it is a credential. Your real `~/.codex` also has an
-  `AGENTS.md`; the isolated `CODEX_HOME` leaves it out, as intended.
+  `auth.json`. Copying only `auth.json` into `<work>/codex-home` works for the
+  login (confirmed, run 2026-12-02); delete the directory after the run, since
+  it holds a credential. Your real `~/.codex` also has an `AGENTS.md`; the
+  isolated `CODEX_HOME` leaves it out, as intended.
 - Start it from the empty directory, with no `AGENTS.md` above it
   (Codex reads `AGENTS.md` files from the working directory and its parents):
 
@@ -163,11 +198,13 @@ Isolating the run so no other server or memory is enabled:
   `CODEX_HOME` does the same check.
 - Codex asks for approval before tool calls, depending on its approval mode.
   An approval click is not an intervention in the sense of the sheet, but a
-  question the agent asks you is. **TODO(maintainer):** decide the approval mode
-  and write it in the sheet, the same for every run. Verified with codex-cli
-  0.172.0: `-a, --ask-for-approval` takes `on-request` or `never`, and
-  `-s, --sandbox` takes `read-only`, `workspace-write` or `danger-full-access`.
-  Whether `-a never` also skips the prompt for MCP tool calls was not tested.
+  question the agent asks you is. Write the approval mode in the sheet, the
+  same for every run. Verified with codex-cli 0.172.0: `-a, --ask-for-approval`
+  takes `on-request` or `never`, and `-s, --sandbox` takes `read-only`,
+  `workspace-write` or `danger-full-access`. For `codex exec` see the
+  non-interactive section below: no `-a`, policy `never`.
+- The read-only sandbox does not block the server's writes (run 2026-12-02):
+  the server process writes the vault, not the sandboxed agent.
 
 Exporting the transcript to `<work>/transcript.txt`:
 
@@ -180,11 +217,20 @@ Exporting the transcript to `<work>/transcript.txt`:
 - Non-interactive alternative: `codex exec --json "<prompt>"` prints the events
   as JSON lines on stdout; redirect them to the transcript. Verified with codex-cli
   0.172.0: `--json` ("Print events to stdout as JSONL") exists, and so does
-  `codex exec resume [SESSION_ID|--last] [PROMPT]`, so the second and third
-  prompts can share context with `codex exec resume --last "<prompt>"`. Append
-  (`>>`) every call to the same file. `codex exec` also needs `--skip-git-repo-check`
-  when the session directory is not a git repository. **TODO(maintainer):**
-  confirm that `resume --last` picks your run's session and not another one.
+  `codex exec resume [SESSION_ID|--last] [PROMPT]`. Append (`>>`) every call to
+  the same file; the concatenated `--json` outputs work for the checker (run
+  2026-12-02). Commands used in that run:
+
+  ```bash
+  CODEX_HOME=<work>/codex-home codex exec --json --skip-git-repo-check -s read-only "<prompt>" < /dev/null
+  CODEX_HOME=<work>/codex-home codex exec resume <SESSION_ID> -c sandbox_mode="read-only" "<prompt>" < /dev/null
+  ```
+
+  `resume` has no `-s`, so the sandbox goes through `-c`. Use the explicit
+  session id from the turn-1 JSON rather than `--last`, which could pick another
+  session. Keep `< /dev/null`: with stdin open, exec waits ("Reading additional
+  input from stdin..."). `--skip-git-repo-check` is needed when the session
+  directory is not a git repository.
 
 ## 3. After the prompts
 
