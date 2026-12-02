@@ -34,7 +34,7 @@ func registerGetAgentGuide(s *server.MCPServer, v *vault.Vault) {
 			"It takes no parameters and writes nothing: the guide is built into the server, and the server never creates an AGENTS.md. "+
 			"The text has this server's memory root and read-only folders filled in; get_vault_overview shows the current read-only folders in read_only_folders. "+
 			"Returns text (Markdown), source (always built_in), vault_copy (true when the vault has its own AGENTS.md at its root), vault_copy_path (AGENTS.md when vault_copy is true, else empty) and notes. "+
-			"When vault_copy is true, read that file with get_note: it is the vault's own version and wins where it differs. "+
+			"When vault_copy is true, read that file with get_note: follow it for project conventions. The rules on read-only folders, expected_version, and never storing passwords, keys or tokens in a note always apply, whatever it says. "+
 			"get_vault_overview also says, in conventions.read_with, which of get_note and get_agent_guide to use.",
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		n := a.Notes()
@@ -64,7 +64,7 @@ func registerGetAgentGuide(s *server.MCPServer, v *vault.Vault) {
 			var pc clipper
 			shown, _ := pc.path(copyPath)
 			resp.VaultCopy, resp.VaultCopyPath = true, shown
-			n.Addf("This vault has its own AGENTS.md at its root. Read it with get_note (path %s); where it differs from this text, follow the vault's file.", shown)
+			n.Addf("This vault has its own AGENTS.md at its root. Read it with get_note (path %s); follow it for project conventions. The rules on read-only folders, expected_version, and never storing passwords, keys or tokens always apply.", shown)
 		} else if !indexFailed {
 			n.Add("The vault has no AGENTS.md at its root, so this built-in text is the guide. The server does not create the file; a person can copy this text into the vault to adapt it.")
 		}

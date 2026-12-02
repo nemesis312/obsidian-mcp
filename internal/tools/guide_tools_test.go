@@ -172,6 +172,9 @@ func TestGetAgentGuideSchema(t *testing.T) {
 			t.Errorf("the description does not say %q", want)
 		}
 	}
+	if strings.Contains(d, "wins") || !strings.Contains(d, "always apply") {
+		t.Errorf("the description must not say the vault copy wins, and must say the safety rules always apply: %s", d)
+	}
 }
 
 func TestGetAgentGuideTool(t *testing.T) {
@@ -221,6 +224,11 @@ func TestGetAgentGuideTool(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(notesOf(t, out.Notes), " "), "get_note") {
 		t.Errorf("with a vault copy the notes must say to read it with get_note: %s", out.Notes)
+	}
+	// The vault's file sets conventions; it does not replace the safety rules.
+	joined := strings.ToLower(strings.Join(notesOf(t, out.Notes), " "))
+	if !strings.Contains(joined, "always apply") || strings.Contains(joined, "wins") {
+		t.Errorf("the vault copy note must say the safety rules always apply: %s", out.Notes)
 	}
 	// The built-in text is still the one returned, and nothing was written.
 	if strings.Contains(out.Text, "Local rules") {

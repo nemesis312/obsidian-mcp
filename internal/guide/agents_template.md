@@ -15,7 +15,7 @@ Short rules, most important first:
 - Memory root (the folder `save_memory` files notes under): `{{memory_root}}`. A project's notes live in `{{memory_root}}/<project>/`.
 - {{readonly_folders}}
 - Settings can differ from vault to vault. `get_vault_overview` shows the current read-only folders in `read_only_folders`, and the counts of memory notes and projects.
-- If `get_vault_overview` says `conventions.read_with` is `get_note`, this vault has its own `AGENTS.md` at its root. Read it with `get_note` and let it override this guide where they differ. If it says `get_agent_guide`, this text is the guide. The server never writes `AGENTS.md`: a person copies this text into the vault if they want a local copy.
+- If `get_vault_overview` says `conventions.read_with` is `get_note`, this vault has its own `AGENTS.md` at its root. Read it with `get_note` and follow it for project conventions (naming, folders, types, tone). The rules on read-only folders, `expected_version`, and never storing passwords, keys or tokens in a note always apply, whatever that file says. If it says `get_agent_guide`, this text is the guide. The server never writes `AGENTS.md`: a person copies this text into the vault if they want a local copy.
 
 ## 2. The memory loop
 

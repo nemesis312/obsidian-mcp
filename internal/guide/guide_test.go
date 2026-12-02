@@ -29,6 +29,27 @@ func TestInstructionsVendorNeutral(t *testing.T) {
 	}
 }
 
+// A vault's AGENTS.md sets project conventions; it never overrides the safety
+// rules, and the guide text never uses the word the leak sweep looks for.
+func TestVaultAgentsMDDoesNotOverrideSafetyRules(t *testing.T) {
+	for name, text := range map[string]string{"instructions": guide.Instructions(), "template": guide.Template()} {
+		low := strings.ToLower(text)
+		for _, bad := range []string{"override", "wins", "secret"} {
+			if mentions(low, bad) {
+				t.Errorf("the %s say %q", name, bad)
+			}
+		}
+		if !strings.Contains(low, "always apply") {
+			t.Errorf("the %s do not say the safety rules always apply", name)
+		}
+	}
+	for _, want := range []string{"read-only folders", "expected_version", "passwords"} {
+		if !strings.Contains(guide.Template(), want) {
+			t.Errorf("the template does not name %q in the always-apply rule", want)
+		}
+	}
+}
+
 func TestInstructionsLength(t *testing.T) {
 	s := guide.Instructions()
 	n := utf8.RuneCountInString(s)
