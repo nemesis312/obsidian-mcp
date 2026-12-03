@@ -52,6 +52,7 @@ var errMoveToSelf = errors.New("destination is the note being moved")
 const (
 	errLinkMeaning = "rewrite would change link meaning"
 	errFrontmatter = "rewrite would break the note's frontmatter"
+	errTooBig      = "rewrite would make the note larger than the 64 MiB this server writes to one note"
 )
 
 // maxListedFailures bounds the notes a refused move names.
@@ -350,6 +351,8 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 		return nil, fmt.Errorf("cannot move %s: %s", src, errFrontmatter)
 	case fail != nil:
 		return nil, fmt.Errorf("cannot move %s: its own link %s could not be rewritten safely", src, fail.raw)
+	case len(out) > MaxNoteBytes:
+		return nil, fmt.Errorf("cannot move %s: %s", src, errTooBig)
 	case len(edits) > 0:
 		p.content, p.ownEdits = out, edits
 	}
@@ -398,6 +401,8 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 			p.failed = append(p.failed, planFailure{path: n, version: ver, reason: errFrontmatter, verify: true})
 		case fail != nil:
 			p.failed = append(p.failed, planFailure{path: n, version: ver, reason: errLinkMeaning, verify: true})
+		case len(out) > MaxNoteBytes:
+			p.failed = append(p.failed, planFailure{path: n, version: ver, reason: errTooBig, verify: true})
 		case len(edits) > 0:
 			p.linkers = append(p.linkers, plannedNote{path: n, version: ver, content: out, edits: edits})
 		}
@@ -634,6 +639,10 @@ func (v *Vault) writeLinker(r *os.Root, l plannedNote) error {
 	}
 	beforeWrite(rel)
 	if err := writeFileAtomic(r, rel, []byte(l.content)); err != nil {
+		var ae *ArgError
+		if errors.As(err, &ae) {
+			return err
+		}
 		return v.fsError("write note", l.path, err)
 	}
 	return nil

@@ -90,11 +90,12 @@ func TestDeleteNoteWithoutVersionRefused(t *testing.T) {
 	if isErr {
 		t.Fatal(out)
 	}
-	if out != `{"success":true,"path":"n.md"}` || e.exists("n.md") {
+	if out != `{"success":true,"path":"n.md","notes":[]}` || e.exists("n.md") {
 		t.Errorf("delete = %q", out)
 	}
-	if out, isErr := e.call("delete_note", map[string]any{"path": "n.md", "expected_version": 5}); !isErr || !strings.Contains(out, "expected_version must be a string") {
-		t.Errorf("non-string version: %q", out)
+	// A number is read as its text, which is not a version token: refused.
+	if out, isErr := e.call("delete_note", map[string]any{"path": "n.md", "expected_version": 5}); !isErr {
+		t.Errorf("number as version: %q", out)
 	}
 }
 
@@ -206,7 +207,7 @@ func TestDescriptionsMentionVersion(t *testing.T) {
 			t.Errorf("%s description lacks expected_version: %q", name, tool.Description)
 		}
 		found := false
-		for _, r := range tool.InputSchema.Required {
+		for _, r := range toolSchema(tool).Required {
 			found = found || r == "expected_version"
 		}
 		if !found {
@@ -218,7 +219,7 @@ func TestDescriptionsMentionVersion(t *testing.T) {
 		if !strings.Contains(tool.Description, "expected_version is optional") {
 			t.Errorf("%s description: %q", name, tool.Description)
 		}
-		for _, r := range tool.InputSchema.Required {
+		for _, r := range toolSchema(tool).Required {
 			if r == "expected_version" {
 				t.Errorf("%s: expected_version must be optional", name)
 			}
@@ -227,11 +228,13 @@ func TestDescriptionsMentionVersion(t *testing.T) {
 }
 
 // Case-only duplicates: the graph tools label the result with the note the
-// argument addressed, which is the note the data came from.
+// argument addressed, which is the note the data came from. The names have two
+// or more letters: get_linked_mentions refuses a one-letter name (no word to
+// search), and this test only runs on a case-sensitive file system.
 func TestGraphToolsLabelAddressedNote(t *testing.T) {
 	e := newEnv(t)
-	e.write("Notes/A.md", "[[Target]]")
-	e.write("notes/a.md", "")
+	e.write("Notes/Alpha.md", "[[Target]]")
+	e.write("notes/alpha.md", "")
 	// A case-insensitive file system folds the two into one file.
 	ents, _ := os.ReadDir(e.root)
 	n := 0
@@ -244,7 +247,7 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 		t.Skip("case-insensitive file system")
 	}
 
-	for _, arg := range []string{"Notes/A.md", "notes/a.md"} {
+	for _, arg := range []string{"Notes/Alpha.md", "notes/alpha.md"} {
 		for _, tool := range []string{"get_outgoing_links", "get_backlinks", "get_linked_mentions"} {
 			out, isErr := e.call(tool, map[string]any{"path": arg})
 			if isErr {
@@ -255,12 +258,12 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 			}
 		}
 	}
-	out, _ := e.call("get_outgoing_links", map[string]any{"path": "notes/a.md"})
+	out, _ := e.call("get_outgoing_links", map[string]any{"path": "notes/alpha.md"})
 	if !strings.Contains(out, `"count":0`) {
-		t.Errorf("notes/a.md has no links, got %s", out)
+		t.Errorf("notes/alpha.md has no links, got %s", out)
 	}
-	out, _ = e.call("get_outgoing_links", map[string]any{"path": "Notes/A.md"})
+	out, _ = e.call("get_outgoing_links", map[string]any{"path": "Notes/Alpha.md"})
 	if !strings.Contains(out, `"count":1`) {
-		t.Errorf("Notes/A.md has one link, got %s", out)
+		t.Errorf("Notes/Alpha.md has one link, got %s", out)
 	}
 }

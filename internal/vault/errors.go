@@ -19,9 +19,9 @@ type notFoundError struct {
 
 func (e *notFoundError) Error() string {
 	if len(e.suggestions) == 0 {
-		return "note not found: " + e.arg
+		return "note not found: " + errText(e.arg)
 	}
-	return "note not found: " + e.arg + "; did you mean: " + strings.Join(e.suggestions, ", ") + "?"
+	return "note not found: " + errText(e.arg) + "; did you mean: " + strings.Join(errTexts(e.suggestions), ", ") + "?"
 }
 func (e *notFoundError) Unwrap() error { return fs.ErrNotExist }
 
@@ -45,7 +45,7 @@ func (v *Vault) fsError(op, arg string, err error) error {
 	if errors.As(err, &le) {
 		return fmt.Errorf("%s %s: %w", op, v.relOr(le.New, arg), le.Err)
 	}
-	return fmt.Errorf("%s %s: %w", op, arg, err)
+	return fmt.Errorf("%s %s: %w", op, errText(arg), err)
 }
 
 // relOr returns p as a vault-relative "/" path, or arg when p is not inside
@@ -53,9 +53,9 @@ func (v *Vault) fsError(op, arg string, err error) error {
 func (v *Vault) relOr(p, arg string) string {
 	if !filepath.IsAbs(p) {
 		if p == "" || filepath.VolumeName(p) != "" {
-			return arg
+			return errText(arg)
 		}
-		return filepath.ToSlash(p)
+		return errText(filepath.ToSlash(p))
 	}
 	rel, err := filepath.Rel(v.root, p)
 	if err != nil || !relInside(rel) {

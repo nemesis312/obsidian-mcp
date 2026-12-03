@@ -18,6 +18,7 @@ import (
 
 	"github.com/nemesis312/obsidian-mcp/internal/links"
 	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
 // FileStat is the stat data the index compares to detect changes.
@@ -37,6 +38,13 @@ type Source interface {
 	ReadNote(path string) (string, error)
 }
 
+// NoteStatter is a Source that can stat one note. Update uses it, when the
+// source has it, so a note written by this server has its modification time
+// (its date) right away, without waiting for the next stat walk.
+type NoteStatter interface {
+	StatNote(path string) (FileStat, error)
+}
+
 // NodeKind is the kind of a graph node or edge target.
 type NodeKind int
 
@@ -54,9 +62,12 @@ type Edge struct {
 	Kind      links.Kind
 	Ambiguous bool
 	Raw       string // first occurrence's Raw
+	// Rel is the relation name of a typed edge declared under the
+	// frontmatter's relations: key, normalized. It is empty for a plain link.
+	Rel string
 }
 
-// Note is one indexed note. Out is deduped by (ToKind, To).
+// Note is one indexed note. Out is deduped by (ToKind, To, Rel).
 type Note struct {
 	Path        string
 	Frontmatter map[string]any
@@ -67,12 +78,38 @@ type Note struct {
 type GraphNode struct {
 	ID   string
 	Kind NodeKind
+	// Project and Type are the note's frontmatter values. Only GraphPage sets
+	// them, and only on notes.
+	Project, Type string
+}
+
+// ref is a link found in a note: a plain one anywhere in its content, or a
+// typed one from a relations value.
+type ref struct {
+	links.Ref
+	// rel is the relation name, empty for a plain link. A typed ref's Offset
+	// is relative to its relation value, not to the note.
+	rel string
+	// fmOnly (plain refs) is true when every occurrence of the link lies in
+	// the frontmatter block.
+	fmOnly bool
 }
 
 type entry struct {
 	Note
-	refs []links.Ref
-	stat FileStat // zero after Update: re-verified by the next stat walk
+	refs []ref
+	// refsCut is true when the note had more than MaxNoteRefs distinct links;
+	// the rest are not indexed and the note is flagged Partial.
+	refsCut bool
+	stat    FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
+	// mtime is the file modification time seen when the note was read, even for
+	// an unreadable note. It is the note's date when its frontmatter has none.
+	mtime time.Time
+	meta  Meta
+	keys  metaKeys
+	// prep is the analyzed search document. prepare fills it outside the
+	// lock; setLocked hands it to the corpus and clears it.
+	prep search.Prepared
 }
 
 // Index is safe for concurrent use.
@@ -91,12 +128,47 @@ type Index struct {
 	atts     map[string]struct{}
 	resolver *links.Resolver
 	in       map[string][]Edge // note path -> edges pointing to it, self-links included
+	// sorted holds every note path in byte order. It changes with the set of
+	// paths, in reindex, so a page of notes is a binary search, not a sort.
+	sorted []string
 	// epoch is bumped by every Update and Remove; written records the epoch
 	// of the last Update/Remove per path. A Refresh snapshots epoch before
 	// its stat walk and leaves alone any path written after that snapshot,
 	// because its walk and reads may be older than that write.
 	epoch   uint64
 	written map[string]uint64
+	// gen identifies the state of the index: it changes whenever the set of
+	// notes or attachments, or the content of any note, changes (a refresh that
+	// finds nothing new leaves it alone). It starts at a time-based value, so
+	// two processes never share one by accident. See Generation.
+	gen uint64
+
+	// corpus holds the search document of every note, keyed by path. It and
+	// tagIdx change only under ix.mu, in setLocked and dropLocked, so they
+	// always describe exactly the notes in ix.notes.
+	corpus *search.Corpus
+	tagIdx map[string]*tagSet // exact tag -> note paths
+}
+
+// MaxIndexedTags is the most distinct tags the index keeps vault-wide. Once
+// the tag index holds that many, a tag it does not know yet is dropped from the
+// note that brought it and the note is flagged Partial (the overview counts
+// it), as the corpus does for terms past its cap. A tag dropped stays dropped
+// for that note until the note is read again. Real vaults have hundreds of
+// tags; 20,000 is far above that and bounds the tag index to a few MB.
+const MaxIndexedTags = 20_000
+
+// MaxNoteRefs caps the distinct links (by kind, target and relation) kept per
+// note. A note past it is flagged Partial and its later distinct links are
+// not indexed. Real notes have dozens; this bounds a hostile one to a few MB
+// and the vault-wide re-resolve to a fixed cost per note.
+const MaxNoteRefs = 10_000
+
+// tagSet is the notes that hold one tag. name is the one string the index
+// shares among every note's Meta.Tags.
+type tagSet struct {
+	name  string
+	paths map[string]struct{}
 }
 
 // Build stats and reads the whole vault. It fails only when the stat walk
@@ -109,6 +181,9 @@ func Build(src Source) (*Index, error) {
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
 		written:  map[string]uint64{},
+		gen:      uint64(time.Now().UnixNano()),
+		corpus:   search.NewCorpus(search.Limits{}),
+		tagIdx:   map[string]*tagSet{},
 	}
 	if err := ix.Refresh(); err != nil {
 		return nil, err
@@ -117,10 +192,28 @@ func Build(src Source) (*Index, error) {
 }
 
 type readResult struct {
-	path    string
-	stat    FileStat
-	content string
-	err     error
+	path  string
+	stat  FileStat
+	entry *entry // prepared outside the lock; nil when err is set
+	err   error
+}
+
+// readPrepared reads a note, at most MaxReadBytes of it when the source can
+// bound a read, and prepares it. A read error gives an empty note, so an
+// unreadable note is still found by its name; the error is returned too.
+func (ix *Index) readPrepared(p string) (*entry, error) {
+	var content string
+	var partial bool
+	var err error
+	if b, ok := ix.src.(BoundedSource); ok {
+		content, partial, err = b.ReadNoteHead(p, MaxReadBytes)
+	} else {
+		content, err = ix.src.ReadNote(p)
+	}
+	if err != nil {
+		content, partial = "", false
+	}
+	return prepare(p, content, partial), err
 }
 
 // Refresh stats the vault, re-reads only new or changed notes, drops deleted
@@ -192,7 +285,7 @@ func (ix *Index) Refresh() error {
 
 	if len(toRead) > 0 || len(deleted) > 0 || attsChanged {
 		for i := range toRead {
-			toRead[i].content, toRead[i].err = ix.src.ReadNote(toRead[i].path)
+			toRead[i].entry, toRead[i].err = ix.readPrepared(toRead[i].path)
 		}
 		ix.apply(snap, toRead, deleted, attsChanged, attStats)
 	}
@@ -215,6 +308,17 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 	defer ix.mu.Unlock()
 	pathsChanged := false
 	var changed []*entry
+	// Deletions first: they free tag slots the new notes may need.
+	for _, p := range deleted {
+		if ix.written[p] > snap {
+			continue
+		}
+		if _, ok := ix.notes[p]; ok {
+			ix.dropLocked(p)
+			ix.gen++
+			pathsChanged = true
+		}
+	}
 	for _, r := range toRead {
 		if ix.written[r.path] > snap {
 			continue // Update or Remove ran meanwhile; it wins
@@ -222,31 +326,26 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		_, existed := ix.notes[r.path]
 		if errors.Is(r.err, fs.ErrNotExist) {
 			if existed {
-				delete(ix.notes, r.path)
+				ix.dropLocked(r.path)
+				ix.gen++
 				pathsChanged = true
 			}
 			continue
 		}
-		content, stat := r.content, r.stat
+		e, stat := r.entry, r.stat
 		if r.err != nil {
 			// Unreadable: an existing note with no content. A zero stat
 			// makes the next Refresh retry it, so transient locks heal.
-			content, stat = "", FileStat{}
+			stat = FileStat{}
 		}
-		e := parse(r.path, content)
+		if r.err == nil || !existed {
+			ix.gen++ // an unreadable note that stays unreadable is not a change
+		}
 		e.stat = stat
-		ix.notes[r.path] = e
+		e.mtime = r.stat.ModTime
+		ix.setLocked(r.path, e)
 		changed = append(changed, e)
 		if !existed {
-			pathsChanged = true
-		}
-	}
-	for _, p := range deleted {
-		if ix.written[p] > snap {
-			continue
-		}
-		if _, ok := ix.notes[p]; ok {
-			delete(ix.notes, p)
 			pathsChanged = true
 		}
 	}
@@ -256,13 +355,27 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 			ix.atts[s.Path] = struct{}{}
 		}
 		pathsChanged = true
+		ix.gen++
 	}
 	ix.reindex(pathsChanged, changed)
+}
+
+// Generation returns a number that changes whenever the indexed notes or
+// attachments change in any way a query could show: a note added, removed,
+// edited or moved, by this server or by anything else (once a Refresh has seen
+// it). It is the same on every call while nothing changes, and it is not kept
+// across restarts: a new process starts at another value. A caller that pages
+// through a ranked list stores it and compares it on the next page.
+func (ix *Index) Generation() uint64 {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.gen
 }
 
 // markWrittenLocked records an Update or Remove of path. ix.mu must be held
 // for writing.
 func (ix *Index) markWrittenLocked(path string) {
+	ix.gen++
 	ix.epoch++
 	ix.written[path] = ix.epoch
 }
@@ -274,14 +387,27 @@ func (ix *Index) markWrittenLocked(path string) {
 func (ix *Index) Update(path string) error {
 	path = slash(path)
 	ix.mu.RLock()
-	if _, ok := ix.notes[path]; !ok {
+	_, known := ix.notes[path]
+	if !known {
 		if c, ok := ix.canonicalLocked(path); ok {
-			path = c
+			path, known = c, true
 		}
 	}
 	ix.mu.RUnlock()
+	if !known && !cleanNotePath(path) {
+		return errors.New("index: update: not a clean vault-relative note path")
+	}
 
-	content, err := ix.src.ReadNote(path)
+	// The stat comes before the read: if the file changes in between, the
+	// stat is older than the content and the next walk re-reads the note.
+	var st FileStat
+	var haveStat bool
+	if ss, ok := ix.src.(NoteStatter); ok {
+		if s, serr := ss.StatNote(path); serr == nil {
+			st, haveStat = s, true
+		}
+	}
+	e, err := ix.readPrepared(path)
 
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
@@ -289,16 +415,18 @@ func (ix *Index) Update(path string) error {
 	_, existed := ix.notes[path]
 	if errors.Is(err, fs.ErrNotExist) {
 		if existed {
-			delete(ix.notes, path)
+			ix.dropLocked(path)
 			ix.reindex(true, nil)
 		}
 		return fmt.Errorf("index: update %s: %w", path, err)
 	}
-	if err != nil {
-		content = ""
+	if haveStat {
+		e.mtime = st.ModTime
+		if err == nil {
+			e.stat = st
+		}
 	}
-	e := parse(path, content)
-	ix.notes[path] = e
+	ix.setLocked(path, e)
 	ix.reindex(!existed, []*entry{e})
 	if err != nil {
 		return fmt.Errorf("index: update %s: %w", path, err)
@@ -319,17 +447,88 @@ func (ix *Index) Remove(path string) {
 		path = c
 	}
 	ix.markWrittenLocked(path)
-	delete(ix.notes, path)
+	ix.dropLocked(path)
 	ix.reindex(true, nil)
 }
 
+// setLocked stores e as the note at p, replacing any earlier entry, and keeps
+// the tag index and the search corpus in step. A tag the vault-wide cap has no
+// room for is dropped from e. ix.mu must be held for writing.
+func (ix *Index) setLocked(p string, e *entry) {
+	if old, ok := ix.notes[p]; ok {
+		ix.untagLocked(p, old)
+	}
+	ix.notes[p] = e
+	kept := e.meta.Tags[:0]
+	for _, t := range e.meta.Tags {
+		ts := ix.tagIdx[t]
+		if ts == nil {
+			if len(ix.tagIdx) >= MaxIndexedTags {
+				e.meta.Partial, e.prep.Partial = true, true
+				continue
+			}
+			ts = &tagSet{name: t, paths: map[string]struct{}{}}
+			ix.tagIdx[t] = ts
+		}
+		ts.paths[p] = struct{}{}
+		kept = append(kept, ts.name)
+	}
+	e.meta.Tags = kept
+	ix.corpus.Put(p, e.prep)
+	e.prep = search.Prepared{}
+}
+
+// dropLocked removes the note at p from the notes, the tag index and the
+// corpus. ix.mu must be held for writing.
+func (ix *Index) dropLocked(p string) {
+	if old, ok := ix.notes[p]; ok {
+		ix.untagLocked(p, old)
+	}
+	delete(ix.notes, p)
+	ix.corpus.Delete(p)
+}
+
+func (ix *Index) untagLocked(p string, old *entry) {
+	for _, t := range old.meta.Tags {
+		if ts := ix.tagIdx[t]; ts != nil {
+			delete(ts.paths, p)
+			if len(ts.paths) == 0 {
+				delete(ix.tagIdx, t)
+			}
+		}
+	}
+}
+
+// cleanNotePath reports whether p is a vault-relative note path the vault
+// could list: "/" separated, no empty, "." or ".." segment, no hidden segment,
+// not absolute or a drive form, a ".md" extension of any case.
+func cleanNotePath(p string) bool {
+	if p == "" || strings.HasPrefix(p, "/") || isDriveForm(p) || strings.ContainsRune(p, 0) || !hasMDExt(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == "" || seg[0] == '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func hasMDExt(p string) bool { return len(p) > 3 && strings.EqualFold(p[len(p)-3:], ".md") }
+
 // Canonical returns the indexed note path matching path, ignoring case, NFC
 // form and an optional ".md". It accepts "\" or "/" and never returns
-// attachments.
+// attachments. A path that is exactly an indexed note is returned as it is: on
+// a case-sensitive file system "notes/a.md" and "Notes/A.md" are two notes, and
+// folding the first into the second would label the wrong note.
 func (ix *Index) Canonical(path string) (string, bool) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	return ix.canonicalLocked(slash(path))
+	p := slash(path)
+	if _, ok := ix.notes[p]; ok {
+		return p, true
+	}
+	return ix.canonicalLocked(p)
 }
 
 func (ix *Index) canonicalLocked(path string) (string, bool) {
@@ -350,6 +549,19 @@ func (ix *Index) Outgoing(path string) ([]Edge, error) {
 	}
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.outgoingLocked(path)
+}
+
+// OutgoingNoRefresh is Outgoing without the refresh: the caller refreshed
+// already, once for its whole call. It is a snapshot taken under the read lock.
+func (ix *Index) OutgoingNoRefresh(path string) ([]Edge, error) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.outgoingLocked(path)
+}
+
+// outgoingLocked is Outgoing without the refresh. ix.mu must be held.
+func (ix *Index) outgoingLocked(path string) ([]Edge, error) {
 	e, err := ix.noteLocked(path)
 	if err != nil {
 		return nil, err
@@ -364,6 +576,19 @@ func (ix *Index) Backlinks(path string) ([]Edge, error) {
 	}
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.backlinksLocked(path)
+}
+
+// BacklinksNoRefresh is Backlinks without the refresh: the caller refreshed
+// already, once for its whole call.
+func (ix *Index) BacklinksNoRefresh(path string) ([]Edge, error) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.backlinksLocked(path)
+}
+
+// backlinksLocked is Backlinks without the refresh. ix.mu must be held.
+func (ix *Index) backlinksLocked(path string) ([]Edge, error) {
 	e, err := ix.noteLocked(path)
 	if err != nil {
 		return nil, err
@@ -382,16 +607,7 @@ func (ix *Index) Backlinks(path string) ([]Edge, error) {
 // good state.
 func (ix *Index) Orphans() []string {
 	_ = ix.Refresh()
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	out := []string{}
-	for p, e := range ix.notes {
-		if len(e.Out) == 0 && len(ix.in[p]) == 0 {
-			out = append(out, p)
-		}
-	}
-	sort.Strings(out)
-	return out
+	return ix.OrphansIn(Scope{})
 }
 
 // Graph returns every note, every ghost target and every linked attachment,
@@ -401,6 +617,19 @@ func (ix *Index) Graph() ([]GraphNode, []Edge) {
 	_ = ix.Refresh()
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
+	return ix.graphLocked()
+}
+
+// GraphNoRefresh is Graph without the refresh: the caller refreshed already,
+// once for its whole call.
+func (ix *Index) GraphNoRefresh() ([]GraphNode, []Edge) {
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	return ix.graphLocked()
+}
+
+// graphLocked is Graph without the refresh. ix.mu must be held.
+func (ix *Index) graphLocked() ([]GraphNode, []Edge) {
 	nodes := make([]GraphNode, 0, len(ix.notes))
 	seen := map[GraphNode]bool{}
 	edges := []Edge{}
@@ -452,6 +681,8 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		for p := range ix.atts {
 			atts = append(atts, p)
 		}
+		sort.Strings(notes)
+		ix.sorted = notes
 		ix.resolver = links.NewResolver(notes, atts)
 		memo := resolveMemo{}
 		for _, e := range ix.notes {
@@ -480,6 +711,7 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 type edgeKey struct {
 	kind NodeKind
 	to   string
+	rel  string
 }
 
 // target is what a ref's resolution depends on besides the source folder:
@@ -539,16 +771,37 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 	return v
 }
 
+// resolve turns a note's refs into edges, deduped by (ToKind, To, Rel). A
+// plain link that appears only inside the frontmatter, to a note the same
+// note also reaches through a relation, is dropped: the typed edge replaces
+// it, so the set of (From, To) pairs is the one plain links alone give.
 func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 	out := []Edge{}
 	seen := map[edgeKey]bool{}
-	for _, ref := range e.refs {
-		v := ix.resolveRef(e.Path, ref, memo)
+	var typed map[edgeKey]bool
+	for _, r := range e.refs {
+		if r.rel == "" {
+			continue
+		}
+		v := ix.resolveRef(e.Path, r.Ref, memo)
+		if v.toKind == NodeGhost && v.to == "" {
+			continue
+		}
+		if typed == nil {
+			typed = map[edgeKey]bool{}
+		}
+		typed[edgeKey{v.toKind, v.to, ""}] = true
+	}
+	for _, r := range e.refs {
+		v := ix.resolveRef(e.Path, r.Ref, memo)
 		if v.toKind == NodeGhost && v.to == "" {
 			continue // "[[/]]", "[[./]]": names no file
 		}
-		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: ref.Kind, Ambiguous: v.ambiguous, Raw: ref.Raw}
-		k := edgeKey{edge.ToKind, edge.To}
+		if r.rel == "" && r.fmOnly && typed[edgeKey{v.toKind, v.to, ""}] {
+			continue
+		}
+		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: r.Kind, Ambiguous: v.ambiguous, Raw: r.Raw, Rel: r.rel}
+		k := edgeKey{edge.ToKind, edge.To, edge.Rel}
 		if seen[k] {
 			continue
 		}
@@ -567,27 +820,79 @@ type refKey struct {
 	self bool
 }
 
-// parse extracts a note's refs, keeping only the first ref per (Kind,
-// normalized target): repeats and equivalent spellings resolve to the same
-// edge, and dropping them bounds memory and resolve work by distinct
-// targets, not by link count.
+// parse extracts a note's refs: the plain links of the whole content first,
+// then the typed ones from its relations. It keeps only the first ref per
+// (Kind, normalized target, relation): repeats and equivalent spellings
+// resolve to the same edge, and dropping them bounds memory and resolve work
+// by distinct targets, not by link count. A frontmatter over
+// markdown.MaxFrontmatterBytes is neither parsed nor read for relations.
 func parse(path, content string) *entry {
-	all := links.Extract(content)
-	refs := make([]links.Ref, 0, len(all))
-	seen := make(map[refKey]bool, len(all))
-	for _, r := range all {
+	yamlStart, yamlEnd, blockEnd, hasFM := markdown.FrontmatterSpan(content)
+	bigFM := hasFM && yamlEnd-yamlStart > markdown.MaxFrontmatterBytes
+
+	var refs []ref
+	plain := map[refKey]int{}
+	cut := false
+	links.Scan(content, func(r links.Ref) {
 		k := refKey{r.Kind, targetOf(r), r.Target == ""}
-		if seen[k] {
-			continue
+		inFM := hasFM && r.Offset < blockEnd
+		if i, ok := plain[k]; ok {
+			if !inFM {
+				refs[i].fmOnly = false
+			}
+			return
 		}
-		seen[k] = true
-		refs = append(refs, r)
+		if len(refs) >= MaxNoteRefs {
+			cut = true
+			return
+		}
+		plain[k] = len(refs)
+		refs = append(refs, ref{Ref: cloneRef(r), fmOnly: inFM})
+	})
+	// Scan yields wikilinks before markdown links; restore source order.
+	sort.SliceStable(refs, func(i, j int) bool { return refs[i].Offset < refs[j].Offset })
+	e := &entry{Note: Note{Path: path}}
+	// Relations are read only from a frontmatter ParseFrontmatter accepts: one
+	// that is invalid, repeats a key or is too complex gives plain links only.
+	if !bigFM {
+		if fm, _, err := markdown.ParseFrontmatter(content); err == nil {
+			if fm != nil {
+				e.Frontmatter = fm.Data
+			}
+			rels, _, _ := markdown.ParseRelations(content)
+			typed := map[typedKey]bool{}
+			for _, rel := range rels {
+				links.Scan(rel.Value, func(r links.Ref) {
+					k := typedKey{refKey{r.Kind, targetOf(r), r.Target == ""}, rel.Name}
+					if typed[k] {
+						return
+					}
+					if len(refs) >= MaxNoteRefs {
+						cut = true
+						return
+					}
+					typed[k] = true
+					refs = append(refs, ref{Ref: cloneRef(r), rel: rel.Name})
+				})
+			}
+		}
 	}
-	e := &entry{Note: Note{Path: path}, refs: refs}
-	if fm, _, err := markdown.ParseFrontmatter(content); err == nil && fm != nil {
-		e.Frontmatter = fm.Data
-	}
+	e.refs = refs
+	e.refsCut = cut
 	return e
+}
+
+// cloneRef copies the strings of r, which are sub-strings of the note's text
+// (or of a masked copy of it), so a kept link does not keep the note alive.
+func cloneRef(r links.Ref) links.Ref {
+	r.Raw, r.Target, r.Heading, r.Block, r.Alias = strings.Clone(r.Raw), strings.Clone(r.Target), strings.Clone(r.Heading), strings.Clone(r.Block), strings.Clone(r.Alias)
+	return r
+}
+
+// typedKey identifies typed refs that always resolve alike from one note.
+type typedKey struct {
+	refKey
+	rel string
 }
 
 func sortEdges(edges []Edge) {
@@ -599,7 +904,10 @@ func sortEdges(edges []Edge) {
 		if a.ToKind != b.ToKind {
 			return a.ToKind < b.ToKind
 		}
-		return a.To < b.To
+		if a.To != b.To {
+			return a.To < b.To
+		}
+		return a.Rel < b.Rel
 	})
 }
 
@@ -644,9 +952,12 @@ func (ix *Index) NotePaths() []string {
 }
 
 // RefSets returns, without refreshing, every indexed note path and every
-// attachment path, both sorted, and each note's refs as parsed: one ref per
-// distinct (kind, normalized target), the first occurrence. Every note has
-// an entry in refs, empty when it has no links. All of it is a copy.
+// attachment path, both sorted, and each note's refs: one ref per distinct
+// (kind, normalized target), the first occurrence, whether it is a plain link
+// or inside a relation. A ref found only inside a relation value has its Raw
+// and Offset relative to the value as YAML decoded it, not to the note; only
+// its target is meaningful. Every note has an entry in refs, empty when it
+// has no links. All of it is a copy.
 func (ix *Index) RefSets() (notes, attachments []string, refs map[string][]links.Ref) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
@@ -654,7 +965,17 @@ func (ix *Index) RefSets() (notes, attachments []string, refs map[string][]links
 	refs = make(map[string][]links.Ref, len(ix.notes))
 	for p, e := range ix.notes {
 		notes = append(notes, p)
-		refs[p] = append([]links.Ref{}, e.refs...)
+		list := make([]links.Ref, 0, len(e.refs))
+		seen := make(map[refKey]bool, len(e.refs))
+		for _, r := range e.refs {
+			k := refKey{r.Kind, targetOf(r.Ref), r.Target == ""}
+			if seen[k] {
+				continue
+			}
+			seen[k] = true
+			list = append(list, r.Ref)
+		}
+		refs[p] = list
 	}
 	attachments = make([]string, 0, len(ix.atts))
 	for p := range ix.atts {

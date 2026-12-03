@@ -65,12 +65,21 @@ func writeTemp(r *os.Root, targetRel string, data []byte, mode fs.FileMode) (tmp
 // writeFileAtomic replaces rel with data via temp file + rename, through r,
 // keeping the existing file's mode (0644 for new files).
 func writeFileAtomic(r *os.Root, rel string, data []byte) error {
+	if err := checkResultSize(rel, len(data)); err != nil {
+		return err
+	}
 	mode := defaultNoteMode
 	if info, err := r.Stat(rel); err == nil {
 		if info.IsDir() {
 			return &fs.PathError{Op: "write", Path: rel, Err: errors.New("is a directory")}
 		}
 		mode = info.Mode().Perm()
+		// Replacing through a temp file and a rename would not notice a
+		// read-only note, so check it: a note its owner cannot write is not
+		// changed by this server either.
+		if mode&0o200 == 0 {
+			return errReadOnlyNote(rel)
+		}
 	}
 	tmp, err := writeTemp(r, rel, data, mode)
 	if err != nil {
@@ -83,9 +92,18 @@ func writeFileAtomic(r *os.Root, rel string, data []byte) error {
 	return nil
 }
 
+// errReadOnlyNote is the refusal to replace a note whose owner write bit is
+// not set.
+func errReadOnlyNote(rel string) error {
+	return argErrorf("the note %s is read-only (its owner write permission is not set), so it was not changed. Make it writable (for example chmod u+w) and try again", filepath.ToSlash(rel))
+}
+
 // createExclusive creates rel with data and mode through r, failing with
 // errNoteExists if it already exists.
 func createExclusive(r *os.Root, rel string, data []byte, mode fs.FileMode) error {
+	if err := checkResultSize(rel, len(data)); err != nil {
+		return err
+	}
 	tmp, err := writeTemp(r, rel, data, mode)
 	if err != nil {
 		return err
