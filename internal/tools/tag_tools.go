@@ -39,8 +39,9 @@ const (
 	tagBodyBudget         = HardCapBytes - 12*1024
 	canvasNodeBudget      = 66 * 1024
 	canvasEdgeBudget      = 22 * 1024
-	renameFailedBudget    = 50 * 1024
+	renameFailedBudget    = 44 * 1024
 	renameRenamedBudget   = 30 * 1024
+	renameSkippedBudget   = 8 * 1024
 	maxReportErrorBytes   = 300
 	maxCanvasIDBytes      = 128
 	maxCanvasShortBytes   = 64
@@ -250,7 +251,11 @@ type renameTagResult struct {
 	FailedTruncated         bool               `json:"failed_truncated"`
 	RenamedFiles            []string           `json:"renamed_files"`
 	RenamedTruncated        bool               `json:"renamed_truncated"`
-	Notes                   Notes              `json:"notes"`
+	// SkippedReadOnly lists the notes inside a read-only folder that hold the
+	// tag and were left unchanged (absent when there are none).
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
+	Notes                Notes    `json:"notes"`
 }
 
 // capList keeps at most maxN leading items that also fit budget wire bytes,
@@ -275,11 +280,12 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 			"Every note is processed. A note that cannot be written is listed in failed_files and the others still change; there is no rollback. "+
 			"A note whose frontmatter cannot be read is listed in failed_files with the error starting 'frontmatter skipped', while the tags in its text are renamed. "+
 			"Returns old_tag, new_tag, notes_updated (the exact number of notes rewritten), failed_total, frontmatter_skipped_total, failed_files and renamed_files (each lists at most 100 entries sorted by path; failed_files comes first) with failed_truncated and renamed_truncated, and notes (it says how many entries were left out). "+
+			"A note inside a read-only folder is never changed and is not a failure: the notes there that hold the tag are listed in skipped_read_only (at most 100, sorted; exact skipped_read_only_total; both absent when there are none). "+
 			"The counts are exact even when a list is cut. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
 		reqStrParam("old_tag", "Current tag name without the # sign. Case matters. A leading # is dropped.").maxLen(tagArgMaxBytes),
 		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only. A leading # is dropped.").maxLen(tagArgMaxBytes),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roSkip).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {
 			return errorResult(scrubRoot("failed to rename tag: "+err.Error(), v.Root()))
@@ -336,9 +342,22 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	renamedOut, tooLong := pathStrings(&c, renamed[:min(len(renamed), reportMaxEntries)])
 	renamedKept, _ := fitItems(renamedOut, renameRenamedBudget, nil)
 	renamedOmitted := len(renamed) - len(renamedKept)
+	var sc clipper
+	skippedOut, skippedLong := pathStrings(&sc, res.SkippedReadOnly)
+	skippedKept, _ := fitItems(skippedOut, renameSkippedBudget, nil)
+	c.oddPath += sc.oddPath
 	c.longPath = 0
 	c.addNotes(n)
 	noteLongPaths(n, tooLong)
+	if skippedLong > 0 {
+		n.Addf("%d paths in skipped_read_only are longer than %d bytes and are shown cut, ending in ….", skippedLong, maxPathBytes)
+	}
+	if res.SkippedReadOnlyTotal > 0 {
+		n.Addf("%d notes inside read-only folders hold the tag and were left unchanged (skipped_read_only_total is exact).", res.SkippedReadOnlyTotal)
+		if omitted := res.SkippedReadOnlyTotal - len(skippedKept); omitted > 0 {
+			n.Addf("%d of them are not listed in skipped_read_only (only the first %d are, sorted by path).", omitted, len(skippedKept))
+		}
+	}
 	if failedOmitted > 0 {
 		n.Addf("%d of the %d failed notes are not listed in failed_files (only the first %d are, as many as fit the response size limit). failed_total is exact.", failedOmitted, len(failed), len(failedKept))
 	}
@@ -348,6 +367,7 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 	return renameTagResult{
 		OldTag: oldTag, NewTag: newTag, NotesUpdated: len(renamed), FailedTotal: len(failed), FrontmatterSkippedTotal: skipped,
 		FailedFiles: failedKept, FailedTruncated: failedOmitted > 0, RenamedFiles: renamedKept, RenamedTruncated: renamedOmitted > 0,
+		SkippedReadOnly: skippedKept, SkippedReadOnlyTotal: res.SkippedReadOnlyTotal,
 	}
 }
 

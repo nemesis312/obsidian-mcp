@@ -62,6 +62,62 @@ func codeRanges(content string) [][2]int {
 	return ranges
 }
 
+// maxScanLine is the longest line CodeScan runs the inline-code scan on.
+const maxScanLine = 4096
+
+// CodeScan walks content once, without building a mask, and reports for each
+// offset in at (ascending) whether it lies inside a fenced block or an inline
+// code span, and whether content ends inside a fenced block that is never
+// closed. It agrees with MaskCode, except that an offset on a line longer than
+// 4096 bytes that is not already in a fence is reported as in code: the span
+// scan of such a line is not worth its cost to a caller that asks about a few
+// offsets. It allocates nothing in proportion to content.
+func CodeScan(content string, at []int) (in []bool, openFence bool) {
+	in = make([]bool, len(at))
+	var fenceChar byte
+	var fenceLen int
+	next := 0 // first offset of at not yet placed
+	for pos := 0; pos <= len(content); {
+		end := strings.IndexByte(content[pos:], '\n')
+		if end < 0 {
+			end = len(content)
+		} else {
+			end += pos
+		}
+		line := content[pos:end]
+		stripped := strings.TrimLeft(line, " ")
+		indent := len(line) - len(stripped)
+		trimmed := strings.TrimRight(stripped, "\r")
+		inFence, opened := fenceLen > 0, false
+		if inFence {
+			if indent < 4 && isClosingFence(trimmed, fenceChar, fenceLen) {
+				fenceLen = 0
+			}
+		} else if c, n := openingFence(trimmed); indent < 4 && n >= 3 {
+			fenceChar, fenceLen, opened = c, n, true
+		}
+		var spans [][2]int
+		for ; next < len(at) && at[next] <= end; next++ {
+			switch {
+			case inFence || opened || len(line) > maxScanLine:
+				in[next] = true
+			default:
+				if spans == nil {
+					spans = inlineCodeRanges(line)
+				}
+				for _, r := range spans {
+					if off := at[next] - pos; off >= r[0] && off < r[1] {
+						in[next] = true
+						break
+					}
+				}
+			}
+		}
+		pos = end + 1
+	}
+	return in, fenceLen > 0
+}
+
 func openingFence(s string) (byte, int) {
 	if s == "" || (s[0] != '`' && s[0] != '~') {
 		return 0, 0

@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/internal/index"
 )
 
 func readFile(t *testing.T, v *Vault, rel string) []byte {
@@ -484,5 +486,104 @@ func TestUpdateFrontmatterKeepsBOM(t *testing.T) {
 	fm, err := v.GetFrontmatter("A.md")
 	if err != nil || fm["title"] != "T" || fm["status"] != "done" {
 		t.Errorf("GetFrontmatter = %v, %v", fm, err)
+	}
+}
+
+// pinOld sets the file's modification time to a fixed old time and returns it,
+// so a later rewrite is visible even on a coarse clock.
+func pinOld(t *testing.T, v *Vault, rel string) time.Time {
+	t.Helper()
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(filepath.Join(v.Root(), filepath.FromSlash(rel)), old, old); err != nil {
+		t.Fatal(err)
+	}
+	return old
+}
+
+func modTime(t *testing.T, v *Vault, rel string) time.Time {
+	t.Helper()
+	info, err := os.Stat(filepath.Join(v.Root(), filepath.FromSlash(rel)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.ModTime()
+}
+
+func TestUpdateFrontmatterNoOpDoesNotWrite(t *testing.T) {
+	v := newTestVault(t)
+	content := "---\n# keep me\nz: 1\na: 'two'\n---\nbody\n"
+	put(t, v, "n.md", content)
+	if _, err := v.Overview(index.Filter{}, 1); err != nil { // builds the index
+		t.Fatal(err)
+	}
+	old := pinOld(t, v, "n.md")
+	gen := v.IndexGeneration()
+	for name, updates := range map[string]map[string]any{
+		"same value":      {"a": "two", "z": 1},
+		"null for absent": {"gone": nil},
+		"empty updates":   {},
+	} {
+		snap, err := v.UpdateFrontmatter("n", updates, "")
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if snap.Version != VersionOf([]byte(content)) || snap.Content != content {
+			t.Errorf("%s: snapshot = %+v, want the current version and content", name, snap)
+		}
+		if got := string(readFile(t, v, "n.md")); got != content {
+			t.Errorf("%s: file changed: %q", name, got)
+		}
+		if mt := modTime(t, v, "n.md"); !mt.Equal(old) {
+			t.Errorf("%s: modification time moved from %v to %v: the file was rewritten", name, old, mt)
+		}
+		if g := v.IndexGeneration(); g != gen {
+			t.Errorf("%s: index generation moved from %d to %d", name, gen, g)
+		}
+	}
+	// A real change still writes.
+	if _, err := v.UpdateFrontmatter("n", map[string]any{"a": "three"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if got := string(readFile(t, v, "n.md")); got != "---\n# keep me\nz: 1\na: three\n---\nbody\n" {
+		t.Errorf("file = %q", got)
+	}
+	if mt := modTime(t, v, "n.md"); mt.Equal(old) {
+		t.Error("a real change did not write")
+	}
+}
+
+func TestAppendEmptyContentDoesNotWrite(t *testing.T) {
+	v := newTestVault(t)
+	put(t, v, "n.md", "no newline at the end")
+	old := pinOld(t, v, "n.md")
+	snap, err := v.AppendToNote("n", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Version != VersionOf([]byte("no newline at the end")) {
+		t.Errorf("version = %s", snap.Version)
+	}
+	if got := string(readFile(t, v, "n.md")); got != "no newline at the end" {
+		t.Errorf("file = %q", got)
+	}
+	if mt := modTime(t, v, "n.md"); !mt.Equal(old) {
+		t.Errorf("modification time moved: the file was rewritten")
+	}
+	// A stale token is still refused on a no-op.
+	var ce *ConflictError
+	if _, err := v.AppendToNote("n", "", VersionOf([]byte("stale"))); !errors.As(err, &ce) {
+		t.Errorf("stale token on a no-op: err = %v", err)
+	}
+}
+
+func TestCreateNoteFrontmatterMergeKeepsOwn(t *testing.T) {
+	v := newTestVault(t)
+	snap, err := v.CreateNote("n", "---\n# mine\nzeta: 'z'\nalpha: 1\n---\nbody\n", map[string]any{"alpha": 2, "new": "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "---\n# mine\nzeta: 'z'\nalpha: 2\nnew: x\n---\nbody\n"
+	if got := string(readFile(t, v, "n.md")); got != want || snap.Content != want {
+		t.Errorf("file = %q, want %q", got, want)
 	}
 }

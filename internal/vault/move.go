@@ -41,6 +41,12 @@ type MoveResult struct {
 	Updated  []LinkChange    `json:"updated"`
 	Failed   []RenameFailure `json:"failed"`
 	Warnings []string        `json:"warnings"`
+	// SkippedReadOnly lists (at most MaxSkippedReadOnly, sorted) the notes
+	// inside a read-only folder whose links the move would have rewritten
+	// and did not; SkippedReadOnlyTotal is the exact count. Both are empty
+	// when no read-only folder is set.
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
 }
 
 // ErrDestinationExists is returned when a move's destination already exists.
@@ -69,6 +75,7 @@ type movePlan struct {
 	ownEdits       []LinkEdit
 	linkers        []plannedNote // sorted by path; the moved note is not one
 	failed         []planFailure // sorted by path
+	skippedRO      []string      // linkers inside a read-only folder, sorted
 	warnings       []string
 	notes, atts    []string // the path sets links were resolved against
 }
@@ -133,6 +140,16 @@ func (v *Vault) MoveNote(ctx context.Context, arg, dest, expected string, dryRun
 	dst, err := v.moveDestination(dest)
 	if err != nil {
 		return MoveResult{}, err
+	}
+	// Refused before any plan is built, a dry run included: the source and
+	// the destination must both be writable.
+	if len(v.readOnly) > 0 {
+		m := v.NewReadOnlyMatcher()
+		for _, rel := range []string{src, dst} {
+			if err := v.checkWritableWith(m, rel); err != nil {
+				return MoveResult{}, err
+			}
+		}
 	}
 	if dst == src {
 		return MoveResult{}, errMoveToSelf
@@ -337,10 +354,11 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 	afterNotes = append(afterNotes, dst)
 	m := &mover{
 		src: src, dst: dst,
-		before: links.NewResolver(notes, atts),
-		after:  links.NewResolver(afterNotes, atts),
-		warned: map[string]bool{},
-		memo:   map[targetKey]string{},
+		before:  links.NewResolver(notes, atts),
+		after:   links.NewResolver(afterNotes, atts),
+		warned:  map[string]bool{},
+		memo:    map[targetKey]string{},
+		inbound: map[string]bool{},
 	}
 
 	// The moved note, from its fresh content.
@@ -373,12 +391,36 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 	}
 
 	// Linkers: a note is a candidate when one of its distinct refs resolves
-	// elsewhere after the move. It is then read and rewritten in full.
+	// elsewhere after the move. It is then read and rewritten in full. A
+	// candidate inside a read-only folder is not read: it is listed as
+	// skipped, and the move goes on.
+	var roM *ReadOnlyMatcher
+	if len(v.readOnly) > 0 {
+		roM = v.NewReadOnlyMatcher()
+	}
+	roInbound, otherInbound := 0, 0 // notes linking the moved note: skipped, and the rest
 	for _, n := range notes {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if n == src || !m.isCandidate(n, refs[n]) {
+		if n == src {
+			continue
+		}
+		cand := m.isCandidate(n, refs[n])
+		if roM != nil && (cand || m.inbound[n]) {
+			ro := roM.IsReadOnly(n)
+			switch {
+			case ro && cand:
+				p.skippedRO = append(p.skippedRO, n)
+				if m.inbound[n] {
+					roInbound++
+				}
+				continue
+			case m.inbound[n] && !ro:
+				otherInbound++
+			}
+		}
+		if !cand {
 			continue
 		}
 		c, err := v.ReadNote(n)
@@ -406,6 +448,10 @@ func (v *Vault) planMove(ctx context.Context, r *os.Root, arg, src, dst, expecte
 		case len(edits) > 0:
 			p.linkers = append(p.linkers, plannedNote{path: n, version: ver, content: out, edits: edits})
 		}
+	}
+	sort.Strings(p.skippedRO)
+	if roInbound > 0 && otherInbound == 0 {
+		m.warnings = append(m.warnings, fmt.Sprintf("%s is linked only from read-only notes (%d): their links to it were not updated and no longer lead to it; see skipped_read_only", dst, roInbound))
 	}
 	p.warnings = m.warnings
 	sort.Strings(p.warnings)
@@ -575,6 +621,10 @@ func (p *movePlan) result(dryRun bool) MoveResult {
 	for _, f := range p.failed {
 		res.Failed = append(res.Failed, RenameFailure{Path: f.path, Error: f.reason})
 	}
+	if n := len(p.skippedRO); n > 0 {
+		res.SkippedReadOnly = append([]string(nil), p.skippedRO[:min(n, MaxSkippedReadOnly)]...)
+		res.SkippedReadOnlyTotal = n
+	}
 	return res
 }
 
@@ -582,35 +632,79 @@ func (p *movePlan) result(dryRun bool) MoveResult {
 // It takes no context: once the note is written, the linkers must follow.
 // It returns the result and the linkers written.
 func (v *Vault) applyMove(r *os.Root, p *movePlan) (MoveResult, []string, error) {
+	// The last line of defence: nothing is written when the source or the
+	// destination is read-only. Task 3 adds the plan-time refusal and the
+	// skipped_read_only report; this keeps the writers closed until then.
+	for _, rel := range []string{p.src, p.dst} {
+		if err := v.checkWritable(rel); err != nil {
+			return MoveResult{}, nil, err
+		}
+	}
 	res := p.result(false)
 	beforeWrite(p.dstRel)
 	data := []byte(p.content)
+	if !p.caseOnly {
+		if err := v.chainOutside(r, filepath.Dir(p.dstRel), p.dst); err != nil {
+			return MoveResult{}, nil, err
+		}
+		if err := r.MkdirAll(filepath.Dir(p.dstRel), 0o755); err != nil {
+			return MoveResult{}, nil, v.fsError("create directory for", p.dst, err)
+		}
+	}
+	// Both parents are opened and checked before the first byte moves; the
+	// writes go through the opened folders.
+	dpin, err := v.pinParent(r, p.dstRel)
+	if err != nil {
+		return MoveResult{}, nil, v.pinError("move note to", p.dst, err)
+	}
+	defer dpin.Close()
+	spin, err := v.pinParent(r, p.srcRel)
+	if err != nil {
+		return MoveResult{}, nil, v.pinError("move note", p.src, err)
+	}
+	defer spin.Close()
 	if p.caseOnly {
-		if err := renameReplace(r, p.srcRel, p.dstRel); err != nil {
+		sameDir := filepath.Dir(p.srcRel) == filepath.Dir(p.dstRel)
+		from, to, rroot := spin.base, dpin.base, dpin.root
+		if !sameDir {
+			from, to, rroot = p.srcRel, p.dstRel, r
+		}
+		if err := renameReplace(rroot, from, to); err != nil {
 			return MoveResult{}, nil, v.fsError("move note", p.src, err)
+		}
+		if err := dpin.recheck(); err != nil {
+			return MoveResult{}, nil, refused(err, renameReplace(rroot, to, from))
 		}
 		// The note keeps its bytes unless its own links were rewritten. A
 		// failed rewrite leaves it moved, unrewritten, and reported.
 		if len(p.ownEdits) > 0 {
-			if err := writeFileAtomic(r, p.dstRel, data); err != nil {
+			if err := writeFileAtomic(dpin.root, dpin.base, data); err != nil {
 				res.Failed = append(res.Failed, RenameFailure{Path: p.dst, Error: v.fsError("write note", p.dst, err).Error()})
 				res.Updated = res.Updated[1:]
 				res.Version = VersionOf([]byte(p.original))
 			}
 		}
 	} else {
-		if err := r.MkdirAll(filepath.Dir(p.dstRel), 0o755); err != nil {
-			return MoveResult{}, nil, v.fsError("create directory for", p.dst, err)
-		}
-		if err := createExclusive(r, p.dstRel, data, p.mode); err != nil {
+		if err := createExclusive(dpin.root, dpin.base, data, p.mode); err != nil {
 			if errors.Is(err, errNoteExists) {
 				return MoveResult{}, nil, &destExistsError{path: p.dst}
 			}
 			return MoveResult{}, nil, v.fsError("move note to", p.dst, err)
 		}
-		if err := removeFile(r, p.srcRel); err != nil {
-			_ = removeFile(r, p.dstRel)
+		if err := dpin.recheck(); err != nil {
+			return MoveResult{}, nil, refused(err, removeFile(dpin.root, dpin.base))
+		}
+		if err := removeFile(spin.root, spin.base); err != nil {
+			_ = removeFile(dpin.root, dpin.base)
 			return MoveResult{}, nil, v.fsError("remove moved note", p.src, err)
+		}
+		if err := spin.recheck(); err != nil {
+			// Put the source back, then take the copy away.
+			rb := createExclusive(spin.root, spin.base, []byte(p.original), p.mode)
+			if rb == nil {
+				rb = removeFile(dpin.root, dpin.base)
+			}
+			return MoveResult{}, nil, refused(err, rb)
 		}
 	}
 
@@ -633,17 +727,32 @@ func (v *Vault) writeLinker(r *os.Root, l plannedNote) error {
 	if err != nil {
 		return err
 	}
+	if err := v.checkWritableResolved(l.path, safe); err != nil {
+		return err
+	}
 	rel, err := v.rootRel(safe)
 	if err != nil {
 		return err
 	}
 	beforeWrite(rel)
-	if err := writeFileAtomic(r, rel, []byte(l.content)); err != nil {
+	if err := v.chainOutside(r, filepath.Dir(rel), l.path); err != nil {
+		return err
+	}
+	pin, err := v.pinParent(r, rel)
+	if err != nil {
+		return v.pinError("write note", l.path, err)
+	}
+	defer pin.Close()
+	prev, existed, kept := pin.prevContent()
+	if err := writeFileAtomic(pin.root, pin.base, []byte(l.content)); err != nil {
 		var ae *ArgError
 		if errors.As(err, &ae) {
 			return err
 		}
 		return v.fsError("write note", l.path, err)
+	}
+	if err := pin.recheck(); err != nil {
+		return refused(err, pin.rollbackWrite(prev, existed, kept))
 	}
 	return nil
 }
@@ -655,6 +764,9 @@ type mover struct {
 	warnings      []string
 	warned        map[string]bool
 	memo          map[targetKey]string // TargetFor results
+	// inbound is the set of notes with a link that resolved to src before
+	// the move (isCandidate fills it).
+	inbound map[string]bool
 }
 
 // targetKey is what links.TargetFor's result depends on: the linking note's
@@ -701,6 +813,9 @@ func (m *mover) isCandidate(n string, refs []links.Ref) bool {
 	cand := false
 	for _, ref := range refs {
 		intended, actual := m.targets(n, n, ref)
+		if intended == m.dst {
+			m.inbound[n] = true
+		}
 		switch {
 		case intended == actual:
 		case intended == "":

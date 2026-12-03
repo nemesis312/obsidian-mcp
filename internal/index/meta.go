@@ -13,11 +13,18 @@ import (
 )
 
 const (
-	summaryBytes  = 200
-	maxTitleBytes = 256 // Meta.Title
-	maxKeyBytes   = 128 // Meta.Project, Type and Status
-	maxAliases    = 100
-	maxAliasBytes = 256
+	summaryBytes = 200
+	// The caps below are at least the ones internal/memory writes with
+	// (MaxTitleBytes 300, MaxFieldBytes 200, MaxIDBytes 128), so a value the
+	// memory package accepted is never cut here and a lookup with the same
+	// text finds it. Raise them together.
+	maxTitleBytes = 300 // Meta.Title
+	maxKeyBytes   = 200 // Meta.Project, Type, Status and Outcome
+	maxIDBytes    = 128 // Meta.ID (a memory id is 1 to 128 bytes)
+	// maxCorrectionBytes caps Meta.Correction.
+	maxCorrectionBytes = 500
+	maxAliases         = 100
+	maxAliasBytes      = 256
 	// MaxReadBytes is the most the index reads of one note when its source is
 	// a BoundedSource. A longer note is indexed from its first MaxReadBytes
 	// and flagged Partial.
@@ -28,15 +35,26 @@ const (
 // is not kept: callers that need text read the file.
 type Meta struct {
 	// Title is the frontmatter title, else the first H1 outside code, else the
-	// file name without ".md", cleaned (see below) and cut to 256 bytes.
+	// file name without ".md", cleaned (see below) and cut to 300 bytes.
 	Title string
 	// Summary is the start of the body: the first 200 bytes of the text left
 	// once the frontmatter, the headings and the blank lines are skipped, cleaned.
 	Summary string
 	// Project, Type and Status are the frontmatter's values, cleaned and cut
-	// to 128 bytes. A string is trimmed; an integer, a float or a boolean is
-	// its text; a list, a map and null are empty.
+	// to 200 bytes. A string is trimmed; an integer, a float, a boolean or a
+	// timestamp is the text the YAML source writes (007 stays 007, 1e3 stays
+	// 1e3, 2026-12-01 stays 2026-12-01); a list, a map and null are empty.
 	Project, Type, Status string
+	// ID is the frontmatter "id" (a memory's identity), cleaned and cut to 128
+	// bytes. Outcome is the frontmatter "outcome" (useful, corrected,
+	// dead_end), cleaned and cut to 200 bytes. Correction is the frontmatter
+	// "correction", cleaned and cut to 500 bytes (the length of a lesson line).
+	// A number, a boolean or a date is its source text; a list, a map and null
+	// are empty, as for Project.
+	ID, Outcome, Correction string
+	// Memory is true when the note has both a project and a type: such a note
+	// is a memory wherever it is filed.
+	Memory bool
 	// Tags are the note's distinct tags, frontmatter first (markdown.NoteTags),
 	// at most markdown.MaxNoteTags of them and only those the vault-wide tag
 	// cap (MaxIndexedTags) still had room for. The slice is the caller's copy.
@@ -51,18 +69,23 @@ type Meta struct {
 	// MaxReadBytes, or a cap cut its text, its terms or its tags.
 	Partial bool
 	//
-	// "Cleaned" text (Title, Summary, Project, Type, Status) has every run of
-	// Unicode white space, including NBSP, U+0085, U+2028 and U+2029, turned
-	// into one space, and every control character (C0, DEL, C1, so the ESC
-	// byte of a terminal sequence), zero-width and bidi control (U+200B to
-	// U+200F, U+202A to U+202E, U+2060 to U+2064, U+2066 to U+2069, U+FEFF)
-	// and invalid UTF-8 removed, so a note cannot put escapes or hidden text
-	// in a result.
+	// "Cleaned" text (Title, Summary, Project, Type, Status, ID, Outcome,
+	// Correction) has every run of Unicode white space, including NBSP,
+	// U+0085, U+2028 and U+2029, turned into one space, and every control
+	// character (C0, DEL, C1, so the ESC byte of a terminal sequence), every
+	// Unicode format character (category Cf: zero-width, bidi, soft hyphen,
+	// U+FEFF), U+061C, U+180E and invalid UTF-8 removed, so a note cannot put
+	// escapes or hidden text in a result. This is the rule of internal/memory's
+	// cleanLine, so an identity it writes is the one the index reads.
 }
 
 // metaKeys holds the folded forms the filters compare, computed once.
 type metaKeys struct {
 	path, project, typ, status string
+	// id and outcome are the folded ID and Outcome. triple is project, type
+	// and title folded and joined, set only for a memory with no ID (the
+	// notes ByTriple finds).
+	id, outcome, triple string
 }
 
 // BoundedSource is a Source that can read the start of a note. The index uses
@@ -99,12 +122,17 @@ func prepare(p, content string, readPartial bool) *entry {
 	name := cleanText(fileTitle(p), maxTitleBytes)
 
 	m := Meta{
-		Project: fmString(fm, "project", maxKeyBytes),
-		Type:    fmString(fm, "type", maxKeyBytes),
-		Status:  fmString(fm, "status", maxKeyBytes),
+		Project: fmField(e, "project", maxKeyBytes),
+		Type:    fmField(e, "type", maxKeyBytes),
+		Status:  fmField(e, "status", maxKeyBytes),
 		Updated: parseUpdated(fm["updated"]),
+
+		ID:         fmField(e, "id", maxIDBytes),
+		Outcome:    fmField(e, "outcome", maxKeyBytes),
+		Correction: fmField(e, "correction", maxCorrectionBytes),
 	}
-	m.Title = fmString(fm, "title", maxTitleBytes)
+	m.Memory = m.Project != "" && m.Type != ""
+	m.Title = fmField(e, "title", maxTitleBytes)
 	if m.Title == "" {
 		m.Title = cleanText(firstH1(scan), maxTitleBytes)
 	}
@@ -133,6 +161,7 @@ func prepare(p, content string, readPartial bool) *entry {
 		prep.Partial = true
 	}
 	m.Partial = prep.Partial
+	e.fmSrc = nil // the YAML nodes are not kept
 	e.meta = m
 	e.keys = newMetaKeys(p, m)
 	e.prep = prep
@@ -140,7 +169,20 @@ func prepare(p, content string, readPartial bool) *entry {
 }
 
 func newMetaKeys(p string, m Meta) metaKeys {
-	return metaKeys{path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status)}
+	k := metaKeys{
+		path: markdown.Key(p), project: markdown.Key(m.Project), typ: markdown.Key(m.Type), status: markdown.Key(m.Status),
+		id: markdown.Key(m.ID), outcome: markdown.Key(m.Outcome),
+	}
+	if m.Memory && m.ID == "" {
+		k.triple = tripleKey(k.project, k.typ, markdown.Key(m.Title))
+	}
+	return k
+}
+
+// tripleKey joins a folded project, type and title. A NUL cannot occur in
+// them (cleanText drops control characters), so no two triples share a key.
+func tripleKey(project, typ, title string) string {
+	return project + "\x00" + typ + "\x00" + title
 }
 
 // fileTitle is the file name of p without a ".md" extension of any case.
@@ -150,6 +192,17 @@ func fileTitle(p string) string {
 		return b[:len(b)-3]
 	}
 	return b
+}
+
+// fmField returns the cleaned text of the note's frontmatter value of key, at
+// most max bytes. A scalar is read from the YAML source (so an unquoted
+// 2026-12-01, 007, 1e3, 0x1F or 12345678901234567890123 is exactly what was
+// written); anything the source cannot give falls back to fmString.
+func fmField(e *entry, key string, max int) string {
+	if t, ok := e.fmSrc.ScalarText(key); ok {
+		return cleanText(t, max)
+	}
+	return fmString(e.Frontmatter, key, max)
 }
 
 // fmString returns the cleaned text of key's value, at most max bytes: a
@@ -204,18 +257,15 @@ func cleanText(s string, max int) string {
 	return b.String()
 }
 
-// dropRune reports whether r is a control, zero-width or bidi control character.
+// dropRune reports whether r is a control or format character that never
+// belongs in a one-line field. It is internal/memory's dropRune: every control
+// and every Unicode Cf character (soft hyphen, zero-width, bidi, BOM), plus
+// U+061C and U+180E. White space is not dropped here; cleanText folds it.
 func dropRune(r rune) bool {
-	switch {
-	case unicode.IsSpace(r):
+	if unicode.IsSpace(r) {
 		return false
-	case unicode.IsControl(r):
-		return true
-	case r >= 0x200B && r <= 0x200F, r >= 0x202A && r <= 0x202E, r >= 0x2060 && r <= 0x2064,
-		r >= 0x2066 && r <= 0x2069, r == 0xFEFF, r == 0x061C, r == 0x180E:
-		return true
 	}
-	return false
+	return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == 0x061C || r == 0x180E
 }
 
 // aliasesOf returns the note's frontmatter aliases ("aliases" or "alias", a

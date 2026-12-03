@@ -187,6 +187,12 @@ type RenameFailure struct {
 type RenameResult struct {
 	Renamed []string        `json:"renamed"`
 	Failed  []RenameFailure `json:"failed"`
+	// SkippedReadOnly lists (at most MaxSkippedReadOnly, sorted) the notes
+	// inside a read-only folder that hold the tag and were left unchanged;
+	// SkippedReadOnlyTotal is the exact count. Both are empty when no
+	// read-only folder is set.
+	SkippedReadOnly      []string `json:"skipped_read_only,omitempty"`
+	SkippedReadOnlyTotal int      `json:"skipped_read_only_total,omitempty"`
 }
 
 // RenameTag is RenameTagContext without cancellation.
@@ -237,6 +243,11 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 
 	renamer := markdown.NewTagRenamer(oldTag, newTag) // compiled patterns are shared; built once per rename
 
+	var roM *ReadOnlyMatcher
+	if len(v.readOnly) > 0 {
+		roM = v.NewReadOnlyMatcher()
+	}
+	var skippedRO []string
 	var busy error // the first ErrBusy; no more locks are tried after it
 	for _, file := range files {
 		if err := ctx.Err(); err != nil {
@@ -255,6 +266,14 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: err.Error()})
 			continue
 		}
+		// A note inside a read-only folder is never written: it is counted
+		// when the rename would have changed it, and nothing else is said.
+		if roM != nil && roM.IsReadOnly(file) {
+			if changed {
+				skippedRO = append(skippedRO, file)
+			}
+			continue
+		}
 		if skipped != "" {
 			// The frontmatter is refused (as the index refuses it), so only the
 			// inline tags of the body are renamed. Say so, whatever else happens.
@@ -263,12 +282,23 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 		if !changed {
 			continue
 		}
+		// A symlink to a note inside a read-only folder is skipped too.
+		if roM != nil {
+			if err := v.checkWritableWith(roM, file); isReadOnlyRefusal(err) {
+				skippedRO = append(skippedRO, file)
+				continue
+			}
+		}
 
 		if busy != nil {
 			res.Failed = append(res.Failed, RenameFailure{Path: file, Error: busy.Error()})
 			continue
 		}
 		written, err := v.renameTagInNote(renamer, file)
+		if isReadOnlyRefusal(err) { // the writer's own check caught what the plan missed
+			skippedRO = append(skippedRO, file)
+			continue
+		}
 		if err != nil {
 			if errors.Is(err, ErrBusy) {
 				busy = err
@@ -282,6 +312,11 @@ func (v *Vault) RenameTagContext(ctx context.Context, oldTag, newTag string) (Re
 		}
 	}
 
+	if n := len(skippedRO); n > 0 {
+		sort.Strings(skippedRO)
+		res.SkippedReadOnly = skippedRO[:min(n, MaxSkippedReadOnly)]
+		res.SkippedReadOnlyTotal = n
+	}
 	return res, nil
 }
 
@@ -337,4 +372,11 @@ func (v *Vault) rejectAbsoluteTag(tag string) error {
 		return ErrAbsolutePath
 	}
 	return nil
+}
+
+// isReadOnlyRefusal reports whether err is the refusal of a write inside a
+// read-only folder.
+func isReadOnlyRefusal(err error) bool {
+	var pv *PathViolation
+	return errors.As(err, &pv) && pv.Code == CodePathReadOnly
 }

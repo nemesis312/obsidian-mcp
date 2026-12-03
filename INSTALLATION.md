@@ -261,8 +261,37 @@ This reads the vault path from the `OBSIDIAN_VAULT_PATH` environment variable so
 |---|---|---|
 | `--vault` | auto-detect | Absolute path to the Obsidian vault |
 | `--version` | off | Print the version and exit |
+| `--readonly-folders` | none | Comma-separated vault-relative folders that no write tool may change (up to 20). Environment variable: `OBSIDIAN_READONLY_FOLDERS` |
+| `--memory-root` | `memory` | Vault-relative folder where `save_memory` files notes. Environment variable: `OBSIDIAN_MEMORY_ROOT` |
 
 The server speaks MCP over stdio only.
+
+A flag wins over its environment variable. An empty flag counts as not given, so a launcher that always passes `--readonly-folders=` cannot switch off a protection set in the environment. The server refuses to start when a read-only folder is invalid (absolute, containing `..`, the vault root, `.git`, `.obsidian` or `.obsidian-mcp`), when more than 20 are given, or when a read-only folder contains the memory root or lies inside it. At startup it prints the folders to stderr, with a warning for each one that does not exist yet.
+
+Example: keep raw sources in `raw/` and `papers/` read-only, and file memories under `agent-memory`:
+
+```bash
+obsidian-mcp --vault "/path/to/your/vault" --readonly-folders "raw,papers" --memory-root "agent-memory"
+```
+
+The same settings in any MCP client configuration that takes `args` and `env`:
+
+```json
+{
+  "mcpServers": {
+    "obsidian": {
+      "command": "/usr/local/bin/obsidian-mcp",
+      "args": ["--vault", "/path/to/your/vault"],
+      "env": {
+        "OBSIDIAN_READONLY_FOLDERS": "raw,papers",
+        "OBSIDIAN_MEMORY_ROOT": "agent-memory"
+      }
+    }
+  }
+}
+```
+
+See [Read-only folders](README.md#read-only-folders) and [Memory](README.md#memory) in the README.
 
 ---
 
@@ -306,5 +335,6 @@ The server only reads and writes files inside the vault root. Paths that escape 
 - All file paths are validated against the vault root; `../` traversal and symlink escapes are rejected
 - `.obsidian/` and `.git/` are blocked
 - Write tools only operate on `.md` files
+- Folders set with `--readonly-folders` are refused by every write tool (see [SECURITY.md](SECURITY.md) for the limits)
 - The server does not execute any code from note contents
 - The server communicates over stdio only (no network listener)

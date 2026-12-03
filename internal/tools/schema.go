@@ -277,6 +277,8 @@ type toolDef struct {
 	destructive bool
 	hintText    string
 	hintNeeds   []string
+	ro          roMode
+	memory      bool
 }
 
 // hint sets what the over-cap message says when this tool has no parameter that
@@ -301,8 +303,41 @@ func newTool(name, desc string, ps []param) *toolDef {
 	return d
 }
 
+// memoryScope marks a tool that searches memory notes only. The mark is part
+// of its filter (args.Filter sets index.Filter.Memory) and of the fingerprint
+// of its cursors, so a cursor of a memory search is never valid for a search of
+// the whole vault, whatever the other arguments.
+func (d *toolDef) memoryScope() *toolDef {
+	d.memory = true
+	return d
+}
+
 // newReadTool declares a tool that only reads.
 func newReadTool(name, desc string, ps ...param) *toolDef { return newTool(name, desc, ps) }
+
+// How a write tool treats a path inside a read-only folder. Its description
+// ends with the sentence for its mode (mcpTool adds it, so a tool added later
+// has one): roRefuse is the default; a tool that skips or splits uses
+// readOnlyMode.
+type roMode int
+
+const (
+	roRefuse roMode = iota // the path is refused with nothing changed
+	roSkip                 // notes there are skipped and reported
+	roBoth                 // the target path is refused; linking notes there are skipped and reported
+)
+
+var readOnlyDesc = map[roMode]string{
+	roRefuse: "A path inside a read-only folder (set with --readonly-folders) is refused with nothing changed; get_vault_overview lists the read-only folders.",
+	roSkip:   "Notes inside a read-only folder (set with --readonly-folders) are never changed: they are skipped and reported, not refused; get_vault_overview lists the read-only folders.",
+	roBoth:   "A source or destination inside a read-only folder (set with --readonly-folders) is refused with nothing changed; notes there that link the moved note are skipped and reported; get_vault_overview lists the read-only folders.",
+}
+
+// readOnlyMode sets how this write tool treats read-only folders (see roMode).
+func (d *toolDef) readOnlyMode(m roMode) *toolDef {
+	d.ro = m
+	return d
+}
 
 // newWriteTool declares a tool that changes notes. destructive says it can
 // overwrite or delete existing content.
@@ -328,7 +363,11 @@ func (d *toolDef) inputSchema() mcp.ToolInputSchema {
 
 // mcpTool is the tool as listed to clients, with its annotations.
 func (d *toolDef) mcpTool() mcp.Tool {
-	t := mcp.Tool{Name: d.name, Description: d.desc, InputSchema: d.inputSchema()}
+	desc := d.desc
+	if d.writes {
+		desc += " " + readOnlyDesc[d.ro]
+	}
+	t := mcp.Tool{Name: d.name, Description: desc, InputSchema: d.inputSchema()}
 	if d.writes {
 		return writes(t, d.destructive)
 	}

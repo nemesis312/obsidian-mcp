@@ -75,14 +75,17 @@ var snippetReasons = map[string]string{
 	vault.ReasonDateOrder:    "no query words, so there is no passage to show; this is the start of the note",
 }
 
-func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
+// searchParams are the parameters of search_notes and search_memory.
+func searchParams() []param {
 	params := []param{
 		strParam("query", "Words to search for. Up to 16 distinct words and 512 bytes are used. Punctuation separates words; there are no operators, quotes or wildcards. Leave empty to list the notes that pass the filters, newest first."),
 		enumParam("match", "any ranks notes that contain at least one word; all keeps only notes that contain every word.", "any", "any", "all"),
 	}
 	params = append(params, filterParams("folder", "project", "type", "status", "tags", "since", "until")...)
-	params = append(params, limitParam(searchDefaultLimit, searchMaxLimit), cursorParam())
+	return append(params, limitParam(searchDefaultLimit, searchMaxLimit), cursorParam())
+}
 
+func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("search_notes",
 		"Search notes by keywords and return the best matches first, each with a short snippet. "+
 			"Returns at most 10 results by default and 50 at most (limit). "+
@@ -95,8 +98,15 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
-		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		searchParams()...,
+	).add(s, searchHandler(v, false))
+}
+
+// searchHandler is the handler of search_notes (memory false) and of
+// search_memory (memory true: the tool's filter holds only memory notes, and
+// no query and no filter lists the newest memories).
+func searchHandler(v *vault.Vault, memory bool) func(ctx context.Context, a *args) *mcp.CallToolResult {
+	return func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -106,10 +116,14 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 		}
 		f := a.Filter()
 		query := a.Str("query")
-		if query == "" && filterEmpty(f) {
+		if !memory && query == "" && filterEmpty(f) {
 			return errorResult("Give query (words to search for) or at least one filter: folder, project, type, status, tags, since or until.")
 		}
-		page, err := v.Search(ctx, vault.SearchRequest{
+		search := v.Search
+		if memory {
+			search = v.SearchMemory
+		}
+		page, err := search(ctx, vault.SearchRequest{
 			Query: query, All: a.Enum("match") == "all", Filter: f,
 			Limit: a.Int("limit"), Offset: cur.Off,
 		})
@@ -195,13 +209,10 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			Total: page.Total, Returned: len(hits), Limit: page.Limit, Results: hits,
 			Truncated: hasMore || page.PagingLimited, NextCursor: next0, Notes: n,
 		})
-	})
+	}
 }
 
-func filterEmpty(f index.Filter) bool {
-	return f.Folder == "" && f.Project == "" && f.Type == "" && f.Status == "" &&
-		len(f.Tags) == 0 && f.Since.IsZero() && f.Until.IsZero()
-}
+func filterEmpty(f index.Filter) bool { return f.IsZero() }
 
 func formatHit(c *clipper, h vault.SearchHitOut) searchHit {
 	path, tooLong := c.path(h.Path)
@@ -268,8 +279,26 @@ type overviewResponse struct {
 	Relations             []nameCountJSON `json:"relations"`
 	Projects              []nameCountJSON `json:"projects"`
 	Types                 []nameCountJSON `json:"types"`
-	Hints                 []string        `json:"hints"`
-	Notes                 Notes           `json:"notes"`
+	// ReadOnlyFolders are the vault-relative folders no write tool changes,
+	// as the server was set up with (--readonly-folders).
+	ReadOnlyFolders []string `json:"read_only_folders"`
+	// Memory counts the memory notes (a note with a project and a type) of the
+	// whole vault, and Conventions says where the agent guide is.
+	Memory      overviewMemory      `json:"memory"`
+	Conventions overviewConventions `json:"conventions"`
+	Hints       []string            `json:"hints"`
+	Notes       Notes               `json:"notes"`
+}
+
+type overviewMemory struct {
+	Notes    int `json:"notes"`
+	Projects int `json:"projects"`
+}
+
+type overviewConventions struct {
+	AgentsMDInVault bool   `json:"agents_md_in_vault"`
+	GuideTool       string `json:"guide_tool"`
+	ReadWith        string `json:"read_with"`
 }
 
 func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
@@ -281,13 +310,16 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			"plus lists of hubs (the notes with the most distinct neighbors), top tags, relations, projects and types. "+
 			"Each list holds 10 entries by default and 25 at most (top). "+
 			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
+			"read_only_folders lists the folders the write tools refuse to change (empty when none are set). "+
+			"memory counts the memory notes (notes with a project and a type) and their projects over the whole vault. "+
+			"conventions says whether the vault holds an AGENTS.md at its root (agents_md_in_vault) and how to read the agent guide: with get_note when the vault has the file, else with get_agent_guide. "+
 			"Call it first to learn what a vault holds and where to look. "+
 			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
 			"It reads no note files.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		f := a.Filter()
-		ov, err := v.Overview(f, a.Int("top"))
+		ov, extras, err := v.OverviewWithExtras(f, a.Int("top"))
 		if err != nil {
 			return toolError(v, err)
 		}
@@ -320,7 +352,28 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			}
 			return out
 		}
+		resp.Memory = overviewMemory{Notes: extras.MemoryNotes, Projects: extras.MemoryProjects}
+		resp.Conventions = overviewConventions{AgentsMDInVault: extras.AgentsMD, GuideTool: "get_agent_guide", ReadWith: "get_agent_guide"}
+		if extras.AgentsMD {
+			resp.Conventions.ReadWith = "get_note"
+		}
 		resp.Relations, resp.Projects, resp.Types = names(ov.Relations), names(ov.Projects), names(ov.Types)
+		// Folder names are paths (set at startup, up to 512 bytes each): they
+		// are kept whole up to maxPathBytes, within a budget.
+		var rc clipper
+		roAll, roLong := pathStrings(&rc, v.ReadOnlyFolders())
+		var roDropped int
+		resp.ReadOnlyFolders, roDropped = fitItems(roAll, overviewListBudget, nil)
+		if resp.ReadOnlyFolders == nil {
+			resp.ReadOnlyFolders = []string{}
+		}
+		if roDropped > 0 {
+			n.Addf("%d read-only folders are not listed in read_only_folders, to keep the response small.", roDropped)
+		}
+		if roLong > 0 {
+			n.Addf("%d read-only folder names are longer than %d bytes and are shown cut, ending in ….", roLong, maxPathBytes)
+		}
+		c.oddPath += rc.oddPath
 		c.addNotes(&n)
 		// Each list gets its own share of the budget, so the whole response
 		// stays far under the cap whatever the vault holds.

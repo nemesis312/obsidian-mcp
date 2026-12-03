@@ -92,7 +92,11 @@ func (v *Vault) addressForWrite(arg string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := v.resolveNote(rel); err != nil {
+	safe, err := v.resolveNote(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := v.checkWritableResolved(rel, safe); err != nil {
 		return "", err
 	}
 	return rel, nil
@@ -101,40 +105,64 @@ func (v *Vault) addressForWrite(arg string) (string, error) {
 // modifyNote is the guarded read-check-write cycle shared by the modifying
 // methods: it takes the write guard, re-reads rel from disk, compares its
 // version with expected (when not empty), and writes edit's result. The
-// guard is released before the index is updated.
+// guard is released before the index is updated. An edit that returns the
+// content it was given writes nothing.
 func (v *Vault) modifyNote(arg, rel, expected string, edit func(current string) (string, error)) (NoteSnapshot, error) {
-	snap, err := func() (NoteSnapshot, error) {
+	var snap NoteSnapshot
+	var unchanged bool
+	err := func() (err error) {
 		if writeLockHook != nil {
 			writeLockHook()
 		}
 		unlock, err := v.guard.lock()
 		if err != nil {
-			return NoteSnapshot{}, err
+			return err
 		}
 		defer unlock()
-		current, err := v.ReadNote(rel)
-		if err != nil {
-			return NoteSnapshot{}, notFoundAs(arg, err)
-		}
-		if expected != "" {
-			if cur := VersionOf([]byte(current)); cur != expected {
-				return NoteSnapshot{}, &ConflictError{Path: rel, Current: cur}
-			}
-		}
-		updated, err := edit(current)
-		if err != nil {
-			return NoteSnapshot{}, err
-		}
-		if err := v.writeNoteLocked(rel, updated); err != nil {
-			return NoteSnapshot{}, err
-		}
-		return snapshot(rel, updated), nil
+		snap, unchanged, err = v.modifyNoteLocked(arg, rel, expected, edit)
+		return err
 	}()
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
-	v.indexUpdate(rel)
+	if !unchanged {
+		v.indexUpdate(rel)
+	}
 	return snap, nil
+}
+
+// modifyNoteLocked is the read-check-write cycle of modifyNote for a caller
+// that already holds the write guard (SaveMemory): it re-reads rel, compares
+// its version with expected (when not empty) and writes edit's result.
+// unchanged reports that edit returned the content it was given, so nothing
+// was written. The caller updates the index after releasing the guard.
+func (v *Vault) modifyNoteLocked(arg, rel, expected string, edit func(current string) (string, error)) (snap NoteSnapshot, unchanged bool, err error) {
+	// The folder may have been retargeted while this call waited.
+	if err := v.checkWritable(rel); err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	current, err := v.ReadNote(rel)
+	if err != nil {
+		return NoteSnapshot{}, false, notFoundAs(arg, err)
+	}
+	if expected != "" {
+		if cur := VersionOf([]byte(current)); cur != expected {
+			return NoteSnapshot{}, false, &ConflictError{Path: rel, Current: cur}
+		}
+	}
+	updated, err := edit(current)
+	if err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	if updated == current {
+		// Nothing changed: no write, so the modification time and the
+		// version stay, and the index sees no event.
+		return snapshot(rel, current), true, nil
+	}
+	if err := v.writeNoteLocked(rel, updated); err != nil {
+		return NoteSnapshot{}, false, err
+	}
+	return snapshot(rel, updated), false, nil
 }
 
 // CreateNote creates a new note, failing if it already exists. Frontmatter
@@ -165,10 +193,17 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 	if !ok {
 		return NoteSnapshot{}, errInvalid
 	}
+	// Before anything is built or created: no directory is made for a
+	// refused note.
+	if err := v.checkWritable(out); err != nil {
+		return NoteSnapshot{}, err
+	}
 
 	if len(frontmatter) > 0 {
 		content, err = markdown.UpdateFrontmatter(content, frontmatter)
 		if err != nil {
+			// The note does not exist yet, so patch_note is no way out.
+			err = withAdvice(err, "Omit the frontmatter parameter, or fix the frontmatter at the top of content")
 			return NoteSnapshot{}, fmt.Errorf("failed to add frontmatter: %w", err)
 		}
 	}
@@ -186,38 +221,59 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 			return err
 		}
 		defer unlock()
-		// Resolve again under the guard: a symlinked folder may have been
-		// retargeted while this call waited.
-		safePath, err := v.resolveNote(norm)
-		if err != nil {
-			return err
-		}
-		target, err := v.rootRel(safePath)
-		if err != nil {
-			return err
-		}
-		beforeWrite(target)
-		r, err := v.openRoot()
-		if err != nil {
-			return v.fsError("create note", out, err)
-		}
-		defer r.Close()
-		if err := r.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-			return v.fsError("create directory for", out, err)
-		}
-		if err := createExclusive(r, target, []byte(content), defaultNoteMode); err != nil {
-			if errors.Is(err, errNoteExists) {
-				return err
-			}
-			return v.fsError("create note", out, err)
-		}
-		return nil
+		return v.createNoteLocked(norm, out, content)
 	}()
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
 	v.indexUpdate(out)
 	return snapshot(out, content), nil
+}
+
+// createNoteLocked publishes content as the new note norm (out is its
+// vault-relative "/" path) and fails with errNoteExists when it exists. The
+// caller holds the write guard and updates the index after releasing it.
+func (v *Vault) createNoteLocked(norm, out, content string) error {
+	// Resolve again under the guard: a symlinked folder may have been
+	// retargeted while this call waited.
+	safePath, err := v.resolveNote(norm)
+	if err != nil {
+		return err
+	}
+	if err := v.checkWritableResolved(out, safePath); err != nil {
+		return err
+	}
+	target, err := v.rootRel(safePath)
+	if err != nil {
+		return err
+	}
+	beforeWrite(target)
+	r, err := v.openRoot()
+	if err != nil {
+		return v.fsError("create note", out, err)
+	}
+	defer r.Close()
+	if err := v.chainOutside(r, filepath.Dir(target), out); err != nil {
+		return err
+	}
+	if err := r.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+		return v.fsError("create directory for", out, err)
+	}
+	pin, err := v.pinParent(r, target)
+	if err != nil {
+		return v.pinError("create note", out, err)
+	}
+	defer pin.Close()
+	if err := createExclusive(pin.root, pin.base, []byte(content), defaultNoteMode); err != nil {
+		if errors.Is(err, errNoteExists) {
+			return err
+		}
+		return v.fsError("create note", out, err)
+	}
+	if err := pin.recheck(); err != nil {
+		return refused(err, removeFile(pin.root, pin.base))
+	}
+	return nil
 }
 
 // AppendToNote appends content to the note arg addresses, after a newline
@@ -282,8 +338,19 @@ func (v *Vault) UpdateFrontmatter(arg string, updates map[string]any, expected s
 		}
 	}
 	return v.modifyNote(arg, rel, expected, func(current string) (string, error) {
-		return markdown.UpdateFrontmatter(current, updates)
+		out, err := markdown.UpdateFrontmatter(current, updates)
+		return out, withAdvice(err, "Edit the frontmatter with patch_note")
 	})
+}
+
+// withAdvice adds a way out to a refused frontmatter edit; any other error
+// is returned as it is.
+func withAdvice(err error, advice string) error {
+	var refused *markdown.EditRefusedError
+	if errors.As(err, &refused) {
+		return fmt.Errorf("%w. %s", err, advice)
+	}
+	return err
 }
 
 // DeleteNote deletes the note arg addresses and returns its path. expected
@@ -293,7 +360,11 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if _, err := v.resolveNote(rel); err != nil {
+	safe, err := v.resolveNote(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := v.checkWritableResolved(rel, safe); err != nil {
 		return "", err
 	}
 	if expected == "" {
@@ -311,6 +382,10 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 			return err
 		}
 		defer unlock()
+		// The folder may have been retargeted while this call waited.
+		if err := v.checkWritable(rel); err != nil {
+			return err
+		}
 		current, err := v.ReadNote(rel)
 		if err != nil {
 			return notFoundAs(arg, err)
@@ -325,6 +400,9 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 		if err != nil {
 			return err
 		}
+		if err := v.checkWritableResolved(rel, safePath); err != nil {
+			return err
+		}
 		target, err := v.rootRel(safePath)
 		if err != nil {
 			return err
@@ -335,8 +413,17 @@ func (v *Vault) DeleteNote(arg, expected string) (string, error) {
 			return v.fsError("delete note", rel, err)
 		}
 		defer r.Close()
-		if err := removeFile(r, target); err != nil {
+		pin, err := v.pinParent(r, target)
+		if err != nil {
+			return v.pinError("delete note", rel, err)
+		}
+		defer pin.Close()
+		if err := removeFile(pin.root, pin.base); err != nil {
 			return notFoundAs(arg, v.fsError("delete note", rel, err))
+		}
+		if err := pin.recheck(); err != nil {
+			// The note comes back with the bytes whose version was checked.
+			return refused(err, createExclusive(pin.root, pin.base, []byte(current), defaultNoteMode))
 		}
 		return nil
 	}()

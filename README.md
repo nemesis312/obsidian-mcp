@@ -8,7 +8,8 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **28 MCP Tools**: CRUD, ranked search, link-graph navigation and tags, every response bounded to 100 KB
+- **35 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
+- **Memory and wiki for any model**: `save_memory` keeps one note per decision, bug or wiki page, `get_session_context` summarizes a project, and read-only folders protect raw sources. No client or model is assumed
 
 ## Installation
 
@@ -58,6 +59,19 @@ If neither is set, the server falls back to Obsidian's own `obsidian.json`. With
 
 ```bash
 obsidian-mcp --version
+```
+
+### Memory and read-only folders
+
+Both settings are optional. A flag wins over its environment variable.
+
+| Flag | Environment variable | Default | Meaning |
+| --- | --- | --- | --- |
+| `--readonly-folders` | `OBSIDIAN_READONLY_FOLDERS` | none | Comma-separated vault-relative folders that no write tool may change, up to 20. See [Read-only folders](#read-only-folders). |
+| `--memory-root` | `OBSIDIAN_MEMORY_ROOT` | `memory` | Vault-relative folder where `save_memory` files notes. See [Memory](#memory). |
+
+```bash
+obsidian-mcp --vault="/path/to/your/vault" --readonly-folders="raw,papers" --memory-root="agent-memory"
 ```
 
 ### MCP Configuration
@@ -193,6 +207,18 @@ Every list result also carries `total` (the full count), `truncated`, and `next_
 
 See [Searching and the graph tools](#searching-and-the-graph-tools) for how they work and [Limits](#limits) for the size of every response.
 
+### Memory and Wiki Tools (7)
+
+29. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
+30. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
+31. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
+32. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
+33. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
+34. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
+35. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
+
+`save_memory` is marked destructive (`replace_body` can remove text); `materialize_lessons` is a write tool that is not; the other five are read-only. See [Memory](#memory), [LLM wiki](#llm-wiki) and [Read-only folders](#read-only-folders).
+
 ## Limits
 
 Every tool has a default limit and a hard cap, and no response passes 100 KB (102,400 bytes) on the wire, whatever the arguments or the vault. A value above its cap is lowered to the cap and the response says so in `notes`; it is never an error. A list that does not fit is cut, says so, and gives a `next_cursor` that continues exactly after the last item returned.
@@ -218,7 +244,13 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `get_note_metadata` | 50 outgoing links and 50 backlinks | exact totals in `outgoing_total` and `backlinks_total` |
 | `list_canvases` | `limit` 200 / 1,000 | `cursor` |
 | `get_canvas` | `limit` 100 nodes / 300; a node's text is cut at 500 characters | `cursor` |
-| `rename_tag`, `move_note` | each list of the report holds 100 entries | exact counts in the report |
+| `rename_tag`, `move_note` | each list of the report holds 100 entries (`skipped_read_only` too) | exact counts in the report |
+| `save_memory` | `content` 65,536 bytes; `tags` 20; `related`, `supersedes`, `derived_from` 50 each; `id` 128 bytes | none: the result is small |
+| `search_memory` | `limit` 10 / 50; at most the first 1,000 matches can be paged to | `cursor` |
+| `get_session_context` | `max_tokens` 4,000 / 16,000; a section always keeps its first item | none: `truncated` and `next` say what to call |
+| `materialize_lessons` | `max_lessons` 20 / 50; `dry_run` default `false` | none |
+| `list_stale_notes`, `list_uningested_sources` | `limit` 50 / 100 | `cursor`, `folder` (`list_stale_notes` also takes `project` and `type`) |
+| `get_agent_guide` | no parameters; about 10 KB of text | none |
 | `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
 
 Paging is the same everywhere: when `next_cursor` is present, call again with the same arguments and `cursor` set to it, unchanged; when it is absent, you have everything. A cursor works only for the request it was issued for, and a changed argument or a malformed cursor is an error that says to start again from the first page. Lists sorted by a key (orphans, links, files, tags, graph pages, unresolved targets) page by that key, so a note added or removed between pages never shifts a page; ranked results page by offset, and the response says when the vault changed in between.
@@ -266,6 +298,120 @@ relations:
 - Targets resolve like every other link, so name-only, path-qualified, aliased and unresolved targets behave alike. A typed edge to a missing note is an unresolved link and shows in `list_unresolved_links`.
 - A body link and a typed link to the same note are two edges. The pairs of linked notes are the same as without relations, so `get_backlinks`, orphans and the graph agree with Obsidian. `move_note` rewrites links inside `relations` like any other.
 - Edges in the results carry a `relation` field, omitted for plain links. `get_neighbors`, `get_backlinks`, `get_outgoing_links`, `find_path` and `query_graph` take `relation` to follow one kind only.
+
+## Memory
+
+`save_memory` stores what an agent should remember as one Markdown note per memory. The notes are ordinary notes: you can read, link and edit them in Obsidian, and everything the server knows about them (identity, lessons, stale and un-ingested lists) is rebuilt from the files.
+
+**Layout.** `<memory root>/<project>/<type>/<YYYY-MM-DD>-<slug>.md`. The root is `memory` unless `--memory-root` says otherwise. The slug comes from the title and keeps Unicode letters. The wiki types (`source`, `entity`, `concept`, `synthesis`) have no date in the name, because they are updated in place. The caller sends `project` and `title`, never a path or a date. `type` is `decision`, `session`, `bug`, `note`, `lesson` or one of the wiki types; another text is accepted and kept, with a note in the result.
+
+**Identity.** A memory is found by its frontmatter `id` when `save_memory` gets one, else by `project` and `title`. The type is not part of the identity: a title is unique within a project, and saving a different type under an existing title is refused (give the page a distinct title or an `id`). The path is never part of the identity, so renaming or moving the file does not break it. Saving again with the same identity updates the same note and never makes a copy, even when two server processes save at the same moment. Changing the `type` or `project` of an existing memory is refused.
+
+**Additive updates.** On an existing memory, `content` is added as a dated entry under a `## Updates` heading; the old text stays. `tags` and `relations` are added to the existing ones. Every other field you send (`status`, `outcome`, `correction`) replaces its old value, and fields you leave out stay. Sending `content` that repeats the latest entry reports `unchanged` and writes nothing, so a retry is safe. To rewrite or remove text, send `replace_body` with the whole new `content` and `expected_version`; without `expected_version` the call is refused with nothing changed. A new bug starts `open` and everything else `active`.
+
+**Links.** `related`, `supersedes` and `derived_from` take the file name of a note or its vault path (`memory/app/decision/old.md` or `old`), not a title. `related` is written as links under a `## Related` heading and `derived_from` as a "Derived from" line. A name that matches no note is kept as written (an unresolved link) and the result says so in `notes`. The result of `save_memory` has `link`, a wikilink ready to paste (for example `[[2026-12-01-acme-corp]]`): link a memory by its file name, never by its title, and never inside backticks or a code fence, where a link does not count.
+
+**Supersedes.** `supersedes` marks each target memory `status: superseded` in the same call and changes nothing else in it. The new note is written first, so repeating the call finishes a marking that was interrupted. A target that matches no memory, or more than one, is listed in `not_superseded` with the reason. Superseded memories stay searchable, with their status shown.
+
+**Lessons.** A lesson is a memory with `outcome: corrected` or `outcome: dead_end`; `correction` holds the text of the lesson. `get_session_context` shows the current ones. `materialize_lessons` writes them, newest first, 20 by default and at most 50, between the lines `<!-- obsidian-mcp:lessons:start -->` and `<!-- obsidian-mcp:lessons:end -->` of `<memory root>/<project>/lessons.md`. It creates the file, replaces the block, or appends the block when the file has no markers. Every byte outside the markers is kept. A file whose markers are unbalanced, repeated or inside a code fence is refused with nothing changed. Running it again with nothing new reports `unchanged`, and `dry_run` shows the block without writing. `lessons.md` has no `type`, so it is not a memory.
+
+Only notes under the memory root count as memory for lessons and for the `open_bugs`, `active_decisions` and `lessons` sections of the session context. A note elsewhere in the vault (for example a clip in a read-only `raw/` folder) with the same frontmatter is not a lesson, so text from outside the memory root never reaches `lessons.md`. `search_memory` and `hubs` still see those notes.
+
+**Session context.** `get_session_context` returns, in this order, `open_bugs`, `active_decisions`, `lessons` and `hubs`, each with its items, the `total` that belong in it and how many were `omitted`. Resolved and superseded memories are left out unless `include_closed` is true. With no project, or one that has no memories, it lists the projects with their counts. `search_memory` looks only at notes that have both a `project` and a `type`, so `index.md`, `log.md`, `lessons.md` and ordinary notes are never returned.
+
+```json
+{
+  "name": "save_memory",
+  "arguments": {
+    "project": "billing-api",
+    "type": "decision",
+    "title": "Use idempotency keys",
+    "content": "Every POST carries an Idempotency-Key header.",
+    "tags": ["api", "payments"],
+    "supersedes": ["2026-03-02-retry-blindly"]
+  }
+}
+```
+
+Result (trimmed):
+
+```json
+{
+  "success": true,
+  "action": "created",
+  "id": "billing-api-use-idempotency-keys",
+  "path": "memory/billing-api/decision/2026-12-01-use-idempotency-keys.md",
+  "link": "[[2026-12-01-use-idempotency-keys]]",
+  "version": "sha256:...",
+  "superseded": [],
+  "not_superseded": [{"path": "2026-03-02-retry-blindly", "reason": "..."}]
+}
+```
+
+The server never writes an `AGENTS.md`. `get_agent_guide` returns the built-in guide ([`internal/guide/agents_template.md`](internal/guide/agents_template.md)) with this server's memory root and read-only folders filled in. `get_vault_overview` has a `conventions` object: `agents_md_in_vault` says whether the vault root holds its own `AGENTS.md`, and `read_with` is `get_note` when it does (read that file; it wins where it differs) and `get_agent_guide` when it does not. The server also sends a short `instructions` text in the initialize response. It names the loop (`get_session_context` before a task, `save_memory` after it) and points to the guide. Not every client shows it, so nothing depends on it.
+
+## LLM wiki
+
+The wiki workflow is built from the same tools; only the two lint lists are wiki-specific.
+
+- **Layers.** Raw sources are files in a read-only folder, by convention `raw/<project>/`. Wiki pages are memories of type `source` (a summary of one raw source, with `derived_from` set to the raw file), `entity`, `concept` or `synthesis`, written with `save_memory`. A wiki is one project; a topic wiki uses the topic as its `project`.
+- **`index.md` and `log.md`.** Each project may have `<memory root>/<project>/index.md` (one `##` heading per category, one `- [[page]] - summary` line per page) and `log.md` (append only, one `## [YYYY-MM-DD] ingest | Title` entry per ingest, query or lint). They are conventions that the agent keeps with `create_note`, `edit_section` and `append_to_note`. The server does not create, update or check them. They have no `type`, so they are not memories. The exact formats are in the guide.
+- **Ingest, query, lint.** Ingest: read the source, save a `source` page, then save or update the entity and concept pages it mentions, and add lines to `index.md` and `log.md`. Query: read `index.md` (or use `search_memory` on a large wiki), answer with citations, and file the answer as a `synthesis` page if it is worth keeping. Lint: run the checks below, fix what can be fixed and log the pass. The step-by-step version is in `get_agent_guide`.
+
+Lint checks, one tool each. The checks that need meaning (contradictions, claims a newer source replaced, gaps) stay with the model, because the server cannot judge them.
+
+| Check | Tool | Notes |
+| --- | --- | --- |
+| Notes with no links in or out | `get_orphaned_notes` | takes `folder`; `index.md` and `log.md` may show up |
+| Names that are linked but have no page | `list_unresolved_links` | takes `folder` |
+| Notes not updated for a long time | `list_stale_notes` | age only; the date is `updated` from the frontmatter, else the file time; the default cutoff is the start of the UTC day 90 days ago and `before` sets another; notes in read-only folders are left out |
+| Raw files no note has used | `list_uningested_sources` | looks only in the read-only folders; a file is un-ingested when no note outside them links to it (a link, an embed, a markdown link or a relation such as `derived_from` counts; a link from a note inside a read-only folder does not) |
+
+`list_uningested_sources` lists files that are not notes too (`kind` is `file`). This server reads notes only, so read a PDF or an image with your own file access.
+
+```json
+{
+  "name": "list_uningested_sources",
+  "arguments": {
+    "folder": "raw/demo",
+    "limit": 20
+  }
+}
+```
+
+## Read-only folders
+
+Read-only folders keep raw sources out of reach of every write tool. The setting is off by default: with no folder set, nothing described here applies.
+
+- **Setting.** `--readonly-folders` or `OBSIDIAN_READONLY_FOLDERS`, comma separated, vault-relative, up to 20 (see [Memory and read-only folders](#memory-and-read-only-folders)). A subfolder of a read-only folder is read-only too. An absolute path, `..`, the vault root, a protected folder (`.git`, `.obsidian`, `.obsidian-mcp`) or an entry with `:` or a trailing dot or space makes the server refuse to start. A folder that does not exist yet is accepted, with a warning on stderr, and is protected once it exists.
+- **Matching.** A path is inside a read-only folder when the file system says so: each existing ancestor directory of the path is compared by identity with the folder, so case and Unicode folding, 8.3 short names and symlinks or junctions to the folder do not get around it. For a folder that does not exist yet, the names are compared after case and Unicode folding, which can match too much on a case-sensitive file system. That is the safe side.
+- **Refused.** Every write tool, with nothing changed: `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section`, `move_note` (the source and the destination), `save_memory` and `materialize_lessons`. The refusal has the code `path_read_only`, names the vault-relative path and the folder, and is given even for a write that would change nothing. The memory root cannot be, contain or lie inside a read-only folder: the server refuses to start with that setting.
+- **Reported, not refused.** `move_note` leaves a read-only note that links to the moved note unchanged and lists it in `skipped_read_only` (at most 100, with an exact `skipped_read_only_total`), in a dry run too. `rename_tag` skips read-only notes that hold the tag and lists them the same way. A `supersedes` target inside a read-only folder is listed in `not_superseded`.
+- **Still allowed.** Reading. Notes in a read-only folder are indexed, searchable and can be linked to. `get_vault_overview` lists the folders in `read_only_folders`.
+
+The setting protects notes from this server, not from other programs; see [SECURITY.md](SECURITY.md) for what it does not detect.
+
+## Frontmatter edits
+
+`update_frontmatter`, and `create_note` when `content` already has frontmatter and `frontmatter` is sent, change only the keys the call names.
+
+- **Kept.** Every other key keeps its position, comments, quoting and block or flow style, so a diff shows only the touched keys. A `null` value deletes a key. New keys go after the last existing key, in name order.
+- **No change, no write.** An update whose result is the same bytes (values already there, `null` for a key that is not there) writes nothing: the modification time, the version and the index stay as they were. The same holds for any other edit that produces the same text.
+- **Refused, with nothing written.** A frontmatter that is a flow mapping at the root (`{a: 1}`), a list or a plain value; more than one YAML document; a key that is an alias, a key that other keys refer to by alias, and deleting a key that comes from a merge key (`<<`); a key written as an explicit `? key`; a value with a line that is just `---`; and a frontmatter with line-break characters the editor cannot follow (NEL, U+2028, U+2029, a lone CR). For an existing note the message names `patch_note` as the way out. The phase 2 parser limits still apply.
+
+## Breaking changes in phase 5
+
+Tool names that already existed do not change.
+
+1. `update_frontmatter` and `create_note` with `frontmatter` no longer re-encode the whole frontmatter. Before, the keys were sorted and comments dropped on every call; now untouched keys are left as written and new keys go after the existing ones, in name order. A frontmatter that is a flow mapping or a list is refused (it was rewritten before), and so are the other cases under [Frontmatter edits](#frontmatter-edits).
+2. A write that changes nothing no longer rewrites the file. `update_frontmatter` with values already there, `append_to_note` with empty `content`, and a `patch_note` or `edit_section` that gives the same text leave the modification time and the version unchanged and are not an index event. The result is still `success` with the current `version`.
+3. Frontmatter that ends in a block scalar (`key: |` or `key: >` as the last key) is now read with its final newline: `"a\nb\n"`, not `"a\nb"`. This matches what the editor reads.
+4. When read-only folders are set, every write tool is refused inside them with `path_read_only`, and `move_note` and `rename_tag` reports gain `skipped_read_only` and `skipped_read_only_total`. With no folder set (the default) nothing changes.
+5. `get_vault_overview` gains `read_only_folders`, `memory` (`notes` and `projects`) and `conventions` (additive).
+6. The server sends `instructions` in the initialize response (additive).
+7. New flags and variables: `--readonly-folders` / `OBSIDIAN_READONLY_FOLDERS` and `--memory-root` / `OBSIDIAN_MEMORY_ROOT`.
+8. Seven new tools, 28 to 35: `save_memory`, `search_memory`, `get_session_context`, `materialize_lessons`, `list_stale_notes`, `list_uningested_sources` and `get_agent_guide`.
+9. The descriptions of `create_note` and `update_frontmatter` changed to say what 1 and 2 say. A client that caches descriptions should refresh them.
 
 ## Breaking changes in phase 4
 
@@ -315,6 +461,35 @@ The index skips hidden files and folders (`.obsidian`, `.git`), subfolders it la
       "date": "2026-04-17",
       "tags": ["meeting", "project"]
     }
+  }
+}
+```
+
+### Get a project's session context
+
+```json
+{
+  "name": "get_session_context",
+  "arguments": {
+    "project": "billing-api",
+    "max_tokens": 2000
+  }
+}
+```
+
+### Save a lesson
+
+```json
+{
+  "name": "save_memory",
+  "arguments": {
+    "project": "billing-api",
+    "type": "bug",
+    "title": "Webhook retries doubled invoices",
+    "content": "Retries ran without an idempotency key.",
+    "status": "resolved",
+    "outcome": "corrected",
+    "correction": "Send an Idempotency-Key header on every retried POST."
   }
 }
 ```
@@ -372,6 +547,9 @@ obsidian-mcp/
     │   ├── query.go     # Search, neighbors, paths, overview and list queries, one refresh per call
     │   ├── graphquery.go # query_graph: seeds, expansion, token budget
     │   ├── mentions.go  # Unlinked mentions of a note
+    │   ├── readonly.go  # Read-only folders and the write check
+    │   ├── memory_save.go, memory_read.go, memory_lessons.go # save_memory, session context, lessons.md block
+    │   ├── wiki_lists.go # Stale notes and un-ingested sources
     │   └── tags.go      # Tag queries and rename
     ├── links/           # Link extraction and resolution (no I/O)
     │   ├── extract.go   # Wikilinks, embeds, markdown links
@@ -389,10 +567,13 @@ obsidian-mcp/
     │   └── testdata/    # Fixture vaults (link resolution, typed relations)
     ├── markdown/        # Markdown parsing
     │   ├── frontmatter.go # YAML frontmatter
+    │   ├── frontmatter_edit.go # Edit only the touched keys
     │   ├── relations.go   # Typed relations
     │   ├── codemask.go    # Masks fenced and inline code
     │   ├── tags.go        # #tag parsing
     │   └── canvas.go      # Canvas JSON
+    ├── memory/          # Memory rules (no I/O): schema, identity, layout, merge, updates, lessons, markers
+    ├── guide/           # Embedded agent guide (agents_template.md), its renderer and the server instructions
     ├── testvault/       # Deterministic 10,000-note and adversarial vaults for tests and benchmarks
     └── tools/           # MCP tool handlers
         ├── respond.go, params.go, cursor.go, schema.go # Response guard, arguments, cursors, tool declarations
@@ -401,7 +582,10 @@ obsidian-mcp/
         ├── graph_tools.go
         ├── tag_tools.go
         ├── agent_tools.go       # search_notes, get_vault_overview
-        └── agent_graph_tools.go # query_graph, get_neighbors, find_path
+        ├── agent_graph_tools.go # query_graph, get_neighbors, find_path
+        ├── memory_tools.go      # save_memory, search_memory, get_session_context, materialize_lessons
+        ├── wiki_tools.go        # list_stale_notes, list_uningested_sources
+        └── guide_tools.go       # get_agent_guide
 ```
 
 ## Concurrency
@@ -410,6 +594,7 @@ Several obsidian-mcp processes can serve the same vault at once, for example one
 
 - **One writer at a time per vault.** Every write takes the vault's write lock first: an in-process lock plus an OS advisory lock (`flock` on Unix, `LockFileEx` on Windows) on `.obsidian-mcp/write.lock`. `rename_tag` takes it once per note it changes; if the lock stays busy, it stops waiting after the first timeout and reports the remaining notes that have the tag as failed.
 - **Fresh reads under the lock.** While holding the lock, a write reads the note from disk, applies its change and writes the result atomically (temporary file, then rename). It never writes back a copy read earlier, so two processes appending to the same note keep both lines.
+- **Memory saves are one step.** `save_memory` looks the memory up and writes it under the same hold of the lock, so two processes saving the same memory make one note and one `created`, and the marking of `supersedes` targets happens in the same hold.
 - **Versions guard destructive edits.** `patch_note` and `delete_note` need the `expected_version` from `get_note`. If another process changed the note in between, the call is refused with the current version; read the note again and retry. Additive writes (`create_note`, `append_to_note`, `update_frontmatter`) need no version and apply only their own change.
 - **Exclusive create.** When two processes create the same path, one succeeds and the other gets `already exists`.
 - **Bounded wait.** A write waits up to 5 seconds for the lock, then fails with `vault is busy: another obsidian-mcp process is writing; retry`.
@@ -428,6 +613,7 @@ Limits:
 - **Protected directories**: `.git/`, `.obsidian/` and `.obsidian-mcp/` are blocked at any depth: no tool lists, reads or writes them. Spellings Windows treats as the same folder are blocked too: a name with trailing dots or spaces (`.git.`) on every OS, as is the 8.3 short name of a protected folder (`GIT~1`, `OBSIDI~1`), and on Windows any path segment that contains `:` or ends in a dot or space; other names with `~` and a digit, such as `draft~2.md`, work.
 - **Lock directory**: the server creates `.obsidian-mcp/write.lock` in the vault on the first write (see [Concurrency](#concurrency)). It is created through the vault root, so a symlink or junction at `.obsidian-mcp` cannot redirect it outside the vault; if `.obsidian-mcp` is not a real directory, or `write.lock` is not a regular file (a symlink included), writes are refused. The folder is created with mode `0700` and the lock file with `0600`, so other users on the machine cannot open the lock and block writes; a folder created by an earlier version keeps its mode. The lock file is never listed as a note. Add `.obsidian-mcp/` to `.gitignore` if the vault is a git repository.
 - **Lock behavior**: the lock is advisory and serializes obsidian-mcp writers only; a write waits at most 5 seconds for it. It does not protect against other programs, and it is not reliable on NFS or SMB shares.
+- **Read-only folders**: when set, one check that every write passes refuses paths inside them, by file system identity and not by name only. Writes go through the parent folder opened as an `os.Root` and are checked again after the write. See [Read-only folders](#read-only-folders) and [SECURITY.md](SECURITY.md) for the limits.
 - **Markdown-only writes**: `create_note`, `append_to_note`, `edit_section`, `patch_note`, `update_frontmatter`, `move_note` and `delete_note` only operate on `.md` files.
 - **Writes go through `os.Root`**: every write, including each file `move_note` rewrites, is done through a Go `os.Root` opened on the vault, so a path or symlink cannot make a write land outside it.
 - **Move destinations**: `move_note` validates the destination before any write and again under the write lock, never overwrites a file, and refuses a symlinked source and a destination whose folders include a symlink. Known residual: a local process that replaces a vault folder with a relative symlink into `.obsidian` between that last check and the write can still redirect the moved note there; the write stays inside the vault.

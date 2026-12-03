@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/internal/markdown"
 	"github.com/nemesis312/obsidian-mcp/internal/search"
 )
 
@@ -752,4 +754,76 @@ func (v *Vault) HasNote(path string) bool {
 	}
 	_, ok := ix.Canonical(path)
 	return ok
+}
+
+// OverviewExtras are the counts of get_vault_overview that the generic index
+// overview does not hold: the memory notes (a note with a project and a type),
+// and whether an AGENTS.md note sits at the vault root.
+type OverviewExtras struct {
+	MemoryNotes, MemoryProjects int
+	AgentsMD                    bool
+}
+
+// OverviewWithExtras is Overview plus OverviewExtras, from ONE stat walk.
+// The extras cover the whole vault, whatever f is.
+func (v *Vault) OverviewWithExtras(f index.Filter, top int) (index.Overview, OverviewExtras, error) {
+	scope, err := scopeOf(f)
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	mem, err := scopeOf(index.Filter{Memory: true})
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	ix, err := v.freshIndex()
+	if err != nil {
+		return index.Overview{}, OverviewExtras{}, err
+	}
+	ov := ix.Overview(index.OverviewOptions{Scope: scope, Top: top})
+	paths, total := ix.ListNotes(mem, false, 0, 1<<30)
+	ex := OverviewExtras{MemoryNotes: total}
+	projects := map[string]struct{}{}
+	for _, p := range paths {
+		if m, _, ok := ix.NoteMeta(p); ok {
+			projects[markdown.Key(index.CleanProject(m.Project))] = struct{}{}
+		}
+	}
+	ex.MemoryProjects = len(projects)
+	ex.AgentsMD = v.agentsMDPath(ix) != ""
+	return ov, ex, nil
+}
+
+// agentsMDPath returns the vault path of the AGENTS.md note at the vault root
+// (as the file system spells it: a lowercase agents.md is found too), or ""
+// when there is none that get_note can read. Not readable: a file that is not
+// a regular file inside the vault (a symlink to a file outside it), and one
+// over MaxNoteBytes.
+func (v *Vault) agentsMDPath(ix *index.Index) string {
+	canon, ok := ix.Canonical("AGENTS.md")
+	if !ok || strings.Contains(canon, "/") {
+		return ""
+	}
+	if _, _, err := v.ReadNoteHead(canon, 1); err != nil {
+		return ""
+	}
+	safe, err := v.security.ValidatePath(canon)
+	if err != nil {
+		return ""
+	}
+	if info, err := os.Stat(safe); err != nil || info.Size() > MaxNoteBytes {
+		return ""
+	}
+	return canon
+}
+
+// AgentsMDAtRoot returns the path of the AGENTS.md note at the vault root that
+// get_note can read, or "" when there is none. get_agent_guide and
+// get_vault_overview both use it, so they always agree on how to read the
+// guide.
+func (v *Vault) AgentsMDAtRoot() (string, error) {
+	ix, err := v.freshIndex()
+	if err != nil {
+		return "", err
+	}
+	return v.agentsMDPath(ix), nil
 }

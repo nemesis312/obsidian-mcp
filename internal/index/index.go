@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -101,7 +102,14 @@ type entry struct {
 	// refsCut is true when the note had more than MaxNoteRefs distinct links;
 	// the rest are not indexed and the note is flagged Partial.
 	refsCut bool
-	stat    FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
+	// fmSrc is the parsed frontmatter, kept from parse to prepare so the
+	// metadata reads scalars as written; prepare clears it.
+	fmSrc *markdown.Frontmatter
+	// amb holds, for every ambiguous ref of the note, the candidates of its
+	// resolution (at most maxAmbCandidates, in tie-break order). See
+	// LinkedFromOutside.
+	amb  [][]string
+	stat FileStat // zero when the note was unreadable, or after an Update with no NoteStatter: the next stat walk re-reads it
 	// mtime is the file modification time seen when the note was read, even for
 	// an unreadable note. It is the note's date when its frontmatter has none.
 	mtime time.Time
@@ -125,9 +133,23 @@ type Index struct {
 
 	mu       sync.RWMutex
 	notes    map[string]*entry
-	atts     map[string]struct{}
+	atts     map[string]attInfo
 	resolver *links.Resolver
 	in       map[string][]Edge // note path -> edges pointing to it, self-links included
+	// inAtt maps a file path (an attachment, or a note reached only through
+	// an ambiguous link) to the notes that link it, so "is this file linked
+	// from outside a folder" is a lookup. It is built on first use after the
+	// index changes (see linkedBy), not by every Update, so a write costs
+	// nothing for it. inAttMu guards inAtt and inAttOK, which readers
+	// holding only ix.mu.RLock may fill.
+	inAttMu sync.Mutex
+	inAtt   map[string][]string
+	inAttOK bool
+	// byID maps a folded Meta.ID to the sorted paths of the notes that carry
+	// it; byTriple maps a tripleKey to the sorted paths of the memories with
+	// no id and that project, type and title. Both change only under ix.mu,
+	// in setLocked and dropLocked, so they always describe ix.notes.
+	byID, byTriple map[string][]string
 	// sorted holds every note path in byte order. It changes with the set of
 	// paths, in reindex, so a page of notes is a binary search, not a sort.
 	sorted []string
@@ -164,6 +186,14 @@ const MaxIndexedTags = 20_000
 // and the vault-wide re-resolve to a fixed cost per note.
 const MaxNoteRefs = 10_000
 
+// attInfo is what the index keeps of an attachment: the size and modification
+// time the stat walk saw, so FilesIn can show them and a changed file is
+// noticed without another walk.
+type attInfo struct {
+	size int64
+	mod  time.Time
+}
+
 // tagSet is the notes that hold one tag. name is the one string the index
 // shares among every note's Meta.Tags.
 type tagSet struct {
@@ -177,9 +207,11 @@ func Build(src Source) (*Index, error) {
 	ix := &Index{
 		src:      src,
 		notes:    map[string]*entry{},
-		atts:     map[string]struct{}{},
+		atts:     map[string]attInfo{},
 		resolver: links.NewResolver(nil, nil),
 		in:       map[string][]Edge{},
+		byID:     map[string][]string{},
+		byTriple: map[string][]string{},
 		written:  map[string]uint64{},
 		gen:      uint64(time.Now().UnixNano()),
 		corpus:   search.NewCorpus(search.Limits{}),
@@ -272,13 +304,19 @@ func (ix *Index) Refresh() error {
 			deleted = append(deleted, p)
 		}
 	}
-	attsChanged := len(attStats) != len(ix.atts)
-	if !attsChanged {
-		for _, s := range attStats {
-			if _, ok := ix.atts[s.Path]; !ok {
-				attsChanged = true
-				break
-			}
+	// attsSetChanged: an attachment appeared or went. attsChanged: that, or
+	// one's size or time moved (the paths are the same, so the links need no
+	// new resolving, but FilesIn serves the new numbers).
+	attsSetChanged := len(attStats) != len(ix.atts)
+	attsChanged := attsSetChanged
+	for _, s := range attStats {
+		old, ok := ix.atts[s.Path]
+		if !ok {
+			attsSetChanged, attsChanged = true, true
+			break
+		}
+		if old.size != s.Size || !old.mod.Equal(s.ModTime) {
+			attsChanged = true
 		}
 	}
 	ix.mu.RUnlock()
@@ -287,7 +325,7 @@ func (ix *Index) Refresh() error {
 		for i := range toRead {
 			toRead[i].entry, toRead[i].err = ix.readPrepared(toRead[i].path)
 		}
-		ix.apply(snap, toRead, deleted, attsChanged, attStats)
+		ix.apply(snap, toRead, deleted, attsChanged, attsSetChanged, attStats)
 	}
 
 	ix.mu.Lock()
@@ -303,7 +341,7 @@ func (ix *Index) Refresh() error {
 	return nil
 }
 
-func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsChanged bool, attStats []FileStat) {
+func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsChanged, attsSetChanged bool, attStats []FileStat) {
 	ix.mu.Lock()
 	defer ix.mu.Unlock()
 	pathsChanged := false
@@ -350,11 +388,13 @@ func (ix *Index) apply(snap uint64, toRead []readResult, deleted []string, attsC
 		}
 	}
 	if attsChanged {
-		ix.atts = make(map[string]struct{}, len(attStats))
+		ix.atts = make(map[string]attInfo, len(attStats))
 		for _, s := range attStats {
-			ix.atts[s.Path] = struct{}{}
+			ix.atts[s.Path] = attInfo{size: s.Size, mod: s.ModTime}
 		}
-		pathsChanged = true
+		if attsSetChanged {
+			pathsChanged = true
+		}
 		ix.gen++
 	}
 	ix.reindex(pathsChanged, changed)
@@ -457,8 +497,10 @@ func (ix *Index) Remove(path string) {
 func (ix *Index) setLocked(p string, e *entry) {
 	if old, ok := ix.notes[p]; ok {
 		ix.untagLocked(p, old)
+		ix.unidentifyLocked(p, old)
 	}
 	ix.notes[p] = e
+	ix.identifyLocked(p, e)
 	kept := e.meta.Tags[:0]
 	for _, t := range e.meta.Tags {
 		ts := ix.tagIdx[t]
@@ -483,9 +525,52 @@ func (ix *Index) setLocked(p string, e *entry) {
 func (ix *Index) dropLocked(p string) {
 	if old, ok := ix.notes[p]; ok {
 		ix.untagLocked(p, old)
+		ix.unidentifyLocked(p, old)
 	}
 	delete(ix.notes, p)
 	ix.corpus.Delete(p)
+}
+
+// identifyLocked adds the note at p to the identity maps. ix.mu must be held
+// for writing.
+func (ix *Index) identifyLocked(p string, e *entry) {
+	if e.keys.id != "" {
+		ix.byID[e.keys.id] = insertSorted(ix.byID[e.keys.id], p)
+	}
+	if e.keys.triple != "" {
+		ix.byTriple[e.keys.triple] = insertSorted(ix.byTriple[e.keys.triple], p)
+	}
+}
+
+// unidentifyLocked is the inverse of identifyLocked for the entry old.
+func (ix *Index) unidentifyLocked(p string, old *entry) {
+	removeKeyed(ix.byID, old.keys.id, p)
+	removeKeyed(ix.byTriple, old.keys.triple, p)
+}
+
+// insertSorted returns list, sorted, with p in it once.
+func insertSorted(list []string, p string) []string {
+	i, found := slices.BinarySearch(list, p)
+	if found {
+		return list
+	}
+	return slices.Insert(list, i, p)
+}
+
+// removeKeyed removes p from m[key], and the key when it empties.
+func removeKeyed(m map[string][]string, key, p string) {
+	if key == "" {
+		return
+	}
+	list := m[key]
+	if i, found := slices.BinarySearch(list, p); found {
+		list = slices.Delete(list, i, i+1)
+	}
+	if len(list) == 0 {
+		delete(m, key)
+		return
+	}
+	m[key] = list
 }
 
 func (ix *Index) untagLocked(p string, old *entry) {
@@ -706,6 +791,46 @@ func (ix *Index) reindex(pathsChanged bool, changed []*entry) {
 		sortEdges(list)
 	}
 	ix.in = in
+	ix.inAttMu.Lock()
+	ix.inAtt, ix.inAttOK = nil, false
+	ix.inAttMu.Unlock()
+}
+
+// maxAmbCandidates is the most candidates kept of one ambiguous link. Real
+// ambiguities have two or three; the cap bounds a hostile vault (one basename
+// in thousands of folders) to a fixed cost per link.
+const maxAmbCandidates = 64
+
+// linkedBy returns inAtt, building it first when the index changed since it
+// was last built. The caller holds ix.mu (read or write), so ix.notes does not
+// change while it is built. For every note and every edge to an attachment it
+// lists the note; for every ambiguous link it lists the note under every
+// candidate, not only the tie-break winner the edge points to: a file that an
+// ambiguous embed may mean counts as linked, because calling a linked file
+// un-ingested is worse than missing an un-ingested one. The ambiguous
+// candidates of notes are only here, not in ix.in, so Backlinks and the graph
+// still show the edges Outgoing shows. The result must not be changed.
+func (ix *Index) linkedBy() map[string][]string {
+	ix.inAttMu.Lock()
+	defer ix.inAttMu.Unlock()
+	if ix.inAttOK {
+		return ix.inAtt
+	}
+	m := make(map[string][]string)
+	for _, e := range ix.notes {
+		for _, edge := range e.Out {
+			if edge.ToKind == NodeAttachment {
+				m[edge.To] = append(m[edge.To], e.Path)
+			}
+		}
+		for _, cands := range e.amb {
+			for _, c := range cands {
+				m[c] = append(m[c], e.Path)
+			}
+		}
+	}
+	ix.inAtt, ix.inAttOK = m, true
+	return m
 }
 
 type edgeKey struct {
@@ -740,6 +865,9 @@ type memoVal struct {
 	toKind    NodeKind
 	to        string
 	ambiguous bool
+	// cands are the candidates of an ambiguous resolution, at most
+	// maxAmbCandidates. Shared by every ref that hits the memo; never changed.
+	cands []string
 }
 
 // resolveMemo caches resolutions for one resolver, so a target shared by many
@@ -765,6 +893,9 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 		v.toKind, v.to = NodeNote, res.Path
 	}
 	v.ambiguous = res.Status == links.Ambiguous
+	if v.ambiguous {
+		v.cands = res.Candidates[:min(len(res.Candidates), maxAmbCandidates)]
+	}
 	if ref.Target != "" {
 		memo[k] = v
 	}
@@ -777,6 +908,7 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 // it, so the set of (From, To) pairs is the one plain links alone give.
 func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 	out := []Edge{}
+	e.amb = nil
 	seen := map[edgeKey]bool{}
 	var typed map[edgeKey]bool
 	for _, r := range e.refs {
@@ -796,6 +928,9 @@ func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 		v := ix.resolveRef(e.Path, r.Ref, memo)
 		if v.toKind == NodeGhost && v.to == "" {
 			continue // "[[/]]", "[[./]]": names no file
+		}
+		if v.ambiguous {
+			e.amb = append(e.amb, v.cands)
 		}
 		if r.rel == "" && r.fmOnly && typed[edgeKey{v.toKind, v.to, ""}] {
 			continue
@@ -858,6 +993,7 @@ func parse(path, content string) *entry {
 		if fm, _, err := markdown.ParseFrontmatter(content); err == nil {
 			if fm != nil {
 				e.Frontmatter = fm.Data
+				e.fmSrc = fm
 			}
 			rels, _, _ := markdown.ParseRelations(content)
 			typed := map[typedKey]bool{}
@@ -937,6 +1073,26 @@ func (ix *Index) Address(target string) links.Resolution {
 		return links.Resolution{Status: links.Ambiguous, Candidates: cands}
 	}
 	return links.Resolution{Status: links.Resolved, Path: res.Path}
+}
+
+// AddressAny is Address that also finds a file that is not a note: a name or
+// path that matches an attachment (a PDF, an image) comes back Resolved with
+// Attachment true. Address reports those as unresolved because a note tool
+// cannot use them; a caller that only needs to know whether a link target
+// exists uses this one.
+func (ix *Index) AddressAny(target string) links.Resolution {
+	if strings.TrimSpace(target) == "" {
+		return links.Resolution{Status: links.Unresolved}
+	}
+	ix.mu.RLock()
+	res := ix.resolver.Resolve(addressSource, links.Ref{Kind: links.KindWikilink, Target: target})
+	ix.mu.RUnlock()
+	if res.Status == links.Ambiguous {
+		cands := append([]string(nil), res.Candidates...)
+		sort.Strings(cands)
+		return links.Resolution{Status: links.Ambiguous, Candidates: cands}
+	}
+	return res
 }
 
 // NotePaths returns every indexed note path, sorted, without refreshing.

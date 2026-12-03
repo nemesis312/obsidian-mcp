@@ -30,6 +30,11 @@ var defaultBudgetBytes = map[string]int{
 	"get_linked_mentions": 4 << 10, "search_vault": 4 << 10, "list_vault_files": 10 << 10,
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
+	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
+	"search_memory": 8 << 10, "get_session_context": 18 << 10,
+	// The guide is a fixed text of about 12 KB of text; on the wire it is
+	// escaped twice, and it must stay well under half the hard cap.
+	"get_agent_guide": 40 << 10,
 }
 
 // leaks returns what no response may contain: the vault root in any spelling,
@@ -105,7 +110,11 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_note_metadata", args: map[string]any{"path": hub}},
 		{tool: "list_canvases", args: map[string]any{}},
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
+		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
+		{tool: "list_uningested_sources", args: map[string]any{}},
+		{tool: "get_agent_guide", args: map[string]any{}},
 	}
+	calls10k = append(calls10k, capMemoryCalls...)
 	callsAdv := []capCall{
 		{tool: "search_notes", args: map[string]any{"query": "spoke see hubnote"}},
 		{tool: "search_notes", args: map[string]any{"query": "distinct tokens tk1"}},
@@ -131,7 +140,11 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_note_metadata", args: map[string]any{"path": "adv-links/links.md"}},
 		{tool: "list_canvases", args: map[string]any{}},
 		{tool: "get_canvas", args: map[string]any{"path": "zz-cap/big.canvas"}},
+		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
+		{tool: "list_uningested_sources", args: map[string]any{}},
+		{tool: "get_agent_guide", args: map[string]any{}},
 	}
+	callsAdv = append(callsAdv, capMemoryAdvCalls...)
 
 	covered := map[string]bool{}
 	run := func(t *testing.T, e *env, vaultName string, calls []capCall) {
@@ -225,10 +238,11 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		}
 		check(ew, "rename_tag", map[string]any{"old_tag": renamed, "new_tag": renamed + "-renamed"})
 		check(ew, "delete_note", map[string]any{"path": scratch, "expected_version": ew.versionOf(scratch)})
+		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 28 {
-		t.Errorf("%d tools registered, want 28: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != 35 {
+		t.Errorf("%d tools registered, want 35: %v", len(f), f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {
@@ -297,19 +311,28 @@ func TestRepeatedPagingIsStable(t *testing.T) {
 		big       bool // run on the 10,000-note vault: the 1,500-note one has too few items for a second page
 		// each returns the identity of one item of the page.
 		id func(raw json.RawMessage) string
+		// mk, when set, builds the vault of this case (a tool that needs a
+		// setting the shared vaults do not have).
+		mk func(t *testing.T) *env
 	}{
-		{"search_notes", "results", map[string]any{"query": "the"}, 120, false, itemPath},
-		{"get_neighbors", "neighbors", map[string]any{"path": hub, "depth": 2}, 400, false, itemPath},
-		{"get_orphaned_notes", "orphans", map[string]any{}, 100, true, strID},
-		{"list_unresolved_links", "unresolved", map[string]any{}, 600, true, nil},
-		{"get_link_graph", "nodes", map[string]any{}, 150, false, noteNodeID},
-		{"list_vault_files", "files", map[string]any{}, 100, false, strID},
+		{"search_notes", "results", map[string]any{"query": "the"}, 120, false, itemPath, nil},
+		{"get_neighbors", "neighbors", map[string]any{"path": hub, "depth": 2}, 400, false, itemPath, nil},
+		{"get_orphaned_notes", "orphans", map[string]any{}, 100, true, strID, nil},
+		{"list_unresolved_links", "unresolved", map[string]any{}, 600, true, nil, nil},
+		{"get_link_graph", "nodes", map[string]any{}, 150, false, noteNodeID, nil},
+		{"list_vault_files", "files", map[string]any{}, 100, false, strID, nil},
+		{"search_memory", "results", map[string]any{"query": "token memory decision"}, 400, false, itemPath, nil},
+		{"list_stale_notes", "items", map[string]any{"before": "2999-01-01"}, 100, false, itemPath, nil},
+		{"list_uningested_sources", "items", map[string]any{}, 20, false, itemPath, uningestedVault},
 	}
 	for _, c := range cases {
 		t.Run(c.tool, func(t *testing.T) {
 			e := e
 			if c.big {
 				e = shared10kEnv(t)
+			}
+			if c.mk != nil {
+				e = c.mk(t)
 			}
 			seen := map[string]int{}
 			args := map[string]any{}
@@ -368,6 +391,18 @@ func TestRepeatedPagingIsStable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// uningestedVault is a vault with a read-only folder holding 230 files that no
+// note links, so list_uningested_sources pages three times at its default
+// limit.
+func uningestedVault(t *testing.T) *env {
+	t.Helper()
+	e := newROEnv(t, []string{"raw"})
+	for i := 0; i < 230; i++ {
+		e.write(fmt.Sprintf("raw/bulk/f%03d.pdf", i), "x")
+	}
+	return e
 }
 
 // noteNodeID is the id of a get_link_graph node that is a note. Ghosts and
