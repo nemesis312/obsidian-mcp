@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/nemesis312/obsidian-mcp/internal/index"
 	"github.com/nemesis312/obsidian-mcp/internal/links"
 )
 
@@ -34,7 +35,7 @@ func (e *AmbiguousNoteError) Error() string {
 		more = fmt.Sprintf(", … (%d more)", len(shown)-maxListedCandidates)
 		shown = shown[:maxListedCandidates]
 	}
-	return fmt.Sprintf("ambiguous note name %q: matches %s%s; pass one of these paths", e.Arg, strings.Join(shown, ", "), more)
+	return fmt.Sprintf("ambiguous note name %s: matches %s%s; pass one of these paths", quoted(e.Arg), strings.Join(errTexts(shown), ", "), more)
 }
 
 const (
@@ -89,8 +90,14 @@ func (v *Vault) relArg(arg string) (string, error) {
 // in hidden folders stay addressable by path. Otherwise arg is resolved as a
 // [[arg]] link written at the vault root, against a refreshed link index:
 // several matches give an *AmbiguousNoteError, none a "note not found"
-// error with suggestions. A protected path gives its path_violation error.
-func (v *Vault) AddressNote(arg string) (string, error) {
+// error with suggestions. A protected path gives a *PathViolation (CodePathProtected).
+// The name lookup refreshes the index (one stat walk); a call that has
+// refreshed already uses addressNote with refresh false, so it walks once.
+func (v *Vault) AddressNote(arg string) (string, error) { return v.addressNote(arg, true) }
+
+// addressNote is AddressNote. With refresh false it trusts the index as it is
+// (the caller refreshed it for this call) and never stat-walks.
+func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
 	rel, err := v.relArg(arg)
 	if err != nil {
 		return "", err
@@ -108,16 +115,18 @@ func (v *Vault) AddressNote(arg string) (string, error) {
 				}
 			}
 		case !errors.Is(err, errOutside) && !errors.Is(err, errInvalid):
-			return "", err // protected directory
+			return "", err // protected folder
 		}
 		// Outside or invalid: like any unknown name, "note not found".
 	}
 
-	ix, err := v.linkIndex()
-	if err != nil {
-		return "", err
+	var ix *index.Index
+	if refresh {
+		ix, err = v.freshIndex()
+	} else {
+		ix, err = v.linkIndex()
 	}
-	if err := ix.Refresh(); err != nil {
+	if err != nil {
 		return "", err
 	}
 	target := rel

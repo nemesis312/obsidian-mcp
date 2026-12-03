@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -66,8 +67,8 @@ func TestValidatePath_TraversalAttempt(t *testing.T) {
 		if err == nil {
 			t.Fatalf("Expected error for traversal %q", p)
 		}
-		if !strings.Contains(err.Error(), "path_violation") {
-			t.Errorf("Expected path_violation error for %q, got %v", p, err)
+		if violationCode(err) == "" {
+			t.Errorf("Expected a PathViolation for %q, got %v", p, err)
 		}
 	}
 }
@@ -103,8 +104,8 @@ func TestValidatePath_ProtectedSegments(t *testing.T) {
 			t.Errorf("%q should be blocked", p)
 			continue
 		}
-		if !strings.Contains(err.Error(), "protected directory") {
-			t.Errorf("%q: expected protected directory error, got %v", p, err)
+		if violationCode(err) != CodePathProtected {
+			t.Errorf("%q: expected a protected-folder PathViolation, got %v", p, err)
 		}
 	}
 
@@ -127,8 +128,8 @@ func TestValidatePath_AbsoluteProtected(t *testing.T) {
 	root := tempRoot(t)
 	sec := NewSecurityLayer(root)
 	_, err := sec.ValidatePath(filepath.Join(root, ".obsidian", "config.json"))
-	if err == nil || !strings.Contains(err.Error(), "protected directory") {
-		t.Fatalf("expected protected directory error, got %v", err)
+	if violationCode(err) != CodePathProtected {
+		t.Fatalf("expected a protected-folder PathViolation, got %v", err)
 	}
 }
 
@@ -142,11 +143,11 @@ func TestValidatePath_DirSymlinkEscape(t *testing.T) {
 	sec := NewSecurityLayer(root)
 
 	// existing file through the dir symlink
-	if _, err := sec.ValidatePath("link/secret.md"); err == nil || !strings.Contains(err.Error(), "path_violation") {
+	if _, err := sec.ValidatePath("link/secret.md"); violationCode(err) == "" {
 		t.Fatalf("expected path_violation, got %v", err)
 	}
 	// not-yet-existing file (create) through the dir symlink
-	if _, err := sec.ValidatePath("link/new/created.md"); err == nil || !strings.Contains(err.Error(), "path_violation") {
+	if _, err := sec.ValidatePath("link/new/created.md"); violationCode(err) == "" {
 		t.Fatalf("expected path_violation for create, got %v", err)
 	}
 }
@@ -161,7 +162,7 @@ func TestValidatePath_FileSymlinkEscape(t *testing.T) {
 	mustSymlink(t, secret, filepath.Join(root, "evil.md"))
 	sec := NewSecurityLayer(root)
 
-	if _, err := sec.ValidatePath("evil.md"); err == nil || !strings.Contains(err.Error(), "path_violation") {
+	if _, err := sec.ValidatePath("evil.md"); violationCode(err) == "" {
 		t.Fatalf("expected path_violation, got %v", err)
 	}
 }
@@ -208,8 +209,8 @@ func TestValidatePath_SymlinkIntoProtectedDir(t *testing.T) {
 	}
 	mustSymlink(t, filepath.Join(root, ".obsidian"), filepath.Join(root, "cfg"))
 	sec := NewSecurityLayer(root)
-	if _, err := sec.ValidatePath("cfg/app.json"); err == nil || !strings.Contains(err.Error(), "protected directory") {
-		t.Fatalf("expected protected directory error, got %v", err)
+	if _, err := sec.ValidatePath("cfg/app.json"); violationCode(err) != CodePathProtected {
+		t.Fatalf("expected a protected-folder PathViolation, got %v", err)
 	}
 }
 
@@ -326,7 +327,7 @@ func TestValidatePath_WindowsUnsafeSegments(t *testing.T) {
 	}
 	sec := NewSecurityLayer(tempRoot(t))
 	for _, p := range []string{`.obsidian-mcp.\x.md`, `.git.\x.md`, `.obsidian \x.md`, `.git::$INDEX_ALLOCATION\x.md`, `OBSIDI~1\x.md`, `GIT~1\x.md`, `a.md:s`} {
-		if _, err := sec.ValidatePath(p); err == nil || !strings.Contains(err.Error(), "path_violation") {
+		if _, err := sec.ValidatePath(p); violationCode(err) == "" {
 			t.Errorf("%q: err = %v, want path_violation", p, err)
 		}
 	}
@@ -348,8 +349,17 @@ func TestValidatePath_TildeDigitNameAllowed(t *testing.T) {
 func TestValidatePath_ProtectedShortNameEveryOS(t *testing.T) {
 	sec := NewSecurityLayer(tempRoot(t))
 	for _, p := range []string{filepath.Join("OBSIDI~1", "x.md"), filepath.Join("GIT~1", "x.md"), filepath.Join("sub", ".obsidi~2", "x.md")} {
-		if _, err := sec.ValidatePath(p); err == nil || !strings.Contains(err.Error(), "path_violation") {
+		if _, err := sec.ValidatePath(p); violationCode(err) == "" {
 			t.Errorf("%q: err = %v, want path_violation", p, err)
 		}
 	}
+}
+
+// violationCode returns the code of the PathViolation in err, or "".
+func violationCode(err error) string {
+	var pv *PathViolation
+	if errors.As(err, &pv) {
+		return pv.Code
+	}
+	return ""
 }

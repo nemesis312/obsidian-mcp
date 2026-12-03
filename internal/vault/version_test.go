@@ -462,3 +462,27 @@ func TestDeleteNoteThroughSymlinkDeletesTarget(t *testing.T) {
 		t.Errorf("link n.md was removed or replaced: %v", err)
 	}
 }
+
+// update_frontmatter on a note that starts with a BOM keeps it, once.
+func TestUpdateFrontmatterKeepsBOM(t *testing.T) {
+	const bom = "\ufeff"
+	v := newTestVault(t)
+	writeRaw(t, v, "A.md", bom+"---\ntitle: T\n---\nBody\n")
+	writeRaw(t, v, "B.md", bom+"Body only\n")
+	for _, name := range []string{"A.md", "B.md"} {
+		if _, err := v.UpdateFrontmatter(name, map[string]any{"status": "done"}, ""); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		got, err := v.ReadNote(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(got, bom+"---\n") || strings.Count(got, bom) != 1 || !strings.Contains(got, "status: done") {
+			t.Errorf("%s = %q, want one leading BOM and the update", name, got)
+		}
+	}
+	fm, err := v.GetFrontmatter("A.md")
+	if err != nil || fm["title"] != "T" || fm["status"] != "done" {
+		t.Errorf("GetFrontmatter = %v, %v", fm, err)
+	}
+}

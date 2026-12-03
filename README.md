@@ -8,7 +8,7 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **22 MCP Tools**: Complete CRUD operations + graph navigation
+- **28 MCP Tools**: CRUD, ranked search, link-graph navigation and tags, every response bounded to 100 KB
 
 ## Installation
 
@@ -99,11 +99,11 @@ Error messages that changed: `append_to_note`, `patch_note`, `update_frontmatter
 
 ### Read Tools (5)
 
-1. **list_vault_files** - List all markdown files
-2. **get_note** - Read note content with its path and version
-3. **search_vault** - Search for notes containing query
+1. **list_vault_files** - List markdown files, optionally in a folder, one page at a time
+2. **get_note** - Read note content with its path and version; a large note comes in parts
+3. **search_vault** - Search for notes containing query (ranked; use `search_notes` for snippets and filters)
 4. **get_frontmatter** - Extract YAML frontmatter
-5. **get_note_metadata** - Get frontmatter, links, and backlinks
+5. **get_note_metadata** - Get frontmatter, links, and backlinks (up to 50 of each, with exact totals)
 
 ### Write Tools (7)
 
@@ -156,10 +156,10 @@ A ghost link (one that resolved to nothing) that starts resolving because of the
 ### Graph/Link Tools (5)
 
 13. **get_backlinks** - Find notes linking to target
-14. **get_outgoing_links** - Get all links from note: wikilinks, embeds and markdown links
+14. **get_outgoing_links** - Get the links from a note: wikilinks, embeds and markdown links
 15. **get_orphaned_notes** - Find notes with no incoming or outgoing links
-16. **get_linked_mentions** - Find notes mentioning target name
-17. **get_link_graph** - Build full vault link graph
+16. **get_linked_mentions** - Find notes that say the target's name without linking it
+17. **get_link_graph** - Page through the vault link graph
 
 Links are resolved the way Obsidian does it; see [How links are resolved](#how-links-are-resolved). Paths in results are vault-relative and use `/` on every OS.
 
@@ -170,15 +170,118 @@ Links are resolved the way Obsidian does it; see [How links are resolved](#how-l
 | `get_orphaned_notes` | `{"orphans": ["lonely.md"], "count": 1}`. Sorted. |
 | `get_link_graph` | `{"nodes": [{"id": "a.md", "kind": "note"}], "edges": [{"from": "a.md", "to": "b.md", "to_kind": "note", "kind": "wikilink", "ambiguous": false}], "node_count": 1, "edge_count": 1}`. |
 
+Every list result also carries `total` (the full count), `truncated`, and `next_cursor` when there is more; `count` is the number returned. `get_backlinks`, `get_outgoing_links` and `get_neighbors` take an optional `relation` (see [Typed relations](#typed-relations)), and every edge has a `relation` field when it is typed.
+
 `kind` is `wikilink`, `embed` or `markdown`. `to_kind` is `note`, `attachment` or `ghost`. A ghost is a link whose target does not exist; its `to` is the normalized target text, lowercase and NFC-normalized (see rule 8). `ambiguous` is `true` in two cases only: several files share the name or path suffix the target was matched on, and the one reported was picked by the tie-break rules; or the matched path has duplicates that differ only in case. An exact path is not ambiguous: `[[Peer]]` with both `Peer.md` and `md/Peer.md` in the vault goes to `Peer.md` with `ambiguous` set to `false`. The graph has a node for every note, every linked attachment and every ghost, sorted by kind and then id; edges are sorted by `from`, `to_kind` and `to`.
 
 ### Tag/Canvas Tools (5)
 
-18. **list_all_tags** - List all unique tags
+18. **list_all_tags** - List the tags with their counts, sorted
 19. **get_notes_by_tag** - Find notes with specific tag
 20. **rename_tag** - Rename tag across all notes
-21. **list_canvases** - List all canvas files
-22. **get_canvas** - Read canvas file content
+21. **list_canvases** - List canvas files
+22. **get_canvas** - Read canvas file content, a page of nodes at a time
+
+### Search and Graph Tools (6)
+
+23. **search_notes** - Ranked keyword search with snippets and filters
+24. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
+25. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
+26. **get_neighbors** - List the notes around one note, nearest first
+27. **find_path** - Find the shortest chain of links between two notes
+28. **list_unresolved_links** - List link targets that have no note, with the notes that link them
+
+See [Searching and the graph tools](#searching-and-the-graph-tools) for how they work and [Limits](#limits) for the size of every response.
+
+## Limits
+
+Every tool has a default limit and a hard cap, and no response passes 100 KB (102,400 bytes) on the wire, whatever the arguments or the vault. A value above its cap is lowered to the cap and the response says so in `notes`; it is never an error. A list that does not fit is cut, says so, and gives a `next_cursor` that continues exactly after the last item returned.
+
+| Tool | Default / hard cap | Paging |
+| --- | --- | --- |
+| `search_notes` | `limit` 10 / 50 | `cursor`; at most the first 1,000 matches can be paged to |
+| `query_graph` | `max_tokens` 2,000 / 8,000 (at least 100); `depth` 2 / 3; `fanout` 20 / 50; at most 20 `seeds`; at most 2,000 notes visited | none: raise `max_tokens`, lower `depth` or narrow `seeds` |
+| `get_neighbors` | `limit` 50 / 200; `depth` 1 / 3; at most 10,000 notes visited | `cursor` |
+| `find_path` | `max_depth` 6 / 10; at most 20,000 notes visited | one path |
+| `get_vault_overview` | `top` 10 / 25; about 6 KB | none |
+| `list_unresolved_links` | `limit` 50 / 100 | `cursor`, `folder` |
+| `get_orphaned_notes` | `limit` 100 / 500 | `cursor`, `folder` |
+| `get_backlinks`, `get_outgoing_links` | `limit` 100 / 500 | `cursor` |
+| `get_link_graph` | `limit` 100 notes / 500 | `cursor`, `folder` |
+| `get_linked_mentions` | `limit` 20 / 100; at most 400 candidate notes scanned per call | `cursor` |
+| `search_vault` | `limit` 50 / 200 | `cursor` |
+| `list_vault_files` | `limit` 200 / 1,000 | `cursor`, `folder` |
+| `list_all_tags` | `limit` 200 / 1,000 | `cursor` |
+| `get_notes_by_tag` | `limit` 100 / 500 | `cursor` |
+| `get_note` | `max_bytes` 65,536 / 90,000 | `offset` and `next_offset` |
+| `get_frontmatter` | refuses frontmatter over 90,000 bytes | use `get_note` |
+| `get_note_metadata` | 50 outgoing links and 50 backlinks | exact totals in `outgoing_total` and `backlinks_total` |
+| `list_canvases` | `limit` 200 / 1,000 | `cursor` |
+| `get_canvas` | `limit` 100 nodes / 300; a node's text is cut at 500 characters | `cursor` |
+| `rename_tag`, `move_note` | each list of the report holds 100 entries | exact counts in the report |
+| `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
+
+Paging is the same everywhere: when `next_cursor` is present, call again with the same arguments and `cursor` set to it, unchanged; when it is absent, you have everything. A cursor works only for the request it was issued for, and a changed argument or a malformed cursor is an error that says to start again from the first page. Lists sorted by a key (orphans, links, files, tags, graph pages, unresolved targets) page by that key, so a note added or removed between pages never shifts a page; ranked results page by offset, and the response says when the vault changed in between.
+
+## Searching and the graph tools
+
+### Search
+
+`search_notes` ranks notes with BM25 over the title and aliases (weight 5), tags (3), headings (2) and body (1). Words are matched whole, ignoring case and accents: `apagon` finds `apagón`, and `año` is read as `ano`. Letters that do not decompose (`ß`, `ł`, `ø`) stay as written. There is no stemming and there are no stop words: try another word form or fewer words when nothing is found, and a word found in most notes weighs almost nothing. A query holds up to 16 distinct words and 512 bytes; punctuation separates words, and there are no operators, quotes or wildcards. `match` is `any` (default, the scores are summed) or `all` (every word must be there).
+
+Filters combine with AND: `folder`, `project`, `type`, `status`, `tags` (a tag also matches its child tags), `since` and `until` (a date as `YYYY-MM-DD` or RFC 3339, compared with the frontmatter `updated`, else the file's modification time). With an empty `query` and a filter, the filtered notes come back newest first. Each result has `path`, `title`, `score`, `matched_in` (the fields where the words were found), `snippet` (matches wrapped in `**`), `snippet_from` (`body`, or `summary` when the words matched only the title, tags or headings), `tags`, `project`, `type`, `status` and `updated`. The note body is not kept in memory: a snippet re-reads the first 256 KiB of the note, and at most `limit` notes are read per call.
+
+`search_vault` keeps its name and keys and runs on the same engine (see the breaking changes below).
+
+### query_graph
+
+`query_graph` answers a question with a connected set of notes in one call. It takes `seeds` (note paths or names, at most 20) or a `query` (the 5 best matches become the seeds; `folder`, `project`, `type` and `tags` only choose them), follows links in both directions to `depth`, expands each note to at most `fanout` neighbors (chosen by query score, then by links in, then by path) and returns the notes best first, trimmed to `max_tokens`. Only links are followed unless `include_tags` is true, which also hops between notes that share a tag held by at most 25 notes. `relation` limits the walk to links with that relation.
+
+- Each node has `path`, `title`, `depth` (hops from a seed), `score`, `why` (one sentence that says why the note is in the answer: `seed: matched the query in title and body`, `links out from <note>`, `linked from <note>`, `shares tag #jwt with <note>`), `via` (the note it was reached from), `relation` (`links_to` for a plain link), `snippet`, `more` (neighbors left out by `fanout`) and `tags`. `edges` lists the links between the returned notes.
+- `estimated_tokens` is the cost of the whole response, notes included, and never passes `max_tokens` with one exception: when `max_tokens` is too small for the notes about your arguments and the first seed, those are returned anyway, `over_budget` is true and a note says which `max_tokens` to send. An ASCII byte counts a quarter of a token and any other character one, so 8,000 tokens are at most 32 KB.
+- `truncated` is true when anything was left out: by the token budget, by `fanout`, or by a walk limit (`visit_capped`, `scan_capped`). `omitted_nodes` counts the notes cut, and `notes` says in plain words what was cut and what to do next. A walk limit cannot be lifted by raising `max_tokens`.
+- `seed_problems` lists seeds that were not used and why: `not_found`, `ambiguous` (with the candidates), `unresolved_link_target`, `attachment`, `duplicate`, `invalid` or `empty`. An item of `seeds` may be up to 1,024 bytes; a longer item refuses the call.
+
+`get_neighbors` lists one note's neighbors by depth, then path, with `direction` `out`, `in` or `both`, and pages with `cursor`. `find_path` returns one shortest path (`found`, `length`, `path`, `steps`, each with its `relation` and whether the link was followed forwards); when `found` is false, `reason` is `no_path_within_depth`, `disconnected` or `search_limit_reached`. `get_vault_overview` is the call to make first: counts, hubs (the notes with the most distinct neighbors), top tags, relations, projects and types, and `hints` that name the next tool to call. `list_unresolved_links` groups unresolved links by target, with `links`, an `example` spelling and up to 5 `sources`.
+
+### Typed relations
+
+A note can say how it relates to another with a top-level `relations:` key in its frontmatter:
+
+```yaml
+---
+title: Use JWT for sessions
+relations:
+  supersedes: "[[Use cookies for sessions]]"
+  depends_on:
+    - "[[Token refresh]]"
+    - "[Key rotation](Key%20rotation.md)"
+  related-to: ["[[Audit log]] and [[Rate limits]]"]
+---
+```
+
+- The value of a name is a string or a list of strings, in block or flow style. A string may hold wikilinks, embeds or markdown links, one or several. A bare string without link syntax is not a target, as in Obsidian. Numbers, booleans, `null`, nested maps and lists of lists are ignored.
+- Quote the value. `supersedes: [[X]]` without quotes is read by YAML as a list of lists and creates no typed edge.
+- A name is trimmed, lowercased, and spaces and `-` become `_` (`related-to` is `related_to`), up to 64 bytes. `links_to` is reserved for plain links. A note keeps up to 64 names and 256 targets; the rest is ignored.
+- Targets resolve like every other link, so name-only, path-qualified, aliased and unresolved targets behave alike. A typed edge to a missing note is an unresolved link and shows in `list_unresolved_links`.
+- A body link and a typed link to the same note are two edges. The pairs of linked notes are the same as without relations, so `get_backlinks`, orphans and the graph agree with Obsidian. `move_note` rewrites links inside `relations` like any other.
+- Edges in the results carry a `relation` field, omitted for plain links. `get_neighbors`, `get_backlinks`, `get_outgoing_links`, `find_path` and `query_graph` take `relation` to follow one kind only.
+
+## Breaking changes in phase 4
+
+These change the shape or the meaning of a v1 result. Tool names do not change.
+
+1. `search_vault`: matching changes from substring to whole words (ignoring case and accents), and results are ranked and capped (50 by default, 200 at most). The keys stay: `matches` and `count`, plus `total`, `truncated` and `next_cursor`.
+2. `get_linked_mentions`: the old tool matched any substring of the note name, wikilinks included. The new one returns whole-word mentions in notes that do not link to the target.
+3. `get_link_graph`: no longer the whole graph; it is a page. `nodes` holds the page's notes and the unresolved targets and attachments its edges reach, not every node. `node_count` and `edge_count` count the page. Join pages to rebuild the graph.
+4. `get_note`: a note over 65,536 bytes is returned in part by default (`truncated: true`, with `next_offset`), unless `max_bytes` is raised (cap 90,000).
+5. `list_vault_files`, `get_orphaned_notes`, `get_backlinks`, `get_outgoing_links`, `list_all_tags`, `get_notes_by_tag`, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
+6. `list_all_tags` is sorted, and the tag tools follow the same tag rules as `rename_tag`: tags inside code are ignored, and tags with non-ASCII letters (`#acción`) are found.
+7. `get_note_metadata`: `outgoing` and `backlinks` hold up to 50 distinct paths each, with `outgoing_total`, `backlinks_total` and `*_truncated`.
+8. `rename_tag` and `move_note` reports are capped at 100 entries per list, with exact counts added.
+9. Outputs gain a `relation` field on edges (additive).
+
+Error texts changed too: a refused path now gets a plain sentence (`the path is in a protected folder (.git, .obsidian or .obsidian-mcp), which cannot be read or written`) instead of `path_violation: protected directory: x.md`. It names no path and no vault root.
 
 ## How links are resolved
 
@@ -256,7 +359,7 @@ obsidian-mcp/
 └── internal/
     ├── vault/           # Vault operations
     │   ├── detection.go # Vault auto-detection
-    │   ├── security.go  # Path validation
+    │   ├── security.go  # Path validation (PathViolation)
     │   ├── address.go   # Notes addressed by path or name, suggestions
     │   ├── version.go   # Version tokens and guarded edits
     │   ├── section.go   # Section edits under a heading
@@ -265,24 +368,40 @@ obsidian-mcp/
     │   ├── guard.go     # Cross-process write lock (guard_unix.go, guard_windows.go, guard_other.go)
     │   ├── io.go        # File I/O and the vault walk
     │   ├── atomic.go    # Atomic and no-clobber writes (atomic_windows.go, atomic_other.go)
-    │   ├── graph.go     # Graph queries backed by the link index
-    │   └── tags.go      # Tag management
+    │   ├── graph.go     # Link queries backed by the index
+    │   ├── query.go     # Search, neighbors, paths, overview and list queries, one refresh per call
+    │   ├── graphquery.go # query_graph: seeds, expansion, token budget
+    │   ├── mentions.go  # Unlinked mentions of a note
+    │   └── tags.go      # Tag queries and rename
     ├── links/           # Link extraction and resolution (no I/O)
     │   ├── extract.go   # Wikilinks, embeds, markdown links
     │   └── resolve.go   # Obsidian resolution rules
-    ├── index/           # In-memory link index
+    ├── search/          # Text search (no I/O)
+    │   ├── fold.go      # Case and accent folding
+    │   ├── analyze.go   # Tokenizing and query parsing
+    │   ├── corpus.go    # BM25 corpus
+    │   ├── snippet.go   # Snippet windows
+    │   └── tokens.go    # Token estimate for budgets
+    ├── index/           # In-memory index of the vault
     │   ├── index.go     # Notes, edges, backlinks, orphans, graph
-    │   └── testdata/    # Link-resolution fixture vault
+    │   ├── meta.go, filter.go, search.go, relation.go # Note metadata, filters, ranked search, typed relations
+    │   ├── traverse.go, overview.go, lists.go, graphpage.go # Neighbors, paths, overview, paged lists
+    │   └── testdata/    # Fixture vaults (link resolution, typed relations)
     ├── markdown/        # Markdown parsing
     │   ├── frontmatter.go # YAML frontmatter
+    │   ├── relations.go   # Typed relations
     │   ├── codemask.go    # Masks fenced and inline code
     │   ├── tags.go        # #tag parsing
     │   └── canvas.go      # Canvas JSON
+    ├── testvault/       # Deterministic 10,000-note and adversarial vaults for tests and benchmarks
     └── tools/           # MCP tool handlers
+        ├── respond.go, params.go, cursor.go, schema.go # Response guard, arguments, cursors, tool declarations
         ├── read_tools.go
         ├── write_tools.go
         ├── graph_tools.go
-        └── tag_tools.go
+        ├── tag_tools.go
+        ├── agent_tools.go       # search_notes, get_vault_overview
+        └── agent_graph_tools.go # query_graph, get_neighbors, find_path
 ```
 
 ## Concurrency
@@ -321,7 +440,30 @@ See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabil
 
 ## Performance
 
-- **In-memory link index**: refreshed by a stat walk before each graph query; only changed notes are re-read.
+- **In-memory index**: links, note metadata and the search corpus live in memory and are rebuilt from the notes, which stay the only source of truth. Every query refreshes it first with one stat walk of the vault; only changed notes are re-read, and the server's own writes update it in place. The note text is not kept: snippets re-read the note.
+- **Bounded work**: no tool does work that grows with the square of the vault, of a note or of a note's links. Graph walks are iterative with visit and scan limits, and hostile input (a 5 MB note, a 1 MB word, a note with 100,000 links, a hub with 10,000 backlinks, a cursor of 1 MB, a list of 10,000 seeds) is covered by tests.
+
+Measured on 10,000 generated notes (100 folders, bilingual vocabulary, 40% of the notes with frontmatter), Apple M5 Pro, `go test`, median of 15 runs (3 for the cold build). "Engine" is the work after the stat walk, which every query pays (about 45 ms at 10,000 notes). The gate is what `TestBudgets10k` asserts on CI (ten times looser under the race detector, three times on Windows); the target is what the design aims at.
+
+| Operation | Measured | Target | Gate |
+| --- | --- | --- | --- |
+| Cold index build, with the search corpus | 0.83 s | 1.2 s | 6 s |
+| Refresh, nothing changed (the stat walk) | 43 ms | 50 ms | 250 ms |
+| Update of one note | 9 ms | 15 ms | 75 ms |
+| `search_notes`, 3 words, limit 10, engine | 0.15 ms | 5 ms | 50 ms |
+| `search_notes`, 16 common words, engine | 0.28 ms | 10 ms | 100 ms |
+| `search_notes`, end to end with snippets | 45 ms | 80 ms | 300 ms |
+| `query_graph`, 5 seeds, depth 2, 2,000 tokens, engine | 2.6 ms | 15 ms | 100 ms |
+| `query_graph`, end to end | 45 ms | 90 ms | 400 ms |
+| `get_neighbors`, depth 2, engine | 2.2 ms | 5 ms | 50 ms |
+| `find_path`, `max_depth` 6, engine | 0.7 ms | 10 ms | 75 ms |
+| `get_vault_overview`, engine | 8.6 ms | 10 ms | 75 ms |
+| `get_orphaned_notes`, one page, engine | 0.07 ms | 10 ms | 75 ms |
+| `list_unresolved_links`, one page, engine | 1.9 ms | 10 ms | 75 ms |
+| `get_link_graph`, one page, engine | 0.06 ms | 10 ms | 75 ms |
+| Heap retained by the whole index after a GC | 70 MB | 70 MB | 150 MB |
+
+The v1 server re-read the whole vault on every call: at 5,000 notes a search took about 120 ms and the orphan scan about 8 minutes. Run `make bench` for the full table (`go test -bench` over `internal/...`).
 
 ## Compatibility
 
