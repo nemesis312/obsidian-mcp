@@ -187,6 +187,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 			"path is vault-relative, with or without .md; missing folders are created; a leading / means the vault root. "+
 			"content is written exactly as sent (an empty string is allowed; at most 8 MiB). "+
 			"frontmatter is optional: an object of fields written as YAML at the top of the note. When content already has frontmatter, only the fields named here change and its other fields stay as written. "+
+			linkRuleDesc+
 			"Returns success, path (with .md), version (pass it as expected_version to later writes of this note) and notes. "+
 			"Unknown or misspelt parameters are refused with nothing changed.",
 		false,
@@ -207,10 +208,13 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 	})
 }
 
+// linkRuleDesc is the sentence of every tool whose content can carry links.
+const linkRuleDesc = `Write a link as plain [[name]] text: never put one inside backticks or a code fence, where it does not count as a link. `
+
 // fragmentWriteDesc is the sentence of the write tools whose expected_version
 // is optional: the "#" part of a note path is dropped for them only when
 // expected_version is sent.
-const fragmentWriteDesc = `A "#heading" or "#^block" after the path is dropped only when expected_version is sent; without it the call is refused and names the note that the part before the # addresses. `
+const fragmentWriteDesc = `A "#heading" after the path is dropped only when expected_version is sent; without it the call is refused and names the note before the #. `
 
 // append_to_note - Append content to an existing note
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
@@ -220,6 +224,7 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
 			fragmentWriteDesc+
 			"A misspelt expected_version is an error, never a skipped check. "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		false,
 		reqStrParam("path", notePathDesc).notePathArg(),
@@ -240,6 +245,7 @@ func registerReplaceNote(s *server.MCPServer, v *vault.Vault) {
 		"Replace the whole content of an existing note. It never creates a note. "+
 			"Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
 			"content is written exactly as sent (an empty string empties the note). "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
 		reqStrParam("path", notePathDesc).notePathArg(),
@@ -316,6 +322,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 			"mode=replace needs expected_version (the version from get_note); append and prepend do not require it. "+
 			fragmentWriteDesc+
 			"content is written exactly as sent. "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. A misspelt mode or expected_version is an error, never a different action. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
 		reqStrParam("path", notePathDesc).notePathArg(),
@@ -508,16 +515,16 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 		"Move or rename a single .md note and keep the vault's links working. "+
 			"Rewrites every link form the move affects, in other notes and in the moved note itself: wikilinks, embeds, markdown links, and links with an alias, a #heading or a ^block fragment keep their alias, fragment and form. "+
 			"A ghost link that starts resolving because of the move (to the moved note, or for the moved note's own ./ links to another note) is reported in warnings, not rewritten. Links in .canvas files are not rewritten. "+
-			"The destination is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). A case-only rename is allowed. "+
+			"new_path is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). "+
 			"The move is refused, with nothing written, when: the destination already exists; the source is a symlink; a folder on the destination path is a symlink; the destination is in a protected folder (.git, .obsidian, .obsidian-mcp); its name contains # | [ ] ^, a control character, or a leading or trailing space; or any note's links (the moved note's included) could not be rewritten safely or its frontmatter would break. "+
 			"A note that fails to write after the move started is listed in failed; the move is not rolled back. "+
-			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
+			"dry_run=true previews: the same result (failed lists every note that could not be rewritten), no lock, nothing written. "+
 			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
 			fragmentWriteDesc+
 			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
-			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. "+
-			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
-			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
+			"A note inside a read-only folder is never rewritten and is not an error: those whose links the move would have changed are listed in skipped_read_only (at most 100; skipped_read_only_total is exact), in a dry run too. "+
+			"Each list holds at most 100 entries, sorted by path (an updated entry lists at most 20 links); failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut. "+
+			"An unknown or misspelt parameter (for example dry_runn), or dry_run or expected_version sent empty, is refused with nothing moved.",
 		true,
 		reqStrParam("path", notePathDesc).notePathArg(),
 		reqStrParam("new_path", "Vault-relative destination path, for example \"Archive/Old note\" (.md is optional). Must not exist yet."),

@@ -113,9 +113,9 @@ The whole `tools/list` response, as the client receives it, is what every sessio
 | Version | Tools | `result` bytes |
 | --- | --- | --- |
 | Phase 5 (before the consolidation) | 35 | 81,013 |
-| This report | 32 | 77,201 |
+| This report (after the description audit) | 32 | 77,766 |
 
-The consolidation removed four tools (`search_vault`, `get_backlinks`, `get_outgoing_links` and `get_notes_by_tag`, absorbed by `search_notes`, `get_neighbors` and `list_vault_files`) and added `get_server_version`, so 35 became 32. The schema is about 3,800 bytes (5%) smaller even though the surviving tools took over the old ones' parameters. The size is not final until the description audit (Task 15) has run: the figure will be re-recorded in the PR.
+The consolidation removed four tools (`search_vault`, `get_backlinks`, `get_outgoing_links` and `get_notes_by_tag`, absorbed by `search_notes`, `get_neighbors` and `list_vault_files`) and added `get_server_version`, so 35 became 32. The schema is 3,247 bytes (4%) smaller even though the surviving tools took over the old ones' parameters. The figure is final: it was measured after the description audit, which added the response keys, the link rule and the fragment rule to descriptions and trimmed the longest ones to at most 2,500 characters. A test (`TestDescriptionSizes`) fails when the result grows past the phase 5 value.
 
 ## Binary size
 

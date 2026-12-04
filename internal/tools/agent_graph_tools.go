@@ -88,12 +88,13 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 			"With query alone, folder, project, type and tags only choose the start notes: notes reached through links are returned whether or not they match them. "+
 			"Only links are followed unless include_tags is true. "+
 			"Limits: depth 2 by default and 3 at most; fanout (neighbors followed per note) 20 by default and 50 at most; max_tokens 2,000 by default and 8,000 at most (100 at least); at most 2,000 notes are visited. "+
-			"Each node has path, title, depth (hops from a seed), score, why (one sentence that says why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
+			"The response has seeds, nodes, edges, visited, scanned (links examined), query_total (notes the query matched), omitted_nodes (reached notes the budget cut), estimated_tokens, truncated and notes. "+
+			"Each node has path, title, depth (hops from a seed), score, why (why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
 			"edges lists every link between two returned notes (relation limits which links count), unless scan_capped is true, which says the list may miss some. "+
-			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long (a seed over 1,024 bytes; its text is not echoed). "+
-			"estimated_tokens is the cost of the whole response, notes included, and never passes max_tokens with one exception: when max_tokens is too small for the notes about your arguments and the first start note, those are returned anyway (the note as its path alone), over_budget is true and a note says which max_tokens to send. "+
-			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). A walk limit cannot be lifted by raising max_tokens. "+
-			"notes says in plain words what was cut and what to do next. It always includes the notes about your arguments: misspelt parameters, clamped values, ignored filters and unused seeds. "+
+			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long. "+
+			"estimated_tokens is the cost of the whole response and stays within max_tokens, unless max_tokens is too small for the notes about your arguments and the first start note: those are returned anyway, over_budget is true and a note says which max_tokens to send. "+
+			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). "+
+			"notes says in plain words what was cut and what to do next, and what was ignored or clamped in your arguments. "+
 			"There is no cursor and no next_cursor: to see more, raise max_tokens, lower depth, pass narrower seeds, or call get_neighbors on one path. "+
 			"For ranked keyword results use search_notes. To list the links of one note use get_neighbors. For the route between two notes use find_path.",
 		params...,
@@ -574,7 +575,7 @@ func registerFindPath(s *server.MCPServer, v *vault.Vault) {
 			"direction is any (default: links are followed both ways) or out (only links from from, forwards). There is no incoming-only mode: to follow links backwards, swap from and to and use direction out. "+
 			"relation limits the search to links with that relation (links_to for plain links). "+
 			"max_depth is the most hops to try: 6 by default and 10 at most. "+
-			"Returns found, length (hops), path (the notes in order, from first), steps (each with from, to, relation and forward: true when from links to to, false when the link was followed backwards) and visited (notes examined). "+
+			"Returns found, length (hops), path (the notes in order, from first), steps (each with from, to, relation and forward: true when from links to to, false when the link was followed backwards) visited (notes examined) and scanned (links examined). "+
 			"One path is returned: the first, in path order, among the shortest. "+
 			"When found is false, reason is no_path_within_depth, disconnected or search_limit_reached, and notes says what it means and what to try next. "+
 			"An endpoint that is unknown, ambiguous, an unresolved link target or an attachment is an error that says whether from or to is wrong. "+

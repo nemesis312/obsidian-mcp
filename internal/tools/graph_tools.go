@@ -687,7 +687,7 @@ func registerListUnresolvedLinks(s *server.MCPServer, v *vault.Vault) {
 			"These are concepts that are mentioned but have no page: create a note for the ones worth keeping. "+
 			"folder limits the list to links written in notes of one vault folder, as in search_notes. "+
 			"Returns 50 targets by default and 100 at most (limit). "+
-			"Each entry has target (the normalized name the links share), "+
+			"Each entry of unresolved has target (the normalized name the links share), "+
 			"example (the first spelling found, as written in the link without its syntax: the name to give the new note), "+
 			"links (how many links point to it, one per linking note and relation), "+
 			"sources (up to 5 notes that link it, pass one to get_note) and sources_total (how many distinct notes link it). "+
