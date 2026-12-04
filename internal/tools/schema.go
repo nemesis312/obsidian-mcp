@@ -279,6 +279,7 @@ type toolDef struct {
 	hintNeeds   []string
 	ro          roMode
 	memory      bool
+	open        bool // talks to something outside the vault (OpenWorldHint)
 }
 
 // hint sets what the over-cap message says when this tool has no parameter that
@@ -309,6 +310,12 @@ func newTool(name, desc string, ps []param) *toolDef {
 // the whole vault, whatever the other arguments.
 func (d *toolDef) memoryScope() *toolDef {
 	d.memory = true
+	return d
+}
+
+// openWorld marks a read tool that may contact a service outside the vault.
+func (d *toolDef) openWorld() *toolDef {
+	d.open = true
 	return d
 }
 
@@ -371,7 +378,11 @@ func (d *toolDef) mcpTool() mcp.Tool {
 	if d.writes {
 		return writes(t, d.destructive)
 	}
-	return readOnly(t)
+	t = readOnly(t)
+	if d.open {
+		t = openWorld(t)
+	}
+	return t
 }
 
 // add registers the tool on s. h receives the arguments already read and

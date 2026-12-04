@@ -200,7 +200,11 @@ func copyOfVault(t *testing.T, root string) string {
 }
 
 func TestMain(m *testing.M) {
+	// The suite never reaches the network: get_server_version's check is
+	// replaced by one that answers "unknown" (see failingCheck).
+	restore := tools.SetLatestCheckForTest(failingCheck)
 	code := m.Run()
+	restore()
 	for _, d := range []string{shared1500.dir, shared10k.dir, sharedAdv.dir, sharedHostile.dir, sharedHostileSeeded.dir} {
 		if d != "" {
 			os.RemoveAll(d)

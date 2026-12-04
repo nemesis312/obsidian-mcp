@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"sync/atomic"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/update"
+
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -48,4 +50,18 @@ func AddProbeWriteTool(s *server.MCPServer, acted *atomic.Int64) {
 		acted.Add(1)
 		return jsonResult(map[string]any{"success": true, "content_bytes": len(a.Str("content"))})
 	})
+}
+
+// SetLatestCheckForTest replaces the function get_server_version uses for
+// check_latest=true and returns the call that puts the previous one back.
+func SetLatestCheckForTest(f func(context.Context, update.Info) update.Report) (restore func()) {
+	serverState.Lock()
+	prev := serverState.check
+	serverState.check = f
+	serverState.Unlock()
+	return func() {
+		serverState.Lock()
+		serverState.check = prev
+		serverState.Unlock()
+	}
 }

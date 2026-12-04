@@ -301,6 +301,12 @@ func readOnly(t mcp.Tool) mcp.Tool {
 	return t
 }
 
+// openWorld marks t as a tool that may contact a service outside the vault.
+func openWorld(t mcp.Tool) mcp.Tool {
+	t.Annotations.OpenWorldHint = boolPtr(true)
+	return t
+}
+
 // writes marks t as a tool that changes notes. destructive says it may
 // overwrite or delete what exists.
 func writes(t mcp.Tool, destructive bool) mcp.Tool {

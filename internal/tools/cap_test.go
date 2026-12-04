@@ -34,7 +34,8 @@ var defaultBudgetBytes = map[string]int{
 	"search_memory": 8 << 10, "get_session_context": 18 << 10,
 	// The guide is a fixed text of about 12 KB of text; on the wire it is
 	// escaped twice, and it must stay well under half the hard cap.
-	"get_agent_guide": 40 << 10,
+	"get_agent_guide":    40 << 10,
+	"get_server_version": 2 << 10,
 }
 
 // leaks returns what no response may contain: the vault root in any spelling,
@@ -113,6 +114,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
 		{tool: "get_agent_guide", args: map[string]any{}},
+		{tool: "get_server_version", args: map[string]any{"check_latest": true}},
 	}
 	calls10k = append(calls10k, capMemoryCalls...)
 	callsAdv := []capCall{
@@ -143,6 +145,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
 		{tool: "get_agent_guide", args: map[string]any{}},
+		{tool: "get_server_version", args: map[string]any{}},
 	}
 	callsAdv = append(callsAdv, capMemoryAdvCalls...)
 
@@ -241,8 +244,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 35 {
-		t.Errorf("%d tools registered, want 35: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != 36 {
+		t.Errorf("%d tools registered, want 36: %v", len(f), f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {

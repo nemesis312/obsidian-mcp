@@ -8,7 +8,7 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **35 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
+- **36 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
 - **Memory and wiki for any model**: `save_memory` keeps one note per decision, bug or wiki page, `get_session_context` summarizes a project, and read-only folders protect raw sources. No client or model is assumed
 
 ## Installation
@@ -216,6 +216,7 @@ See [Searching and the graph tools](#searching-and-the-graph-tools) for how they
 33. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
 34. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
 35. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
+36. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
 
 `save_memory` is marked destructive (`replace_body` can remove text); `materialize_lessons` is a write tool that is not; the other five are read-only. See [Memory](#memory), [LLM wiki](#llm-wiki) and [Read-only folders](#read-only-folders).
 
@@ -251,6 +252,7 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `materialize_lessons` | `max_lessons` 20 / 50; `dry_run` default `false` | none |
 | `list_stale_notes`, `list_uningested_sources` | `limit` 50 / 100 | `cursor`, `folder` (`list_stale_notes` also takes `project` and `type`) |
 | `get_agent_guide` | no parameters; about 10 KB of text | none |
+| `get_server_version` | `check_latest` default `false` (no request); the result is small | none |
 | `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
 
 Paging is the same everywhere: when `next_cursor` is present, call again with the same arguments and `cursor` set to it, unchanged; when it is absent, you have everything. A cursor works only for the request it was issued for, and a changed argument or a malformed cursor is an error that says to start again from the first page. Lists sorted by a key (orphans, links, files, tags, graph pages, unresolved targets) page by that key, so a note added or removed between pages never shifts a page; ranked results page by offset, and the response says when the vault changed in between.

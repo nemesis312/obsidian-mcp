@@ -98,3 +98,12 @@ func TestServerInfoVersion(t *testing.T) {
 		t.Errorf("serverInfo = %+v (%s)", out.Result.ServerInfo, raw)
 	}
 }
+
+func TestParseConfigNoUpdateCheck(t *testing.T) {
+	for val, want := range map[string]bool{"1": true, " 1 ": true, "": false, "0": false, "true": false} {
+		cfg, err := parseConfig(nil, env(map[string]string{"OBSIDIAN_MCP_NO_UPDATE_CHECK": val}))
+		if err != nil || cfg.NoUpdateCheck != want {
+			t.Errorf("%q: %v, %v", val, cfg.NoUpdateCheck, err)
+		}
+	}
+}

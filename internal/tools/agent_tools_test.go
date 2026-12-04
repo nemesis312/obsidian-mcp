@@ -554,7 +554,7 @@ func TestToolSchemasFlat(t *testing.T) {
 
 // Every tool's hints are pinned to its declared kind: a read tool is read-only,
 // idempotent and not destructive; a write tool is none of read-only and
-// idempotent; a destructive one also says so. No tool is open-world.
+// idempotent; a destructive one also says so. Only get_server_version is open-world.
 func TestToolAnnotationsPinned(t *testing.T) {
 	type hints struct{ readOnly, destructive, idempotent bool }
 	want := map[toolKind]hints{
@@ -578,7 +578,7 @@ func TestToolAnnotationsPinned(t *testing.T) {
 			continue
 		}
 		got := hints{*a.ReadOnlyHint, *a.DestructiveHint, *a.IdempotentHint}
-		if got != want[cfg.Kind] || *a.OpenWorldHint {
+		if got != want[cfg.Kind] || *a.OpenWorldHint != (tool.Name == "get_server_version") {
 			t.Errorf("%s: hints %+v (open world %v), want %+v for its kind", tool.Name, got, *a.OpenWorldHint, want[cfg.Kind])
 		}
 	}

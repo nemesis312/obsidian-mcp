@@ -29,6 +29,9 @@ var (
 const (
 	envReadOnlyFolders = "OBSIDIAN_READONLY_FOLDERS"
 	envMemoryRoot      = "OBSIDIAN_MEMORY_ROOT"
+	// envNoUpdateCheck set to 1 stops get_server_version from making its
+	// one request. --check-update ignores it: a person asked.
+	envNoUpdateCheck = "OBSIDIAN_MCP_NO_UPDATE_CHECK"
 )
 
 // config is what the command line and the environment say.
@@ -37,6 +40,8 @@ type config struct {
 	ShowVersion bool
 	// CheckUpdate asks for one request to the releases API, then exit.
 	CheckUpdate bool
+	// NoUpdateCheck is OBSIDIAN_MCP_NO_UPDATE_CHECK=1.
+	NoUpdateCheck bool
 	// ReadOnly are the read-only folders as vault.NormalizeReadOnly returns
 	// them (vault-relative, "/" separators, duplicates collapsed).
 	ReadOnly []string
@@ -70,6 +75,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	}
 
 	cfg := config{Vault: *vaultFlag, ShowVersion: *showVersion, CheckUpdate: *checkUpdateFlag}
+	cfg.NoUpdateCheck = strings.TrimSpace(getenv(envNoUpdateCheck)) == "1"
 	if cfg.ShowVersion || cfg.CheckUpdate {
 		return cfg, nil // these never depend on the other settings
 	}
@@ -197,6 +203,9 @@ func main() {
 	// ServerOptions adds server.WithRecovery(): a panic in a handler is
 	// answered, not fatal. Every tool also sits behind the response-size guard.
 	s := newMCPServer(info)
+
+	tools.SetBuildInfo(info)
+	tools.DisableUpdateCheck(cfg.NoUpdateCheck)
 
 	// 4. Register every tool (the set of tools lives in the tools package)
 	tools.RegisterAll(s, v)
