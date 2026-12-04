@@ -70,7 +70,7 @@ The version always starts with `v`, for a release archive and for a `go install`
 
 - `--check-update` makes one HTTPS request to the GitHub Releases API, prints two lines and exits 0 whether you are up to date, behind, or offline (a usage error exits 1, like every other flag error). The second line is `latest release: v2.0.1, update available: <release page>`, `latest release: v2.0.0, up to date` or `latest release: unknown (<reason>)`.
 - The `get_server_version` tool returns the same version, commit and build date. Only with `check_latest=true` does it make that one request; the default makes none.
-- `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` stops the tool from making the request: `check_latest=true` then answers `latest: "unknown"` and says why. The flag `--check-update` ignores it, because a person typed it.
+- `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` (`true` and `yes`, in any case, also work) stops the tool from making the request: `check_latest=true` then answers `latest: "unknown"` and says why. The flag `--check-update` ignores it, because a person typed it.
 - What the request sends: a `GET` to `api.github.com` with the user agent `obsidian-mcp`. No vault data, path, user name, machine name, operating system or version. Redirects must stay on that host over HTTPS, the answer is limited to 256 KiB, the call times out after 3 seconds (5 for the flag), and a result is cached in the process for an hour (five minutes after a failure). Only a plain `vX.Y.Z` tag counts as a newer release, and the release link is built from that tag. The release's name, notes and URL fields are never read, so they cannot put text in front of a model.
 - These two are the only network requests the server can make. It listens on no port.
 
@@ -712,7 +712,7 @@ git tag v2.0.0-rc.1
 git push origin v2.0.0-rc.1
 ```
 
-GitHub Actions runs goreleaser and publishes the archives, then the `Verify release` workflow installs the tag with `go install`, checks `@latest` and runs the downloaded archive on Linux, macOS and Windows. The module proxy keeps a tag for good, so a broken release can only be retracted, never replaced: that is why a release candidate comes first.
+GitHub Actions runs the tests, then goreleaser and publishes the archives, then the `release.yml` workflow calls the `Verify release` workflow, which installs the tag with `go install`, checks `@latest` and runs the downloaded archive on Linux, macOS and Windows. The module proxy keeps a tag for good, so a broken release can only be retracted, never replaced: that is why a release candidate comes first.
 
 ## Contributing
 

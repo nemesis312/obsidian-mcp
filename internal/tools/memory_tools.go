@@ -66,7 +66,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 		true,
 		reqStrParam("project", "Project the memory belongs to, for example billing-api. Required. Notes of one project share a folder."),
 		reqStrParam("title", "Short title of the memory. Required. With project it identifies the memory, so saving the same title again updates it. A title is unique within a project whatever the type."),
-		strParam("type", "Kind of memory: decision, session, bug, note, lesson, source, entity, concept or synthesis. Any other text is accepted and kept, with a note in the result. Required for a new memory."),
+		strParam("type", "Kind of memory: decision, session, bug, note, lesson, source, entity, concept or synthesis. Any other text is accepted and kept, with a note in the result. Required for a new memory, and also when updating an existing page that has no frontmatter id."),
 		strParam("content", "Text of the memory (Markdown). At most 65,536 bytes. On an update it is added as a dated entry; with replace_body it replaces the whole body.").rawText().maxLen(memory.MaxContentBytes),
 		strParam("id", "Stable identity of the memory, for example a ticket key. Optional: without it the identity is project and title. At most 128 bytes, no / or \\ characters."),
 		strParam("status", "Status of the memory, for example open, active, resolved. Default: open for a bug, active for anything else. Only a status you send changes an existing one."),

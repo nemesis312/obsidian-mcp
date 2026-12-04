@@ -59,6 +59,7 @@ Links in a save:
 - `related`, `supersedes` and `derived_from` take the file name of a note or its vault path (for example `memory/app/decision/old.md` or `old`), not a title. `derived_from` also takes the vault path of an existing file that is not a note, such as `raw/demo/report.pdf`.
 - `related` is written as links under a `## Related` heading, and `derived_from` as a "Derived from" line. A name that matches nothing is kept as written (a link to a page that does not exist yet) and the result says so in `notes`. When two notes share a file name, use the vault path.
 - Put `[[file-name]]` links in `content` too, as plain text, so the graph shows them.
+- A source page whose file name is also a file in `raw/` (for example `alpha-notes.md` next to `raw/demo/alpha-notes.pdf`) makes a short `[[alpha-notes]]` link ambiguous: write the full vault path instead.
 
 Supersedes:
 - `supersedes` marks each target memory `status: superseded` in the same call. It changes nothing else in the old note.

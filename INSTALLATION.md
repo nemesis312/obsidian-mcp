@@ -280,7 +280,7 @@ This reads the vault path from the `OBSIDIAN_VAULT_PATH` environment variable so
 
 The server speaks MCP over stdio only.
 
-`OBSIDIAN_MCP_NO_UPDATE_CHECK=1` has no flag. It stops the `get_server_version` tool from making its request when the model asks for `check_latest=true`; the tool then answers `latest: "unknown"` and says the check is disabled. `--check-update` ignores it. `OBSIDIAN_VAULT_PATH` is the other environment variable (see [Vault Auto-Detection](#vault-auto-detection)).
+`OBSIDIAN_MCP_NO_UPDATE_CHECK=1` (`true` and `yes`, in any case, also work) has no flag. It stops the `get_server_version` tool from making its request when the model asks for `check_latest=true`; the tool then answers `latest: "unknown"` and says the check is disabled. `--check-update` ignores it. `OBSIDIAN_VAULT_PATH` is the other environment variable (see [Vault Auto-Detection](#vault-auto-detection)).
 
 A flag wins over its environment variable. An empty flag counts as not given, so a launcher that always passes `--readonly-folders=` cannot switch off a protection set in the environment. The server refuses to start when a read-only folder is invalid (absolute, containing `..`, the vault root, `.git`, `.obsidian` or `.obsidian-mcp`), when more than 20 are given, or when a read-only folder contains the memory root or lies inside it. At startup it prints the folders to stderr, with a warning for each one that does not exist yet.
 
