@@ -153,15 +153,15 @@ func TestSearchNotesMatchAllSemantics(t *testing.T) {
 
 	// The limit cap is 50, the default 10, and pages chain to cover the total once.
 	o = e.search(map[string]any{"query": "common", "match": "all", "limit": 9999})
-	if o.Returned != 50 || o.Total != 60 || !o.Truncated || o.NextCursor == "" || !containsNote(o.Notes, "50") {
-		t.Errorf("limit 9999: returned %d total %d notes %v", o.Returned, o.Total, o.Notes)
+	if o.Count != 50 || o.Total != 60 || !o.Truncated || o.NextCursor == "" || !containsNote(o.Notes, "50") {
+		t.Errorf("limit 9999: returned %d total %d notes %v", o.Count, o.Total, o.Notes)
 	}
 	seen := map[string]bool{}
 	args := map[string]any{"query": "common", "match": "all"}
 	for pages := 0; ; pages++ {
 		o = e.search(args)
-		if pages == 0 && o.Returned != 10 {
-			t.Errorf("default page = %d, want 10", o.Returned)
+		if pages == 0 && o.Count != 10 {
+			t.Errorf("default page = %d, want 10", o.Count)
 		}
 		for _, p := range paths(o) {
 			if seen[p] {

@@ -53,8 +53,8 @@ func TestReadToolsOn10kVault(t *testing.T) {
 
 	// A word that is in most notes, at the maximum limit.
 	so := e.search(map[string]any{"query": "the", "match": "all", "limit": 9999})
-	if so.Returned != 50 || so.Total < 1000 {
-		t.Errorf("search_notes match=all the: returned %d total %d", so.Returned, so.Total)
+	if so.Count != 50 || so.Total < 1000 {
+		t.Errorf("search_notes match=all the: returned %d total %d", so.Count, so.Total)
 	}
 	text, _ := e.call("search_notes", map[string]any{"query": "the", "match": "all", "limit": 50})
 	t.Logf("search_notes match=all at limit 50: %d bytes on the wire", readWireBytes(t, text))

@@ -72,7 +72,7 @@ func TestGraphToolsJSON(t *testing.T) {
 
 	// get_neighbors, direction in: the backlinks.
 	bl := e.nb(map[string]any{"path": "SUB/b", "direction": "in"})
-	if bl.Path != "sub/B.md" || bl.Returned != 1 || len(bl.Neighbors) != 1 || bl.Neighbors[0].Path != "A.md" ||
+	if bl.Path != "sub/B.md" || bl.Count != 1 || len(bl.Neighbors) != 1 || bl.Neighbors[0].Path != "A.md" ||
 		bl.Neighbors[0].Kind != "note" || strings.Join(bl.Neighbors[0].LinkKinds, ",") != "wikilink" || bl.Neighbors[0].Ambiguous ||
 		bl.Neighbors[0].Forward || bl.Neighbors[0].Via != "sub/B.md" || bl.Neighbors[0].Depth != 1 {
 		t.Errorf("backlinks of sub/B.md = %+v", bl)
@@ -85,7 +85,7 @@ func TestGraphToolsJSON(t *testing.T) {
 
 	// get_neighbors, direction out: the links of a note, resolved.
 	out := e.nb(map[string]any{"path": "a", "direction": "out"})
-	if out.Path != "A.md" || out.Returned != 3 || len(out.Neighbors) != 3 {
+	if out.Path != "A.md" || out.Count != 3 || len(out.Neighbors) != 3 {
 		t.Fatalf("outgoing of A.md = %+v", out)
 	}
 	got := map[string]string{}

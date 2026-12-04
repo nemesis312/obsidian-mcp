@@ -405,8 +405,8 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 		var got []string
 		for i := 0; i < 10; i++ {
 			p := e.page("get_neighbors", args)
-			if p.num("total") != 10_000 || p.num("returned") != 200 || !p.flag("truncated") || p.flag("visit_capped") {
-				t.Fatalf("page %d: total %d returned %d", i, p.num("total"), p.num("returned"))
+			if p.num("total") != 10_000 || p.num("count") != 200 || !p.flag("truncated") || p.flag("visit_capped") {
+				t.Fatalf("page %d: total %d returned %d", i, p.num("total"), p.num("count"))
 			}
 			got = append(got, collect(t, []gpage{p}, "neighbors", "path")...)
 			args["cursor"] = p.str("next_cursor")

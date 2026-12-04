@@ -21,6 +21,13 @@ import (
 	"github.com/mark3labs/mcp-go/server"
 )
 
+// Output shape, the same for every tool (see shape_test.go):
+//   - a list response has count (items in this response) and total (all
+//     matches), plus truncated and next_cursor when it is paged, and notes.
+//     Lists of paths keep the name of their content (files, orphans, canvases);
+//   - a response about one note has path;
+//   - an error is the vault's message, with no tool-specific prefix.
+
 // HardCapBytes is the most a tool result may weigh ON THE WIRE: the size of the
 // JSON-RPC "result" member as the server writes it (see wireSize in display.go,
 // which also records what mcp-go v1.5.0 does when it encodes a response). addTool

@@ -251,7 +251,7 @@ type neighborsResponse struct {
 	Depth       int            `json:"depth"`
 	Relation    string         `json:"relation,omitempty"`
 	Total       int            `json:"total"`
-	Returned    int            `json:"returned"`
+	Count       int            `json:"count"`
 	Limit       int            `json:"limit"`
 	VisitCapped bool           `json:"visit_capped,omitempty"`
 	ScanCapped  bool           `json:"scan_capped,omitempty"`
@@ -352,6 +352,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			"Attachments and unresolved targets are listed at depth 1 only. An unresolved entry is a link target that has no note yet: its path is the link name in lower case and example is the name as written; it cannot be used as path in any tool (create a note with that name first). "+
 			"At depth 1 the list is complete however many links the note has: total is exact and paging reaches every neighbor. "+
 			"At depth 2 or 3 at most 10,000 neighbors are found (visit_capped says the walk stopped there; scan_capped says it stopped after examining its limit of links), and total counts those. "+
+			"The response has neighbors, count (neighbors in this response), total, truncated, has_more and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged (has_more is then true). When next_cursor is absent you have every neighbor that can be reached. "+
 			"truncated is true when the list is not complete for any reason: more pages exist, or visit_capped or scan_capped is true. A neighbor cut by a walk limit cannot be reached by paging: narrow the walk with relation, direction or a lower depth. "+
 			"notes says in plain words anything that was cut, incomplete or may have changed between pages. "+
@@ -535,7 +536,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 		}
 		return jsonResult(neighborsResponse{
 			Path: pagePath, Direction: a.Enum("direction"), Depth: depth, Relation: rname,
-			Total: total, Returned: len(out), Limit: a.Int("limit"),
+			Total: total, Count: len(out), Limit: a.Int("limit"),
 			VisitCapped: visitCap, ScanCapped: scanCap,
 			Neighbors: out, Truncated: more || visitCap || scanCap,
 			HasMore: next != "", NextCursor: next, Notes: n,

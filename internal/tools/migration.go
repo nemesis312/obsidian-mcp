@@ -27,13 +27,13 @@ var Migrations = []Migration{
 		Old:    "get_backlinks",
 		New:    "get_neighbors",
 		Params: `get_backlinks(path, limit, cursor)  ->  get_neighbors(path, direction="in", depth=1, limit, cursor)`,
-		Result: "Rows {from, kind, ambiguous, relation} become {path, kind (note, attachment or unresolved), depth, via, relations, forward, link_kinds, ambiguous}: one row per linking note, not one per relation, and relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path. get_neighbors also takes a relation filter, which get_backlinks did not. The limit default and cap change from 100 / 500 to 50 / 200. count in a response becomes returned. The addressed note's path_too_long is gone.",
+		Result: "Rows {from, kind, ambiguous, relation} become {path, kind (note, attachment or unresolved), depth, via, relations, forward, link_kinds, ambiguous}: one row per linking note, not one per relation, and relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path. get_neighbors also takes a relation filter, which get_backlinks did not. The limit default and cap change from 100 / 500 to 50 / 200. count and total keep their names. The addressed note's path_too_long is gone.",
 	},
 	{
 		Old:    "get_outgoing_links",
 		New:    "get_neighbors",
 		Params: `get_outgoing_links(path, limit, cursor)  ->  get_neighbors(path, direction="out", depth=1, limit, cursor)`,
-		Result: "to becomes path. to_kind: ghost becomes kind: unresolved (with example). One row per linked note, not one per relation: relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path, not source order. Self-links are no longer listed. get_neighbors also takes a relation filter, which get_outgoing_links did not. The limit default and cap change from 100 / 500 to 50 / 200. count in a response becomes returned. The addressed note's path_too_long is gone.",
+		Result: "to becomes path. to_kind: ghost becomes kind: unresolved (with example). One row per linked note, not one per relation: relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path, not source order. Self-links are no longer listed. get_neighbors also takes a relation filter, which get_outgoing_links did not. The limit default and cap change from 100 / 500 to 50 / 200. count and total keep their names. The addressed note's path_too_long is gone.",
 	},
 	{
 		Old:    "get_notes_by_tag",

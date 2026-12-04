@@ -420,7 +420,7 @@ func TestGetNoteOffsetErrors(t *testing.T) {
 			}
 			continue
 		}
-		if !isErr || !strings.Contains(text, c.want) || !strings.HasPrefix(text, "failed to read note: ") {
+		if !isErr || !strings.Contains(text, c.want) || strings.HasPrefix(text, "failed to") {
 			t.Errorf("offset %v: isErr=%v %q, want %q", c.offset, isErr, text, c.want)
 		}
 	}
@@ -606,10 +606,10 @@ func TestGetFrontmatterTooLarge(t *testing.T) {
 	e.write("unicode.md", "---\ntitle: \"é\"\nwhen: 2025-03-01\nn: 1.5\nnested: {a: [1, 2]}\n---\n") // dates and nesting
 
 	out, isErr := e.call("get_frontmatter", map[string]any{"path": "ok"})
-	if isErr || out != `{"tags":["a","b"],"title":"T"}` {
+	if isErr || out != `{"path":"ok.md","frontmatter":{"tags":["a","b"],"title":"T"},"notes":[]}` {
 		t.Errorf("ok: %v %s", isErr, out)
 	}
-	if out, isErr := e.call("get_frontmatter", map[string]any{"path": "none"}); isErr || out != "{}" {
+	if out, isErr := e.call("get_frontmatter", map[string]any{"path": "none"}); isErr || out != `{"path":"none.md","frontmatter":{},"notes":[]}` {
 		t.Errorf("none: %v %s", isErr, out)
 	}
 	if out, isErr := e.call("get_frontmatter", map[string]any{"path": "unicode"}); isErr || !strings.Contains(out, `"when":"2025-03-01`) {

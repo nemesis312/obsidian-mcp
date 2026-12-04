@@ -162,7 +162,7 @@ type nbOut struct {
 	Depth       int      `json:"depth"`
 	Relation    string   `json:"relation"`
 	Total       int      `json:"total"`
-	Returned    int      `json:"returned"`
+	Count       int      `json:"count"`
 	Limit       int      `json:"limit"`
 	VisitCapped bool     `json:"visit_capped"`
 	ScanCapped  bool     `json:"scan_capped"`
@@ -667,7 +667,7 @@ func TestGetNeighborsTool(t *testing.T) {
 		if strings.Join(out.paths(), ",") != "auth.md,cookies.md,tokens.md" {
 			t.Errorf("both = %v", out.paths())
 		}
-		if out.Direction != "both" || out.Depth != 1 || out.Total != 3 || out.Returned != 3 || out.Truncated || out.Limit != 50 {
+		if out.Direction != "both" || out.Depth != 1 || out.Total != 3 || out.Count != 3 || out.Truncated || out.Limit != 50 {
 			t.Errorf("envelope: %+v", out)
 		}
 		o := e.nb(map[string]any{"path": "sessions", "direction": "out"})
@@ -943,8 +943,8 @@ func TestGetNeighborsHub(t *testing.T) {
 
 	start := time.Now()
 	first := e.nb(map[string]any{"path": "hubnote", "direction": "in", "limit": 200})
-	if first.Total < 10000 || first.Returned != 200 || !first.Truncated || first.NextCursor == "" {
-		t.Fatalf("hub: total=%d returned=%d truncated=%v", first.Total, first.Returned, first.Truncated)
+	if first.Total < 10000 || first.Count != 200 || !first.Truncated || first.NextCursor == "" {
+		t.Fatalf("hub: total=%d count=%d truncated=%v", first.Total, first.Count, first.Truncated)
 	}
 	seen := map[string]bool{}
 	args := map[string]any{"path": "hubnote", "direction": "in", "limit": 200}
@@ -1197,8 +1197,8 @@ func TestGraphToolsOnAdversarialVault(t *testing.T) {
 		{"clique neighbors", "get_neighbors", map[string]any{"path": "clique000", "depth": 3, "limit": 200}, func(t *testing.T, text string) {
 			var o nbOut
 			_ = json.Unmarshal([]byte(text), &o)
-			if o.Total != 299 || o.Returned != 200 || o.NextCursor == "" {
-				t.Errorf("clique: total=%d returned=%d", o.Total, o.Returned)
+			if o.Total != 299 || o.Count != 200 || o.NextCursor == "" {
+				t.Errorf("clique: total=%d count=%d", o.Total, o.Count)
 			}
 		}},
 		{"chain neighbors", "get_neighbors", map[string]any{"path": "chain0000", "depth": 3}, func(t *testing.T, text string) {
@@ -1814,7 +1814,7 @@ func TestGetNeighborsVisitCappedPages(t *testing.T) {
 			t.Fatalf("page %d: next_cursor %q has_more %v", pages, o.NextCursor, o.HasMore)
 		}
 		if o.NextCursor == "" {
-			if o.Returned == 0 || o.Total != 10000 {
+			if o.Count == 0 || o.Total != 10000 {
 				t.Errorf("last page: %+v", o)
 			}
 			break

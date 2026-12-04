@@ -166,8 +166,7 @@ func TestNoteToolsAmbiguousAndDidYouMean(t *testing.T) {
 	e.write("sub/Deep Note.md", "x")
 
 	prefix := map[string]string{
-		"get_note": "failed to read note: ", "get_note_metadata": "failed to get metadata: ",
-		"get_frontmatter": "failed to get frontmatter: ", "append_to_note": "failed to append: ",
+		"get_note": "", "get_note_metadata": "", "get_frontmatter": "", "append_to_note": "failed to append: ",
 		"get_neighbors": "", "get_linked_mentions": "failed to get mentions: ",
 	}
 	for tool, pre := range prefix {

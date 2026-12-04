@@ -136,7 +136,7 @@ func TestGetFrontmatterNamesTheLimitThatFailed(t *testing.T) {
 	e := newEnv(t)
 	e.write("lt.md", "---\nq: \""+strings.Repeat("<", 20000)+"\"\n---\n")
 	text, isErr := e.call("get_frontmatter", map[string]any{"path": "lt"})
-	if !isErr || !strings.Contains(text, "20,0") || !strings.Contains(text, "102,144") || strings.Contains(text, "90000") || strings.Contains(text, "102400") {
+	if !isErr || !strings.Contains(text, "20,0") || !strings.Contains(text, "bytes that fit") || strings.Contains(text, "90000") || strings.Contains(text, "102400") {
 		t.Errorf("message: %v %q", isErr, text)
 	}
 	e.write("big.md", "---\npad: "+strings.Repeat("a", 95000)+"\n---\n")

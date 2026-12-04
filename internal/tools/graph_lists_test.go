@@ -156,8 +156,8 @@ func TestNeighborsDepth1InPaginates(t *testing.T) {
 	args := map[string]any{"path": "T", "direction": "in", "limit": 100}
 	for i, wantCount := range []int{100, 100, 100} {
 		o := e.nb(args)
-		if o.Returned != wantCount || o.Total != 300 || o.Path != "T.md" || o.Limit != 100 {
-			t.Errorf("page %d: returned %d total %d path %q", i, o.Returned, o.Total, o.Path)
+		if o.Count != wantCount || o.Total != 300 || o.Path != "T.md" || o.Limit != 100 {
+			t.Errorf("page %d: returned %d total %d path %q", i, o.Count, o.Total, o.Path)
 		}
 		if (o.NextCursor != "") != (i < 2) || o.Truncated != (i < 2) || o.HasMore != (i < 2) {
 			t.Errorf("page %d: next_cursor %q truncated %v has_more %v", i, o.NextCursor, o.Truncated, o.HasMore)
@@ -190,8 +190,8 @@ func TestNeighborsDepth1InPaginates(t *testing.T) {
 	}
 	// A limit above the cap is lowered, with a note, and nothing else changes.
 	o := e.nb(map[string]any{"path": "T", "direction": "in", "limit": 9999})
-	if o.Returned != 200 || o.Total != 300 || !containsNote(o.Notes, "above the maximum of 200") {
-		t.Errorf("limit 9999: returned %d notes %v", o.Returned, o.Notes)
+	if o.Count != 200 || o.Total != 300 || !containsNote(o.Notes, "above the maximum of 200") {
+		t.Errorf("limit 9999: returned %d notes %v", o.Count, o.Notes)
 	}
 }
 
@@ -234,8 +234,8 @@ func TestNeighborsDepth1OutPaginates(t *testing.T) {
 	args := map[string]any{"path": "A", "direction": "out", "limit": 100}
 	for i, wantCount := range []int{100, 100, 99} {
 		o := e.nb(args)
-		if o.Returned != wantCount || o.Total != 299 {
-			t.Errorf("page %d: returned %d total %d", i, o.Returned, o.Total)
+		if o.Count != wantCount || o.Total != 299 {
+			t.Errorf("page %d: returned %d total %d", i, o.Count, o.Total)
 		}
 		for _, it := range o.Neighbors {
 			got = append(got, it.Path)
@@ -262,7 +262,7 @@ func TestNeighborsKeepTheirKeys(t *testing.T) {
 		got = append(got, k)
 	}
 	sort.Strings(got)
-	want := []string{"path", "direction", "depth", "total", "returned", "limit", "neighbors", "truncated", "has_more", "notes"}
+	want := []string{"path", "direction", "depth", "total", "count", "limit", "neighbors", "truncated", "has_more", "notes"}
 	if strings.Join(got, ",") != strings.Join(sortedCopy(want), ",") {
 		t.Errorf("keys = %v, want %v", got, want)
 	}

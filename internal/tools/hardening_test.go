@@ -36,7 +36,7 @@ func TestSearchNotesHugeTagsMakesProgress(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &out); err != nil {
 			t.Fatal(err)
 		}
-		if out.Returned == 0 {
+		if out.Count == 0 {
 			t.Fatalf("page %d returned no results although total is %d: %s", page, out.Total, text[:200])
 		}
 		for _, r := range out.Results {

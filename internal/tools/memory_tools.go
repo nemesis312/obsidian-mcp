@@ -157,7 +157,7 @@ func registerSearchMemory(s *server.MCPServer, v *vault.Vault) {
 			"Superseded and resolved memories are returned too, with their status, so filter by status to leave them out. "+
 			"Leave query and filters empty to list the newest memories. "+
 			"Each result has path (pass it to get_note), title, score, matched_in, snippet, snippet_from, tags, project, type, status and updated. "+
-			"The response has total (all matches), returned, truncated and notes. "+
+			"The response has total (all matches), count (results in this response), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. A cursor of search_notes does not work here, nor the reverse. At most the first 1,000 matches can be paged to. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To see what matters at the start of a task, use get_session_context. To search all notes, use search_notes; to get the notes around a question and the notes they link to, use query_graph.",

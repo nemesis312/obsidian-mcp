@@ -33,7 +33,7 @@ type searchOut struct {
 	Terms      []string `json:"terms"`
 	Order      string   `json:"order"`
 	Total      int      `json:"total"`
-	Returned   int      `json:"returned"`
+	Count      int      `json:"count"`
 	Limit      int      `json:"limit"`
 	Truncated  bool     `json:"truncated"`
 	NextCursor string   `json:"next_cursor"`
@@ -106,7 +106,7 @@ func TestSearchNotesTool(t *testing.T) {
 	e.write("Zebra.md", "---\ntags: [stripes]\n---\nplain text only\n")
 
 	out := e.search(map[string]any{"query": "apagon"})
-	if out.Total != 1 || out.Returned != 1 || out.Truncated || out.NextCursor != "" || out.Order != "relevance" || out.Limit != 10 {
+	if out.Total != 1 || out.Count != 1 || out.Truncated || out.NextCursor != "" || out.Order != "relevance" || out.Limit != 10 {
 		t.Fatalf("envelope = %+v", out)
 	}
 	if strings.Join(out.Terms, ",") != "apagon" || out.Query != "apagon" {
@@ -214,8 +214,8 @@ func TestSearchNotesCursorChain(t *testing.T) {
 	}
 	// The page size may change between pages; the query may not.
 	first := e.search(map[string]any{"query": "needle", "limit": 10})
-	if out := e.search(map[string]any{"query": "needle", "limit": 5, "cursor": first.NextCursor}); out.Returned != 5 {
-		t.Errorf("a smaller limit with the same cursor: %+v", out.Returned)
+	if out := e.search(map[string]any{"query": "needle", "limit": 5, "cursor": first.NextCursor}); out.Count != 5 {
+		t.Errorf("a smaller limit with the same cursor: %+v", out.Count)
 	}
 	msg := e.searchErr(map[string]any{"query": "other", "cursor": first.NextCursor})
 	if !strings.Contains(msg, "does not match this request") {
@@ -258,11 +258,11 @@ func TestSearchNotesLimitAndArguments(t *testing.T) {
 		e.write(fmt.Sprintf("n%02d.md", i), "needle\n")
 	}
 	out := e.search(map[string]any{"query": "needle", "limit": 9999})
-	if out.Limit != 50 || out.Returned != 50 || !containsNote(out.Notes, "above the maximum of 50") {
-		t.Errorf("limit 9999: limit=%d returned=%d notes=%v", out.Limit, out.Returned, out.Notes)
+	if out.Limit != 50 || out.Count != 50 || !containsNote(out.Notes, "above the maximum of 50") {
+		t.Errorf("limit 9999: limit=%d count=%d notes=%v", out.Limit, out.Count, out.Notes)
 	}
 	out = e.search(map[string]any{"query": "needle", "limit": "3"})
-	if out.Limit != 3 || out.Returned != 3 || len(out.Notes) != 1 { // only the "pass next_cursor" note
+	if out.Limit != 3 || out.Count != 3 || len(out.Notes) != 1 { // only the "pass next_cursor" note
 		t.Errorf("limit \"3\": %+v", out)
 	}
 	if out := e.search(map[string]any{"query": "needle", "limit": 0}); out.Limit != 1 || !containsNote(out.Notes, "below the minimum of 1") {

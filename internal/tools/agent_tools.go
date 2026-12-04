@@ -57,7 +57,7 @@ type searchResponse struct {
 	Terms      []string    `json:"terms"`
 	Order      string      `json:"order"`
 	Total      int         `json:"total"`
-	Returned   int         `json:"returned"`
+	Count      int         `json:"count"`
 	Limit      int         `json:"limit"`
 	Results    []searchHit `json:"results"`
 	Truncated  bool        `json:"truncated"`
@@ -96,7 +96,7 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"Filters, all optional and combined with AND: folder, project, type, status, tags, since, until. "+
 			"Leave query empty and give a filter to list the filtered notes, newest first. "+
 			"Each result has path (pass it to get_note), title, score, matched_in (the fields where the words were found), snippet (matches are wrapped in ** **), snippet_from (body, or summary when the words matched only metadata), tags, project, type, status and updated. "+
-			"The response has total (all matches), returned, truncated and notes. "+
+			"The response has total (all matches), count (results in this response), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
@@ -208,7 +208,7 @@ func searchHandler(v *vault.Vault, memory bool) func(ctx context.Context, a *arg
 		}
 		return jsonResult(searchResponse{
 			Query: cleanText(query, maxEchoQueryBytes), Terms: terms, Order: page.Order,
-			Total: page.Total, Returned: len(hits), Limit: page.Limit, Results: hits,
+			Total: page.Total, Count: len(hits), Limit: page.Limit, Results: hits,
 			Truncated: hasMore || page.PagingLimited, NextCursor: next0, Notes: n,
 		})
 	}

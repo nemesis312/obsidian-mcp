@@ -68,17 +68,6 @@ func RegisterReadTools(s *server.MCPServer, v *vault.Vault) {
 	registerGetNoteMetadata(s, v)
 }
 
-// prefixed is toolError with the text the v1 tool put in front of a vault
-// error ("failed to read note: "), kept so a client that matches on it still
-// works. A cancellation is not a failure of the note and gets no prefix.
-func prefixed(v *vault.Vault, prefix string, err error) *mcp.CallToolResult {
-	res := toolError(v, err)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return res
-	}
-	return errorResult(prefix + text0(res))
-}
-
 // pathItems applies the display limit of a path to each item. A path that is
 // too long to return is shown cut and counted, so the response can say so (a
 // bare string has no room for a path_too_long flag, so the count is a member
@@ -343,7 +332,7 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 		offset := a.Int("offset")
 		snap, size, _, err := v.ReadNoteRange(ctx, a.Str("path"), offset, a.Int("max_bytes"))
 		if err != nil {
-			return prefixed(v, "failed to read note: ", err)
+			return toolError(v, err)
 		}
 		if exp := a.Str("expected_version"); exp != "" && exp != snap.Version {
 			return errorResult(fmt.Sprintf("version conflict: the note changed since its first part was read (expected_version differs from the current version %s). Call get_note again from offset 0 without expected_version, and read all parts again.", snap.Version))
@@ -456,26 +445,53 @@ func commaInt(n int) string {
 
 func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("get_frontmatter",
-		"Read the YAML frontmatter of a note as one JSON object, with the keys the note has. "+
-			"A note without frontmatter returns {}. "+
+		"Read the YAML frontmatter of a note. "+
+			"The response has path (the note that was read), frontmatter (one JSON object with the keys the note has, {} for a note without frontmatter) and notes. "+
 			"Only the start of the note is read, however long the note is. "+
 			"The frontmatter is returned when it is at most 90,000 bytes as JSON and fits in the response (about 100 KB once quotes, line breaks and < > & characters are escaped); otherwise the call is an error that says which limit was exceeded, and the note can still be read with get_note. "+
 			"To read the whole note, use get_note. For links and tags as well, use get_note_metadata.",
 		reqStrParam("path", notePathDesc),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		fm, err := v.GetFrontmatter(a.Str("path"))
+		rel, err := v.AddressNote(a.Str("path"))
 		if err != nil {
-			return prefixed(v, "failed to get frontmatter: ", err)
+			return toolError(v, err)
 		}
-		text, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, HardCapBytes-256)
+		head, partial, err := v.ReadNoteHead(rel, vault.FrontmatterHeadBytes)
+		if err != nil {
+			return toolError(v, err)
+		}
+		fm, err := vault.ParseFrontmatterHead(head, partial)
+		if err != nil {
+			return toolError(v, err)
+		}
+		var c clipper
+		n := a.Notes()
+		res := frontmatterResult{Frontmatter: fm}
+		res.Path, res.PathTooLong = c.path(rel)
+		c.addNotes(&n)
+		res.Notes = n
+		// The frontmatter gets what the rest of the response leaves of the cap.
+		frame := res
+		frame.Frontmatter = map[string]any{}
+		room := HardCapBytes - wireSize(jsonResult(frame)) - 16
+		_, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, room)
 		switch {
 		case err != nil:
 			return errorResult("get_frontmatter cannot return this note's frontmatter: " + err.Error() + ". Read the note with get_note to see the text.")
 		case tooLarge != "":
 			return errorResult("get_frontmatter cannot return this note's frontmatter: " + tooLarge + ". Read the start of the note with get_note: the frontmatter is the text between the first two --- lines.")
 		}
-		return mcp.NewToolResultText(text)
+		return jsonResult(res)
 	})
+}
+
+// frontmatterResult is the answer of get_frontmatter: the note, its
+// frontmatter as an object ({} when it has none) and the notes about the call.
+type frontmatterResult struct {
+	Path        string         `json:"path"`
+	PathTooLong bool           `json:"path_too_long,omitempty"`
+	Frontmatter map[string]any `json:"frontmatter"`
+	Notes       Notes          `json:"notes"`
 }
 
 type metadataResult struct {
@@ -526,17 +542,17 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 		// One stat walk addresses the note and reads both edge lists.
 		rel, outEdges, backEdges, err := v.NoteLinkEdges(a.Str("path"))
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 		// One bounded pass gives the version of the whole note and the head that
 		// holds the frontmatter; memory does not depend on the size of the note.
 		snap, _, headCut, err := v.ReadNoteRange(ctx, rel, 0, vault.FrontmatterHeadBytes)
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 		fm, err := vault.ParseFrontmatterHead(snap.Content, headCut)
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 
 		n := a.Notes()
