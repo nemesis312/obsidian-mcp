@@ -257,9 +257,12 @@ type onDiskBudget struct{ dirs, names int }
 // argument that matched through a case- or Unicode-insensitive file system
 // ("SUB/deep note.md", NFD "café") yields the canonical path. A segment is
 // replaced only when exactly one entry of its folder has the same links.Key
-// and that entry is the file the given spelling reaches (os.SameFile), so a
-// key collision between two different entries ("info" and "i\u0307nfo" by
-// lowercasing "\u0130") never swaps one for the other. When a folder cannot be
+// and, when the given spelling exists (a case- or Unicode-insensitive file
+// system reaches an entry through it), that entry is the file the given
+// spelling reaches (os.SameFile), so a key collision between two different
+// entries ("info" and "i\u0307nfo" by lowercasing "\u0130") never swaps one
+// for the other. A spelling that does not exist at all (a case-sensitive file
+// system) takes the unique key match. When a folder cannot be
 // read, or the work bound is reached, the rest is kept as given (it was
 // validated before, so the fallback can only be a less canonical spelling).
 func (v *Vault) onDiskName(rel string) string {
@@ -304,12 +307,22 @@ func (v *Vault) onDiskNameWith(rel string, b *onDiskBudget) string {
 				n++
 			}
 		}
-		if !exact && n == 1 && sameEntry(filepath.Join(dir, seg), filepath.Join(dir, match)) {
+		if !exact && n == 1 && canonicalMatch(filepath.Join(dir, seg), filepath.Join(dir, match)) {
 			segs[i] = match
 		}
 		dir = filepath.Join(dir, segs[i])
 	}
 	return strings.Join(segs, "/")
+}
+
+// canonicalMatch reports whether match may replace the given spelling. A given
+// spelling that exists must be the same entry as match; one that is not there
+// (case-sensitive file system) is replaced; any other Lstat failure keeps it.
+func canonicalMatch(given, match string) bool {
+	if _, err := os.Lstat(given); err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return sameEntry(given, match)
 }
 
 // sameEntry reports whether a and b are the same file system entry.

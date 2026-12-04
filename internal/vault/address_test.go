@@ -481,8 +481,33 @@ func TestOnDiskNameSubstitutesOnlySameFile(t *testing.T) {
 		return
 	}
 	a, err1 := os.Lstat(filepath.Join(v.Root(), filepath.FromSlash(given)))
+	if errors.Is(err1, fs.ErrNotExist) {
+		return // a spelling that is not there (case-sensitive file system) is canonicalized
+	}
 	b, err2 := os.Lstat(filepath.Join(v.Root(), filepath.FromSlash(got)))
 	if err1 != nil || err2 != nil || !os.SameFile(a, b) {
 		t.Errorf("onDiskName(%q) = %q, a different entry than the given spelling", given, got)
+	}
+}
+
+// A given spelling that does not exist is replaced by the unique entry with
+// the same key; this holds on a case-sensitive file system (the spelling is
+// missing) and on a case-insensitive one (it reaches the same entry).
+func TestOnDiskNameCanonicalizesMissingSpelling(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "Foo Bar/Note One.md", "n")
+	if got, want := v.onDiskName("foo bar/NOTE ONE.md"), "Foo Bar/Note One.md"; got != want {
+		t.Errorf("onDiskName = %q, want %q", got, want)
+	}
+	// Two entries sharing a key are never guessed between.
+	writeRaw(t, v, "Dup/x.md", "x")
+	writeRaw(t, v, "dUP/y.md", "y")
+	a, errA := os.Lstat(filepath.Join(v.Root(), "Dup"))
+	b, errB := os.Lstat(filepath.Join(v.Root(), "dUP"))
+	if errA != nil || errB != nil || os.SameFile(a, b) {
+		return // the file system folds both spellings into one folder
+	}
+	if got := v.onDiskName("DUP/x.md"); got != "DUP/x.md" {
+		t.Errorf("onDiskName(DUP/x.md) = %q, want the given spelling", got)
 	}
 }
