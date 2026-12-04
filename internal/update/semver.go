@@ -22,7 +22,8 @@ type semver struct {
 
 // Canonical returns v as a "v"-prefixed semantic version and true. A git
 // describe string becomes the base version with build metadata ("v2.0.0-3-gabc1234-dirty"
-// is "v2.0.0+3.gabc1234.dirty"), so it compares equal to its base. Anything
+// is "v2.0.0+3.gabc1234.dirty"), and "v2.0.0-dirty" (a tag with local edits)
+// is "v2.0.0+dirty", so both compare equal to their base. Anything
 // that is not a semantic version comes back trimmed and unchanged with false.
 func Canonical(v string) (string, bool) {
 	v = strings.TrimSpace(v)
@@ -36,6 +37,11 @@ func Canonical(v string) (string, bool) {
 				meta += ".dirty"
 			}
 			return withV(m[1]) + "+" + meta, true
+		}
+	}
+	if base, ok := strings.CutSuffix(v, "-dirty"); ok && !strings.Contains(base, "+") {
+		if _, err := parse(base); err == nil {
+			return withV(base) + "+dirty", true
 		}
 	}
 	if _, err := parse(v); err != nil {

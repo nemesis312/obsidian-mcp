@@ -22,6 +22,9 @@ func TestCanonical(t *testing.T) {
 		{"v2.0.0-3-gabc1234", "v2.0.0+3.gabc1234", true},
 		{"v2.0.0-3-gabc1234-dirty", "v2.0.0+3.gabc1234.dirty", true},
 		{"v2.0.0-rc.1-3-gabc1234", "v2.0.0-rc.1+3.gabc1234", true},
+		{"v2.0.0-dirty", "v2.0.0+dirty", true},
+		{"2.0.0-dirty", "v2.0.0+dirty", true},
+		{"v2.0.0-rc.1-dirty", "v2.0.0-rc.1+dirty", true},
 		{"v2.0.1-0.20261203120000-abcdef123456", "v2.0.1-0.20261203120000-abcdef123456", true},
 		{"v2.0.1-0.20261203120000-abcdef123456+dirty", "v2.0.1-0.20261203120000-abcdef123456+dirty", true},
 		{"abc1234", "abc1234", false},
@@ -71,6 +74,7 @@ func TestCompareDetails(t *testing.T) {
 	eq := [][2]string{
 		{"v1.0.0+a", "v1.0.0+b"},
 		{"v2.0.0-3-gabc1234-dirty", "v2.0.0"},
+		{"v2.0.0-dirty", "v2.0.0"},
 		{"v2.0.0", "2.0.0"},
 		{"v1.0.0-rc.1+x", "1.0.0-rc.1"},
 	}

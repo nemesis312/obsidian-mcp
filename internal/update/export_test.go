@@ -13,3 +13,6 @@ func (c *Checker) SetClock(now func() time.Time) { c.now = now }
 
 // SetTimeout replaces the checker's own timeout.
 func (c *Checker) SetTimeout(d time.Duration) { c.timeout = d; c.client.Timeout = d }
+
+// Transport is the round tripper the checker sends requests with.
+func (c *Checker) Transport() http.RoundTripper { return c.client.Transport }

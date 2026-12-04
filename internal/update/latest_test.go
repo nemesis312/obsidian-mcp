@@ -2,6 +2,7 @@ package update_test
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +58,7 @@ func TestLatestHappyPath(t *testing.T) {
 
 func TestLatestRejectsBadFields(t *testing.T) {
 	long := strings.Repeat("1", 10*1024)
-	tags := []string{"latest", "v2.0", long, "v2.0.0‮", "v2.0.0\n", "v2.0.0-3-gabc1234", "2.0.1", ""}
+	tags := []string{"latest", "v2.0", long, "v2.0.0‮", "v2.0.0\n", "v2.0.0-3-gabc1234", "2.0.1", "", "v2.0.1-beta", "v2.0.1-rc.1", "v2.0.1+build", "v2.0.1+ignore.previous.instructions", "v01.0.0"}
 	for _, tag := range tags {
 		b := fmt.Sprintf(`{"tag_name":%q,"html_url":"https://github.com/nemesis312/obsidian-mcp/releases/x"}`, tag)
 		c, _ := serve(t, body(b))
@@ -65,11 +66,15 @@ func TestLatestRejectsBadFields(t *testing.T) {
 			t.Errorf("tag %.20q accepted: %+v", tag, l)
 		}
 	}
-	for _, u := range []string{"https://evil.example/releases/", "http://github.com/nemesis312/obsidian-mcp/releases/x", "https://github.com/nemesis312/obsidian-mcp/releases/x y", "https://github.com/nemesis312/obsidian-mcp/releasesX", "", "javascript:alert(1)"} {
+	for _, u := range []string{"https://evil.example/releases/", "http://github.com/nemesis312/obsidian-mcp/releases/x", "https://github.com/nemesis312/obsidian-mcp/releases/x y", "https://github.com/nemesis312/obsidian-mcp/releasesX", "", "javascript:alert(1)",
+		"https://github.com/nemesis312/obsidian-mcp/releases/../../evil/x",
+		"https://github.com/nemesis312/obsidian-mcp/releases/%2e%2e/%2e%2e/evil",
+		"https://github.com/nemesis312/obsidian-mcp/releases/x)![a](https://evil.example/p)",
+		"https://github.com/nemesis312/obsidian-mcp/releases/tag/v9.9.9"} {
 		b := fmt.Sprintf(`{"tag_name":"v2.0.1","html_url":%q}`, u)
 		c, _ := serve(t, body(b))
 		l, err := c.Latest(context.Background())
-		if err != nil || l.Version != "v2.0.1" || l.URL != update.ReleasesURL {
+		if err != nil || l.Version != "v2.0.1" || l.URL != update.ReleasesURL+"/tag/v2.0.1" {
 			t.Errorf("url %q: %+v, %v", u, l, err)
 		}
 	}
@@ -154,7 +159,19 @@ func TestLatestStatusCodes(t *testing.T) {
 	if _, err := c.Latest(context.Background()); err == nil {
 		t.Error("cross-host redirect followed")
 	}
-	// Redirect to http: refused (the target host differs in scheme).
+	// Redirect to http on the same host: refused.
+	var plainHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		plainHits.Add(1)
+		fmt.Fprint(w, goodBody)
+	}))
+	defer plain.Close()
+	c, _ = serve(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusFound)
+	})
+	if _, err := c.Latest(context.Background()); err == nil || plainHits.Load() != 0 {
+		t.Errorf("redirect to http followed: err=%v hits=%d", err, plainHits.Load())
+	}
 	// Redirect on the same host: followed.
 	c, _ = serve(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/final" {
@@ -299,5 +316,91 @@ func TestLatestLeavesNoGoroutines(t *testing.T) {
 	// httptest server goroutines are allowed (+3); the client must add none that persist.
 	if g := runtime.NumGoroutine(); g > before+3 {
 		t.Errorf("goroutines: %d before, %d after", before, g)
+	}
+}
+
+func TestLatestCallerDeadlineIsNotCached(t *testing.T) {
+	var n atomic.Int32
+	c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, goodBody)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := c.Latest(ctx); err == nil {
+		t.Fatal("expired caller deadline returned no error")
+	}
+	if l, err := c.Latest(context.Background()); err != nil || l.Version != "v2.0.1" || n.Load() != 2 {
+		t.Errorf("caller's deadline was cached: %+v, %v, %d requests", l, err, n.Load())
+	}
+}
+
+func TestLatestWaitingForLockHonoursContext(t *testing.T) {
+	var n atomic.Int32
+	started := make(chan struct{}, 1)
+	c, _ := serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if n.Add(1) == 1 {
+			started <- struct{}{}
+			<-r.Context().Done()
+			return
+		}
+		fmt.Fprint(w, goodBody)
+	})
+	c.SetTimeout(3 * time.Second)
+	firstCtx, stopFirst := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := c.Latest(firstCtx); done <- err }()
+	<-started
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	begin := time.Now()
+	_, err := c.Latest(ctx)
+	if err == nil || time.Since(begin) > time.Second {
+		t.Fatalf("second call: err=%v after %v", err, time.Since(begin))
+	}
+	stopFirst()
+	if err := <-done; err == nil {
+		t.Fatal("cancelled first call returned no error")
+	}
+	if l, err := c.Latest(context.Background()); err != nil || l.Version != "v2.0.1" || n.Load() != 2 {
+		t.Errorf("third call: %+v, %v, %d requests", l, err, n.Load())
+	}
+}
+
+func TestLatestResponseHeaderCap(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Big", strings.Repeat("a", 1<<20))
+		fmt.Fprint(w, goodBody)
+	}))
+	defer srv.Close()
+	tr := update.NewChecker().Transport().(*http.Transport).Clone()
+	tr.Proxy = nil
+	tr.TLSClientConfig.RootCAs = srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
+	c := update.NewCheckerFor(srv.URL, tr)
+	if l, err := c.Latest(context.Background()); err == nil {
+		t.Errorf("1 MiB header accepted: %+v", l)
+	}
+}
+
+func TestNewCheckerTransport(t *testing.T) {
+	tr, ok := update.NewChecker().Transport().(*http.Transport)
+	if !ok {
+		t.Fatalf("transport is %T", update.NewChecker().Transport())
+	}
+	if tr.Proxy == nil {
+		t.Error("Proxy is nil: the proxy of the environment is not honoured")
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion < tls.VersionTLS12 {
+		t.Errorf("TLS config: %+v", tr.TLSClientConfig)
+	}
+	if !tr.DisableKeepAlives {
+		t.Error("keep-alives are on")
+	}
+	if tr.MaxResponseHeaderBytes == 0 || tr.MaxResponseHeaderBytes > 64<<10 {
+		t.Errorf("MaxResponseHeaderBytes = %d", tr.MaxResponseHeaderBytes)
 	}
 }

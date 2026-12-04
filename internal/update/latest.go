@@ -8,7 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
+	"regexp"
 	"sync"
 	"time"
 )
@@ -17,21 +17,24 @@ const (
 	latestURL = "https://api.github.com/repos/nemesis312/obsidian-mcp/releases/latest"
 	// ReleasesURL is the page every report falls back to.
 	ReleasesURL    = "https://github.com/nemesis312/obsidian-mcp/releases"
-	releasePrefix  = ReleasesURL + "/"
 	userAgent      = "obsidian-mcp"
 	maxBody        = 256 << 10
+	maxHeaderBytes = 64 << 10
 	maxTagBytes    = 64
-	maxURLBytes    = 512
 	maxRedirects   = 3
 	successTTL     = time.Hour
 	failureTTL     = 5 * time.Minute
 	defaultTimeout = 5 * time.Second
 )
 
+// releaseTagRE is the only shape accepted for the latest release: a plain
+// stable version. Prerelease and build parts are free text and are refused.
+var releaseTagRE = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+
 // Latest is the newest release, with fields that passed validation.
 type Latest struct {
 	Version   string // canonical, "v2.0.1"
-	URL       string // always under ReleasesURL
+	URL       string // always ReleasesURL + "/tag/" + Version
 	Published time.Time
 }
 
@@ -58,7 +61,8 @@ type Checker struct {
 	timeout time.Duration
 	now     func() time.Time
 
-	mu      sync.Mutex
+	sem     chan struct{} // one fetch at a time; waiting honours the caller's context
+	mu      sync.Mutex    // guards the cache below
 	have    bool
 	value   Latest
 	err     error
@@ -70,11 +74,12 @@ type Checker struct {
 // environment, no keep-alive.
 func NewChecker() *Checker {
 	tr := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		TLSHandshakeTimeout:   defaultTimeout,
-		ResponseHeaderTimeout: defaultTimeout,
-		DisableKeepAlives:     true,
+		Proxy:                  http.ProxyFromEnvironment,
+		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
+		TLSHandshakeTimeout:    defaultTimeout,
+		ResponseHeaderTimeout:  defaultTimeout,
+		DisableKeepAlives:      true,
+		MaxResponseHeaderBytes: maxHeaderBytes,
 	}
 	return newChecker(latestURL, tr)
 }
@@ -84,7 +89,7 @@ func newChecker(rawURL string, rt http.RoundTripper) *Checker {
 	if u, err := url.Parse(rawURL); err == nil {
 		host = u.Host
 	}
-	c := &Checker{url: rawURL, timeout: defaultTimeout, now: time.Now}
+	c := &Checker{url: rawURL, timeout: defaultTimeout, now: time.Now, sem: make(chan struct{}, 1)}
 	c.client = &http.Client{
 		Transport: rt,
 		Timeout:   defaultTimeout,
@@ -103,7 +108,6 @@ func newChecker(rawURL string, rt http.RoundTripper) *Checker {
 
 type releaseJSON struct {
 	TagName     string `json:"tag_name"`
-	HTMLURL     string `json:"html_url"`
 	PublishedAt string `json:"published_at"`
 	Draft       bool   `json:"draft"`
 	Prerelease  bool   `json:"prerelease"`
@@ -114,21 +118,44 @@ type releaseJSON struct {
 // ctx or the checker's timeout, whichever comes first. The error text is short
 // and names no host internals.
 func (c *Checker) Latest(ctx context.Context) (Latest, error) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.have && c.now().Before(c.expires) {
-		return c.value, c.err
+	if v, err, ok := c.cached(); ok {
+		return v, err
+	}
+	select {
+	case c.sem <- struct{}{}:
+		defer func() { <-c.sem }()
+	case <-ctx.Done():
+		return Latest{}, errCancelled
+	}
+	if err := ctx.Err(); err != nil {
+		return Latest{}, errCancelled
+	}
+	if v, err, ok := c.cached(); ok { // another caller fetched while this one waited
+		return v, err
 	}
 	v, err := c.fetch(ctx)
-	if errors.Is(err, errCancelled) {
-		return Latest{}, err // the caller gave up: not the server's fault, so not cached
+	if err != nil && (errors.Is(err, errCancelled) || ctx.Err() != nil) {
+		// The caller gave up or its own deadline passed: that says nothing
+		// about the server, so it is not cached.
+		return Latest{}, errCancelled
 	}
 	ttl := successTTL
 	if err != nil {
 		ttl = failureTTL
 	}
+	c.mu.Lock()
 	c.have, c.value, c.err, c.expires = true, v, err, c.now().Add(ttl)
+	c.mu.Unlock()
 	return v, err
+}
+
+func (c *Checker) cached() (Latest, error, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.have && c.now().Before(c.expires) {
+		return c.value, c.err, true
+	}
+	return Latest{}, nil, false
 }
 
 func (c *Checker) fetch(ctx context.Context) (Latest, error) {
@@ -189,40 +216,22 @@ func classify(ctx context.Context, err error) error {
 	return errRequest
 }
 
-// validate keeps only fields that are safe to show: a canonical semantic
-// version and a URL under the project's releases page. The release name and
-// body, which anyone with write access could fill with text aimed at a model,
-// are never decoded.
+// validate keeps only fields that are safe to show: a plain stable version and
+// a link built from it. html_url, the release name and the body, which anyone
+// with write access could fill with text or links aimed at a model, are never
+// trusted or decoded.
 func validate(r releaseJSON) (Latest, error) {
 	if r.Draft || r.Prerelease {
 		return Latest{}, errNoRelease
 	}
-	if len(r.TagName) > maxTagBytes {
+	if len(r.TagName) > maxTagBytes || !releaseTagRE.MatchString(r.TagName) {
 		return Latest{}, errBadVersion2
 	}
-	if c, ok := Canonical(r.TagName); !ok || c != r.TagName {
-		return Latest{}, errBadVersion2
-	}
-	out := Latest{Version: r.TagName, URL: ReleasesURL}
-	if validReleaseURL(r.HTMLURL) {
-		out.URL = r.HTMLURL
-	}
+	out := Latest{Version: r.TagName, URL: ReleasesURL + "/tag/" + r.TagName}
 	if t, err := time.Parse(time.RFC3339, r.PublishedAt); err == nil {
 		out.Published = t
 	}
 	return out, nil
-}
-
-func validReleaseURL(s string) bool {
-	if len(s) > maxURLBytes || !strings.HasPrefix(s, releasePrefix) {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if c := s[i]; c <= ' ' || c >= 0x7f || c == '\\' || c == '"' || c == '<' || c == '>' {
-			return false
-		}
-	}
-	return true
 }
 
 // Report is the outcome of comparing the running build with the latest release.

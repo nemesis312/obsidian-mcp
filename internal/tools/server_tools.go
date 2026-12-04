@@ -74,7 +74,7 @@ func registerGetServerVersion(s *server.MCPServer, _ *vault.Vault) {
 	newReadTool("get_server_version",
 		"Get the version of this server: name, version, commit, build date and Go version. "+
 			"With check_latest=true it also asks whether a newer release exists. "+
-			"That makes one HTTPS request to the GitHub Releases API (nothing else is contacted), sends no vault data and no note, path, user or machine name, and changes nothing. "+
+			"That makes one HTTPS request to the GitHub Releases API (through your configured HTTPS proxy, if any; nothing else is contacted), sends no vault data and no note, path, user or machine name, and changes nothing. "+
 			"Use check_latest=true only when the user asks about updates, or when a problem may be fixed in a newer version; otherwise leave it false, which makes no request at all. "+
 			"Offline, or when the request fails or is switched off, latest is \"unknown\" and a note says why; that is not an error. "+
 			"The server never updates itself: when update_available is true, tell the user, who installs the new release (how_to_update says how). "+

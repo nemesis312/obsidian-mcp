@@ -10,9 +10,35 @@ import (
 	"testing"
 )
 
-// TestOnlyUpdateImportsNet fails when any package other than internal/update
-// can open a network connection. net/url only parses text; internal/links
-// uses it to unescape a link target, so it alone may import it.
+// denied reports whether importing path is restricted, and the packages
+// (relative to the module root, slash-separated, matched exactly) allowed to
+// import it.
+//
+//   - net, net/...: open a connection; only internal/update may. net/url only
+//     parses text; internal/links uses it to unescape a link target.
+//   - crypto/tls: only internal/update, for the version check's transport.
+//   - os/exec: nothing in the shipped code runs a program.
+//   - syscall, golang.org/x/sys/...: internal/vault only, for the write lock
+//     and the atomic rename (file locking, open flags, Windows file APIs).
+func denied(path, pkg string) (restricted, allowed bool) {
+	switch {
+	case path == "net/url":
+		return true, pkg == "internal/update" || pkg == "internal/links"
+	case path == "net" || strings.HasPrefix(path, "net/"):
+		return true, pkg == "internal/update"
+	case path == "crypto/tls":
+		return true, pkg == "internal/update"
+	case path == "os/exec":
+		return true, false
+	case path == "syscall", path == "golang.org/x/sys", strings.HasPrefix(path, "golang.org/x/sys/"):
+		return true, pkg == "internal/vault"
+	}
+	return false, false
+}
+
+// TestOnlyUpdateImportsNet fails when a first-party package other than the
+// allowed ones can open a network connection, speak TLS, run a program or
+// reach the operating system directly.
 func TestOnlyUpdateImportsNet(t *testing.T) {
 	root := filepath.Join("..", "..")
 	fset := token.NewFileSet()
@@ -29,10 +55,12 @@ func TestOnlyUpdateImportsNet(t *testing.T) {
 		if !strings.HasSuffix(p, ".go") || strings.HasSuffix(p, "_test.go") {
 			return nil
 		}
-		dir := filepath.ToSlash(filepath.Dir(p))
-		if strings.HasSuffix(dir, "internal/update") {
+		rel, rerr := filepath.Rel(root, filepath.Dir(p))
+		if rerr != nil {
+			t.Errorf("rel %s: %v", p, rerr)
 			return nil
 		}
+		pkg := filepath.ToSlash(rel)
 		f, perr := parser.ParseFile(fset, p, nil, parser.ImportsOnly)
 		if perr != nil {
 			t.Errorf("parse %s: %v", filepath.ToSlash(p), perr)
@@ -40,13 +68,9 @@ func TestOnlyUpdateImportsNet(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			path, _ := strconv.Unquote(imp.Path.Value)
-			if path != "net" && !strings.HasPrefix(path, "net/") {
-				continue
+			if restricted, allowed := denied(path, pkg); restricted && !allowed {
+				t.Errorf("%s imports %q: package %q may not", filepath.ToSlash(p), path, pkg)
 			}
-			if path == "net/url" && strings.HasSuffix(dir, "internal/links") {
-				continue
-			}
-			t.Errorf("%s imports %q: only internal/update may", filepath.ToSlash(p), path)
 		}
 		return nil
 	})
