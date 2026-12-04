@@ -1,0 +1,292 @@
+{
+ "generated": {
+  "notes": 402,
+  "sha256": "828b6693d764adf869ddb020c73941b00d5baf6215aa2f68109bfb3b40593f01"
+ },
+ "linkvault": {
+  "CaseLinks.md": {
+   "in": null,
+   "out": [
+    "Home.md|note|wikilink|false|links_to",
+    "Upper/Shout.MD|note|wikilink|false|links_to",
+    "deep/sub/Deep Note.md|note|wikilink|false|links_to",
+    "ghost target|unresolved|wikilink|false|links_to"
+   ]
+  },
+  "Code.md": {
+   "in": null,
+   "out": [
+    "Home.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Dups.md": {
+   "in": null,
+   "out": [
+    "a/Dup.md|note|wikilink|true|links_to",
+    "b/c/Dup.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Embeds.md": {
+   "in": null,
+   "out": [
+    "Home.md|note|embed|false|links_to",
+    "assets/pic.png|attachment|embed|false|links_to",
+    "docs/doc.pdf|attachment|embed|false|links_to",
+    "missing.png|unresolved|embed|false|links_to"
+   ]
+  },
+  "Front.md": {
+   "in": null,
+   "out": [
+    "Home.md|note|wikilink|false|links_to",
+    "deep/sub/Deep Note.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Home.md": {
+   "in": [
+    "CaseLinks.md|note|wikilink|false|links_to",
+    "Code.md|note|wikilink|false|links_to",
+    "Embeds.md|note|embed|false|links_to",
+    "Front.md|note|wikilink|false|links_to",
+    "md/Forms.md|note|markdown|false|links_to"
+   ],
+   "out": [
+    "deep/sub/Deep Note.md|note|wikilink|false|links_to",
+    "ghost target|unresolved|wikilink|false|links_to",
+    "v1.2 notes.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Lonely.md": {
+   "in": null,
+   "out": null
+  },
+  "NFC.md": {
+   "in": null,
+   "out": [
+    "café|unresolved|wikilink|false|links_to"
+   ]
+  },
+  "Peer.md": {
+   "in": [
+    "md/Forms.md|note|markdown|false|links_to",
+    "md/ProbeWiki.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  },
+  "ProbeSuffix2.md": {
+   "in": null,
+   "out": [
+    "deep/sub/Deep Note.md|note|wikilink|false|links_to"
+   ]
+  },
+  "README.md": {
+   "in": null,
+   "out": null
+  },
+  "SelfLink.md": {
+   "in": null,
+   "out": null
+  },
+  "SuffixProbe.md": {
+   "in": null,
+   "out": [
+    "b/c/Dup.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Table.md": {
+   "in": null,
+   "out": [
+    "deep/sub/Deep Note.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Upper/Shout.MD": {
+   "in": [
+    "CaseLinks.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  },
+  "a/Dup.md": {
+   "in": [
+    "Dups.md|note|wikilink|true|links_to",
+    "md/Forms.md|note|markdown|false|links_to"
+   ],
+   "out": null
+  },
+  "b/Dup.md": {
+   "in": [
+    "b/Linker.md|note|wikilink|true|links_to",
+    "b/ProbeMdDup.md|note|markdown|true|links_to"
+   ],
+   "out": null
+  },
+  "b/Linker.md": {
+   "in": null,
+   "out": [
+    "b/Dup.md|note|wikilink|true|links_to"
+   ]
+  },
+  "b/ProbeMdDup.md": {
+   "in": null,
+   "out": [
+    "b/Dup.md|note|markdown|true|links_to"
+   ]
+  },
+  "b/c/Dup.md": {
+   "in": [
+    "Dups.md|note|wikilink|false|links_to",
+    "SuffixProbe.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  },
+  "deep/sub/Deep Note.md": {
+   "in": [
+    "CaseLinks.md|note|wikilink|false|links_to",
+    "Front.md|note|wikilink|false|links_to",
+    "Home.md|note|wikilink|false|links_to",
+    "ProbeSuffix2.md|note|wikilink|false|links_to",
+    "Table.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  },
+  "deep/sub/ProbeTie.md": {
+   "in": null,
+   "out": [
+    "deep/sub/Twin.md|note|wikilink|true|links_to"
+   ]
+  },
+  "deep/sub/ProbeTieMd.md": {
+   "in": null,
+   "out": [
+    "deep/sub/Twin.md|note|markdown|true|links_to"
+   ]
+  },
+  "deep/sub/Twin.md": {
+   "in": [
+    "deep/sub/ProbeTie.md|note|wikilink|true|links_to",
+    "deep/sub/ProbeTieMd.md|note|markdown|true|links_to"
+   ],
+   "out": null
+  },
+  "md/Forms.md": {
+   "in": null,
+   "out": [
+    "../../outside|unresolved|markdown|false|links_to",
+    "Home.md|note|markdown|false|links_to",
+    "Peer.md|note|markdown|false|links_to",
+    "a/Dup.md|note|markdown|false|links_to",
+    "assets/pic.png|attachment|markdown|false|links_to",
+    "md/Percent Note.md|note|markdown|false|links_to",
+    "md/Spaced Note.md|note|markdown|false|links_to"
+   ]
+  },
+  "md/Peer.md": {
+   "in": [
+    "md/ProbeDotSlash.md|note|markdown|false|links_to"
+   ],
+   "out": null
+  },
+  "md/Percent Note.md": {
+   "in": [
+    "md/Forms.md|note|markdown|false|links_to"
+   ],
+   "out": null
+  },
+  "md/ProbeDotSlash.md": {
+   "in": null,
+   "out": [
+    "md/Peer.md|note|markdown|false|links_to"
+   ]
+  },
+  "md/ProbeWiki.md": {
+   "in": null,
+   "out": [
+    "Peer.md|note|wikilink|false|links_to"
+   ]
+  },
+  "md/Spaced Note.md": {
+   "in": [
+    "md/Forms.md|note|markdown|false|links_to"
+   ],
+   "out": null
+  },
+  "q/Twin.md": {
+   "in": null,
+   "out": null
+  },
+  "v1.2 notes.md": {
+   "in": [
+    "Home.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  }
+ },
+ "relvault": {
+  "Aliased.md": {
+   "in": [
+    "Hub.md|note|wikilink|false|related_to"
+   ],
+   "out": null
+  },
+  "Bad.md": {
+   "in": null,
+   "out": [
+    "Old decision.md|note|wikilink|false|links_to"
+   ]
+  },
+  "Hub.md": {
+   "in": null,
+   "out": [
+    "Aliased.md|note|wikilink|false|related_to",
+    "Old decision.md|note|wikilink|false|supersedes",
+    "docs/Md Target.md|note|markdown|false|related_to",
+    "missing target|unresolved|wikilink|false|blocks",
+    "sub/Cause.md|note|wikilink|false|caused_by"
+   ]
+  },
+  "Old decision.md": {
+   "in": [
+    "Bad.md|note|wikilink|false|links_to",
+    "Hub.md|note|wikilink|false|supersedes",
+    "Unquoted.md|note|wikilink|false|links_to"
+   ],
+   "out": null
+  },
+  "Peer.md": {
+   "in": [
+    "proj/Decision.md|note|wikilink|false|informs"
+   ],
+   "out": null
+  },
+  "Unquoted.md": {
+   "in": null,
+   "out": [
+    "Old decision.md|note|wikilink|false|links_to"
+   ]
+  },
+  "docs/Md Target.md": {
+   "in": [
+    "Hub.md|note|markdown|false|related_to"
+   ],
+   "out": null
+  },
+  "proj/Decision.md": {
+   "in": null,
+   "out": [
+    "Peer.md|note|wikilink|false|informs",
+    "proj/Peer.md|note|markdown|false|extends"
+   ]
+  },
+  "proj/Peer.md": {
+   "in": [
+    "proj/Decision.md|note|markdown|false|extends"
+   ],
+   "out": null
+  },
+  "sub/Cause.md": {
+   "in": [
+    "Hub.md|note|wikilink|false|caused_by"
+   ],
+   "out": null
+  }
+ }
+}

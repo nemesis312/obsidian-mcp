@@ -1,0 +1,60 @@
+# title	slug	lossy	id(api)	id(my-api)
+JWT refresh strategy	jwt-refresh-strategy	0	api-jwt-refresh-strategy	my-api-jwt-refresh-strategy-ad2f
+Hello, World!	hello-world	0	api-hello-world	my-api-hello-world-8089
+Use (new) cache: v2	use-new-cache-v2	0	api-use-new-cache-v2	my-api-use-new-cache-v2-635e
+Release 2.0.1	release-2-0-1	0	api-release-2-0-1	my-api-release-2-0-1-5db7
+Don't panic	don-t-panic	0	api-don-t-panic	my-api-don-t-panic-6318
+a/b\c:d	a-b-c-d	0	api-a-b-c-d	my-api-a-b-c-d-405d
+Café Résumé	cafe-resume	1	api-cafe-resume-d8c6	my-api-cafe-resume-1d28
+Café Résumé	cafe-resume	1	api-cafe-resume-d8c6	my-api-cafe-resume-1d28
+año	ano	1	api-ano-c944	my-api-ano-d9c9
+ano	ano	0	api-ano	my-api-ano-5f74
+Árbol	arbol	1	api-arbol-31ee	my-api-arbol-0a1a
+Ñandú	nandu	1	api-nandu-4576	my-api-nandu-216f
+İstanbul	istanbul	1	api-istanbul-d57e	my-api-istanbul-5c3b
+Straße	straße	0	api-straße	my-api-straße-6ae4
+Ångström	angstrom	1	api-angstrom-56ee	my-api-angstrom-7aa2
+łódź	łodz	1	api-łodz-dc07	my-api-łodz-b794
+C	c	0	api-c	my-api-c-3f59
+C++	c	1	api-c-d3e4	my-api-c-33ad
+C#	c	1	api-c-c702	my-api-c-8608
+100%	100	1	api-100-06c5	my-api-100-bb16
+a&b	a-b	1	api-a-b-1048	my-api-a-b-4342
+x²	x2	1	api-x2-a9f9	my-api-x2-57f8
+x2	x2	0	api-x2	my-api-x2-73da
+ﬁle	file	1	api-file-3c7b	my-api-file-7eb4
+ＣＯＮ	con-	1	api-con--7d10	my-api-con--286f
+😀 emoji	emoji	1	api-emoji-d459	my-api-emoji-9a68
+❤️ love	love	1	api-love-3663	my-api-love-483d
+Привет Мир	привет-мир	0	api-привет-мир	my-api-привет-мир-e306
+й	й	0	api-й	my-api-й-bb94
+и	и	0	api-и	my-api-и-2f95
+ёж	ёж	0	api-ёж	my-api-ёж-06ca
+άνθρωπος	ανθρωπος	1	api-ανθρωπος-2269	my-api-ανθρωπος-1c22
+Αθήνα	αθηνα	1	api-αθηνα-3f44	my-api-αθηνα-906d
+日本語のタイトル	日本語のタイトル	0	api-日本語のタイトル	my-api-日本語のタイトル-4b44
+中文标题	中文标题	0	api-中文标题	my-api-中文标题-3406
+한국어 제목	한국어-제목	0	api-한국어-제목	my-api-한국어-제목-66ff
+สวัสดี	สวัสดี	0	api-สวัสดี	my-api-สวัสดี-dd70
+नमस्ते	नमस्ते	0	api-नमस्ते	my-api-नमस्ते-59a0
+مرحبا	مرحبا	0	api-مرحبا	my-api-مرحبا-8f67
+שלום	שלום	0	api-שלום	my-api-שלום-c14d
+con	con-	1	api-con--5ebf	my-api-con--c4a2
+CON	con-	1	api-con--5ebf	my-api-con--c4a2
+con-	con-	1	api-con--c1c2	my-api-con--ca61
+nul.txt	nul-txt	0	api-nul-txt	my-api-nul-txt-a9e4
+com1	com1-	1	api-com1--4a61	my-api-com1--00f2
+COM¹	com1-	1	api-com1--4e97	my-api-com1--c33d
+!!!	untitled-e84c538e	1	api-untitled-e84c538e-7397	my-api-untitled-e84c538e-091d
+???	untitled-a03b221c	1	api-untitled-a03b221c-8468	my-api-untitled-a03b221c-a766
+..	untitled-5ec1f7e7	1	api-untitled-5ec1f7e7-7e7e	my-api-untitled-5ec1f7e7-00ce
+	untitled-e3b0c442	1	api-untitled-e3b0c442-7bb8	my-api-untitled-e3b0c442-61c5
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	0	api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	my-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-70ac
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	1	api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-5838	my-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-0412
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa one	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	1	api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-9f29	my-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-7696
+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa two	aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	1	api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-f590	my-api-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1e32
+Decisión sobre la autenticación de usuarios en el servicio de pagos primera	decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d	1	api-decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d-2e85	my-api-decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d-d174
+Decisión sobre la autenticación de usuarios en el servicio de pagos segunda	decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d	1	api-decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d-4d7a	my-api-decision-sobre-la-autenticacion-de-usuarios-en-el-servicio-d-eb21
+a‮b	ab	1	api-ab	my-api-ab-4598
+a​b	ab	1	api-ab	my-api-ab-4598
+tab\there\nnewline	tab-here-newline	0	api-tab-here-newline	my-api-tab-here-newline-a2b3

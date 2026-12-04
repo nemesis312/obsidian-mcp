@@ -1,30 +1,15 @@
 package markdown
 
 import (
-	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Tag patterns:
 // #tag
 // #nested/tag
 // frontmatter: tags: [tag1, tag2]
-
-var inlineTagRegex = regexp.MustCompile(`(?:^|\s)#([a-zA-Z0-9/_-]+)`)
-
-// ParseInlineTags extracts inline tags from markdown content
-func ParseInlineTags(content string) []string {
-	matches := inlineTagRegex.FindAllStringSubmatch(content, -1)
-	var tags []string
-
-	for _, match := range matches {
-		if len(match) >= 2 {
-			tags = append(tags, match[1])
-		}
-	}
-
-	return uniqueTags(tags)
-}
 
 // ParseFrontmatterTags extracts tags from frontmatter data
 func ParseFrontmatterTags(fmData map[string]interface{}) []string {
@@ -45,33 +30,6 @@ func ParseFrontmatterTags(fmData map[string]interface{}) []string {
 	}
 
 	return uniqueTags(tags)
-}
-
-// ParseAllTags extracts both inline and frontmatter tags
-func ParseAllTags(content string, fmData map[string]interface{}) []string {
-	inline := ParseInlineTags(content)
-	frontmatter := ParseFrontmatterTags(fmData)
-
-	all := append(inline, frontmatter...)
-	return uniqueTags(all)
-}
-
-// RenameTag replaces all instances of a tag with a new name
-func RenameTag(content string, oldTag, newTag string) string {
-	// Replace inline tags
-	newPattern := "#" + newTag
-
-	// Use word boundary to avoid partial matches
-	lines := strings.Split(content, "\n")
-
-	for i, line := range lines {
-		// Match whole tag only
-		re := regexp.MustCompile(`(^|\s)#` + regexp.QuoteMeta(oldTag) + `(\s|$)`)
-		lines[i] = re.ReplaceAllString(line, "${1}"+newPattern+"${2}")
-	}
-
-	result := strings.Join(lines, "\n")
-	return result
 }
 
 // extractTagValues handles various YAML tag formats
@@ -114,4 +72,153 @@ func uniqueTags(tags []string) []string {
 	}
 
 	return result
+}
+
+// MaxNoteTags is the most distinct tags NoteTags returns for one note. A note
+// with more is cut and NoteTags reports it.
+const MaxNoteTags = 128
+
+// NoteTags returns the distinct tags of a note, frontmatter first, then inline
+// tags in document order, with the same rules rename_tag follows: inline tags
+// inside fenced code and code spans are ignored, a tag is made of Unicode
+// letters and digits, "_", "-" and "/" (#acción), a name made only of digits ("#123") is not a tag, and case
+// matters. Frontmatter "tags" and "tag" values are a string (split on commas
+// and spaces), a list of such strings or both; a leading "#" is dropped, and
+// a token that is not a valid tag name, or any non-string value, is ignored
+// (rename_tag could never name it). content is the note body, without its
+// frontmatter; fm is the decoded frontmatter, or nil, and must come from
+// ParseFrontmatter, which refuses what rename_tag refuses.
+//
+// A tag repeated is free: only distinct tags count toward MaxNoteTags.
+// truncated is true when a further distinct tag was left out. The result never
+// aliases content.
+func NoteTags(content string, fm map[string]any) (tags []string, truncated bool) {
+	seen := map[string]struct{}{}
+	add := func(t string) {
+		if t == "" {
+			return
+		}
+		if _, dup := seen[t]; dup {
+			return
+		}
+		if len(tags) >= MaxNoteTags {
+			truncated = true
+			return
+		}
+		t = strings.Clone(t)
+		seen[t] = struct{}{}
+		tags = append(tags, t)
+	}
+	for _, key := range []string{"tags", "tag"} {
+		if v, ok := fm[key]; ok {
+			frontmatterTagTokens(v, add)
+		}
+	}
+	if strings.Contains(content, "#") {
+		last := 0
+		if strings.ContainsAny(content, "`~") {
+			for _, cr := range codeRanges(content) {
+				scanInlineTags(content[last:cr[0]], add)
+				last = cr[1]
+			}
+		}
+		scanInlineTags(content[last:], add)
+	}
+	return tags, truncated
+}
+
+// isTagRune reports whether r can be part of an inline tag: a letter, a number,
+// "_", "-" or "/" (the class of tagToken's tag).
+func isTagRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '/'
+	}
+	return unicode.IsLetter(r) || unicode.IsNumber(r)
+}
+
+// scanInlineTags calls add for each inline tag of text. It finds exactly what tagToken finds, in one
+// pass without a regular expression: a '#' that starts the text or follows a
+// rune that is not a letter, number, "_", "/", "#", "&" or "-" (the rune must
+// lie after the previous tag), then one or more tag runes.
+func scanInlineTags(text string, add func(string)) {
+	lastEnd := 0
+	for i := 0; i < len(text); {
+		h := strings.IndexByte(text[i:], '#')
+		if h < 0 {
+			break
+		}
+		i += h
+		ok := i == 0
+		if !ok && i > lastEnd {
+			r, _ := utf8.DecodeLastRuneInString(text[:i])
+			ok = !isTagRune(r) && r != '#' && r != '&'
+		}
+		j := i + 1
+		if ok {
+			for j < len(text) {
+				r, w := utf8.DecodeRuneInString(text[j:])
+				if !isTagRune(r) {
+					break
+				}
+				j += w
+			}
+			if j > i+1 && hasNonNumber(text[i+1:j]) {
+				add(text[i+1 : j])
+				lastEnd = j
+			}
+		}
+		i = j
+	}
+}
+
+// isTagName reports whether s is a tag: made only of tag runes, with at least
+// one that is not a number (#1984 is not a tag in Obsidian; #y1984 is).
+func isTagName(s string) bool {
+	for _, r := range s {
+		if !isTagRune(r) {
+			return false
+		}
+	}
+	return hasNonNumber(s)
+}
+
+// hasNonNumber reports whether s has a rune that is not a Unicode number.
+// "_", "-" and "/" are not numbers, so 1984_ and 2024/q1 are tags.
+func hasNonNumber(s string) bool {
+	for _, r := range s {
+		if !unicode.IsNumber(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPureNumberTag reports whether name is not empty and made only of numbers
+// (#1984): a name Obsidian does not treat as a tag.
+func IsPureNumberTag(name string) bool { return name != "" && !hasNonNumber(name) }
+
+// frontmatterTagTokens calls add for each tag of a "tags" or "tag" value, the
+// way TagRenamer reads it: scalar strings only, split like listToken.
+func frontmatterTagTokens(v any, add func(string)) {
+	split := func(s string) {
+		for _, tok := range listToken.FindAllString(s, -1) {
+			if name := strings.TrimPrefix(tok, "#"); isTagName(name) {
+				add(name)
+			}
+		}
+	}
+	switch x := v.(type) {
+	case string:
+		split(x)
+	case []any:
+		for _, item := range x {
+			if s, ok := item.(string); ok {
+				split(s)
+			}
+		}
+	case []string:
+		for _, s := range x {
+			split(s)
+		}
+	}
 }

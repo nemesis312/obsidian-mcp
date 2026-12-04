@@ -1,4 +1,4 @@
-.PHONY: build test clean install release snapshot help
+.PHONY: build test bench coverage lint deps clean install release release-notes snapshot help
 
 # Binary name
 BINARY=obsidian-mcp
@@ -14,15 +14,19 @@ help: ## Display this help
 
 build: ## Build the binary
 	@echo "Building $(BINARY) version $(VERSION)..."
-	@go build $(LDFLAGS) -o $(BINARY) ./cmd/obsidian-mcp
+	@go build -trimpath $(LDFLAGS) -o $(BINARY) ./cmd/obsidian-mcp
 
 test: ## Run tests
 	@echo "Running tests..."
-	@go test -v -race ./...
+	@go test -v -race -timeout 30m ./...
+
+bench: ## Run benchmarks
+	@echo "Running benchmarks..."
+	@go test -run '^$$' -bench . -benchmem ./internal/...
 
 coverage: ## Run tests with coverage
 	@echo "Running tests with coverage..."
-	@go test -v -race -coverprofile=coverage.out ./...
+	@go test -v -race -timeout 30m -coverprofile=coverage.out ./...
 	@go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report written to coverage.html"
 
@@ -32,13 +36,27 @@ clean: ## Remove build artifacts
 	@rm -f coverage.out coverage.html
 	@rm -rf dist/
 
-install: build ## Install binary to GOPATH/bin
+# From a checkout this installs the working tree. Without a checkout use the
+# module path, which carries the /v2 suffix:
+#   go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest
+install: ## Install binary to GOPATH/bin (from a checkout)
 	@echo "Installing $(BINARY)..."
-	@go install $(LDFLAGS) ./cmd/obsidian-mcp
+	@go install -trimpath $(LDFLAGS) ./cmd/obsidian-mcp
 
 release: ## Create a release build (requires goreleaser)
 	@echo "Creating release..."
 	@goreleaser release --clean
+
+# Same lookup as .github/workflows/release.yml: docs/releases/<tag>.md, else
+# docs/releases/<base version>.md (v2.0.0-rc.1 uses v2.0.0.md). Usage:
+#   make release-notes TAG=v2.0.0-rc.1
+release-notes: ## Print the release notes file for TAG (empty when none)
+	@test -n "$(TAG)" || { echo "usage: make release-notes TAG=vX.Y.Z" >&2; exit 2; }
+	@tag="$(TAG)"; base="$${tag%%-*}"; base="$${base%%+*}"; \
+	for c in "$$tag" "$$base"; do \
+		if [ -f "docs/releases/$$c.md" ]; then echo "docs/releases/$$c.md"; exit 0; fi; \
+	done; \
+	echo "no release notes file for $$tag; goreleaser would use its changelog" >&2
 
 snapshot: ## Create a snapshot release
 	@echo "Creating snapshot..."
