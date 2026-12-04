@@ -641,25 +641,25 @@ See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabil
 - **In-memory index**: links, note metadata and the search corpus live in memory and are rebuilt from the notes, which stay the only source of truth. Every query refreshes it first with one stat walk of the vault; only changed notes are re-read, and the server's own writes update it in place. The note text is not kept: snippets re-read the note.
 - **Bounded work**: no tool does work that grows with the square of the vault, of a note or of a note's links. Graph walks are iterative with visit and scan limits, and hostile input (a 5 MB note, a 1 MB word, a note with 100,000 links, a hub with 10,000 backlinks, a cursor of 1 MB, a list of 10,000 seeds) is covered by tests.
 
-Measured on 10,000 generated notes (100 folders, bilingual vocabulary, 40% of the notes with frontmatter), Apple M5 Pro, `go test`, median of 15 runs (3 for the cold build). "Engine" is the work after the stat walk, which every query pays (about 45 ms at 10,000 notes). The gate is what `TestBudgets10k` asserts on CI (ten times looser under the race detector, three times on Windows); the target is what the design aims at.
+Measured on 10,000 generated notes (100 folders, bilingual vocabulary, 40% of the notes with frontmatter), Apple M5 Pro, `go test`, median of 15 runs (3 for the cold build). "Engine" is the work after the stat walk, which every query pays (about 40 ms at 10,000 notes). The gate is what `TestBudgets10k` asserts on CI (fifteen times looser under the race detector, five times on Windows); the target is what the design aims at. The full report, with the write tools, the stdio round trip, the `tools/list` size and the binary sizes, is in [docs/performance.md](docs/performance.md).
 
 | Operation | Measured | Target | Gate |
 | --- | --- | --- | --- |
-| Cold index build, with the search corpus | 0.83 s | 1.2 s | 6 s |
-| Refresh, nothing changed (the stat walk) | 43 ms | 50 ms | 250 ms |
-| Update of one note | 9 ms | 15 ms | 75 ms |
-| `search_notes`, 3 words, limit 10, engine | 0.15 ms | 5 ms | 50 ms |
+| Cold index build, with the search corpus | 0.75 s | 1.2 s | 6 s |
+| Refresh, nothing changed (the stat walk) | 37 ms | 50 ms | 250 ms |
+| Update of one note | 8.5 ms | 15 ms | 75 ms |
+| `search_notes`, 3 words, limit 10, engine | 0.14 ms | 5 ms | 50 ms |
 | `search_notes`, 16 common words, engine | 0.28 ms | 10 ms | 100 ms |
-| `search_notes`, end to end with snippets | 45 ms | 80 ms | 300 ms |
-| `query_graph`, 5 seeds, depth 2, 2,000 tokens, engine | 2.6 ms | 15 ms | 100 ms |
-| `query_graph`, end to end | 45 ms | 90 ms | 400 ms |
-| `get_neighbors`, depth 2, engine | 2.2 ms | 5 ms | 50 ms |
-| `find_path`, `max_depth` 6, engine | 0.7 ms | 10 ms | 75 ms |
-| `get_vault_overview`, engine | 8.6 ms | 10 ms | 75 ms |
-| `get_orphaned_notes`, one page, engine | 0.07 ms | 10 ms | 75 ms |
-| `list_unresolved_links`, one page, engine | 1.9 ms | 10 ms | 75 ms |
+| `search_notes`, end to end with snippets | 41 ms | 80 ms | 300 ms |
+| `query_graph`, 5 seeds, depth 2, 2,000 tokens, engine | 2.1 ms | 15 ms | 100 ms |
+| `query_graph`, end to end | 42 ms | 90 ms | 400 ms |
+| `get_neighbors`, depth 2, engine | 2.1 ms | 5 ms | 50 ms |
+| `find_path`, `max_depth` 6, engine | 0.65 ms | 10 ms | 75 ms |
+| `get_vault_overview`, engine | 8.2 ms | 10 ms | 75 ms |
+| `get_orphaned_notes`, one page, engine | 0.06 ms | 10 ms | 75 ms |
+| `list_unresolved_links`, one page, engine | 2.0 ms | 10 ms | 75 ms |
 | `get_link_graph`, one page, engine | 0.06 ms | 10 ms | 75 ms |
-| Heap retained by the whole index after a GC | 70 MB | 70 MB | 150 MB |
+| Heap retained by the whole index after a GC | 75.5 MB | 70 MB | 150 MB |
 
 The v1 server re-read the whole vault on every call: at 5,000 notes a search took about 120 ms and the orphan scan about 8 minutes. Run `make bench` for the full table (`go test -bench` over `internal/...`).
 
