@@ -25,7 +25,10 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - run: go test -timeout 60m ./...
+      # Same command as ci.yml on Linux: the timing budgets in the tests are
+      # tuned for -race (testvault.Factor) and are too tight for shared runners
+      # without it.
+      - run: go test -race -timeout 60m ./...
 
   release:
     needs: test
