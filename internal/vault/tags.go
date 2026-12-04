@@ -14,8 +14,8 @@ import (
 // TagIndex maps tag names to file paths
 type TagIndex map[string][]string
 
-// Tag queries (ListAllTags, GetNotesByTag, BuildTagIndex, TagsPage,
-// NotesByTagPage) read the index: no note is read, and the answer follows the
+// Tag queries (ListAllTags, GetNotesByTag, BuildTagIndex, TagsPage) and the
+// tag filter of list_vault_files read the index: no note is read, and the answer follows the
 // same rules as rename_tag (the index is built with markdown.NoteTags, and a
 // differential test pins "the index lists a note under a tag exactly when
 // renaming the tag changes it"): a tag is exact (case matters), a tag also
@@ -137,44 +137,31 @@ func seekTagAfter(ix *index.Index, scope index.Scope, total int, after string, o
 	return lo
 }
 
-// NotesByTagPage is one page of the notes that hold a tag.
-type NotesByTagPage struct {
-	// Tag is the tag as checked (without "#").
-	Tag   string
-	Paths []string
-	// Start is the offset in the sorted list of Paths[0]; Total the number of
-	// notes that hold the tag or a child tag.
-	Start, Total int
-	PartialDocs  int
-	Generation   uint64
+// CheckTags validates tags given to a tag filter (list_vault_files) with the
+// rules of rename_tag, without echoing a value (see checkTagArg), and returns
+// them normalized: one leading "#" dropped, case kept. An invalid tag is an
+// ArgError.
+func (v *Vault) CheckTags(tags []string) ([]string, error) {
+	out := make([]string, 0, len(tags))
+	for _, t := range tags {
+		norm, err := v.checkTagArg(t)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, norm)
+	}
+	return out, nil
 }
 
-// NotesByTagPage returns up to limit notes that hold tag or a child tag,
-// sorted by path, starting after the path after when it is not empty (a
-// keyset), else at offset off. One stat walk.
-func (v *Vault) NotesByTagPage(tag, after string, off, limit int) (NotesByTagPage, error) {
-	tag, err := v.checkTagArg(tag)
-	if err != nil {
-		return NotesByTagPage{}, err
+// PartialDocs is how many notes the index holds in part (a cap cut their text
+// or their tags), so a tag list may miss them. It does not refresh: call it
+// right after a query, which did. 0 before the index is built.
+func (v *Vault) PartialDocs() int {
+	ix := v.idx.Load()
+	if ix == nil {
+		return 0
 	}
-	ix, err := v.freshIndex()
-	if err != nil {
-		return NotesByTagPage{}, err
-	}
-	all := ix.NotesByTag(tag)
-	start := max(off, 0)
-	if after != "" {
-		start = sort.SearchStrings(all, after)
-		if start < len(all) && all[start] == after {
-			start++
-		}
-	}
-	start = min(start, len(all))
-	end := min(len(all), start+max(limit, 0))
-	return NotesByTagPage{
-		Tag: tag, Paths: append([]string{}, all[start:end]...), Start: start, Total: len(all),
-		PartialDocs: ix.SearchStats().PartialDocs, Generation: ix.Generation(),
-	}, nil
+	return ix.SearchStats().PartialDocs
 }
 
 // RenameFailure describes a note that could not be processed by RenameTag.

@@ -117,12 +117,29 @@ type listFilesResponse struct {
 	Notes        Notes    `json:"notes"`
 }
 
+// tagListText names the tags of a filter for a note: "the tag a" or "every one
+// of the tags a, b", cut short so a note stays short.
+func tagListText(tags []string) string {
+	shown := make([]string, 0, len(tags))
+	for _, t := range tags {
+		shown = append(shown, display(t))
+	}
+	if len(shown) == 1 {
+		return "the tag " + shown[0]
+	}
+	return "every one of the tags " + strings.Join(shown, ", ")
+}
+
 func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
-	params := append(filterParams("folder"), limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
+	params := append(filterParams("folder", "tags"), limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
 	newReadTool("list_vault_files",
-		"List the markdown notes of the vault as vault-relative paths, sorted by path. "+
+		"List the markdown notes of the vault as vault-relative paths, sorted by path. This is also how to list the notes that hold a tag (tags). "+
 			"Returns at most 200 paths by default and 1,000 at most (limit). "+
 			"folder limits the list to one folder and its subfolders. "+
+			"tags limits the list to the notes that hold every one of the tags, given without the # sign: a tag also covers its children (a lists the notes that hold a or a/b), "+
+			"case matters (#Project and #project are different tags), tags inside code blocks and code spans are ignored, and letters of any language are allowed. "+
+			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
+			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags. "+
 			"The response has files, count (paths in this response), total (all paths that match) and truncated. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; repeat until next_cursor is absent. "+
 			"A path may be passed to get_note. "+
@@ -134,6 +151,13 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 			return errorResult(err.Error())
 		}
 		f := a.Filter()
+		if len(f.Tags) > 0 {
+			// A tag filter is checked with the rules of rename_tag, so an invalid
+			// name is refused instead of matching nothing.
+			if f.Tags, err = v.CheckTags(f.Tags); err != nil {
+				return toolError(v, err)
+			}
+		}
 		paths, total, next, err := v.ListNotesPage(f, cur.After, a.Int("limit"))
 		if err != nil {
 			return toolError(v, err)
@@ -152,12 +176,19 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 		if cur.Set && cur.Total != total {
 			n.Addf("The number of notes changed since the previous page (%d then, %d now). Pages continue after the last path returned, so no path is repeated; a note added before that path is not in this listing.", cur.Total, total)
 		}
-		if total == 0 && f.Folder != "" {
+		if total == 0 && len(f.Tags) > 0 {
+			n.Addf("No note holds %s. Case matters (A and a are different tags). Call list_all_tags to see the tags that exist.", tagListText(f.Tags))
+		} else if total == 0 && f.Folder != "" {
 			n.Add("No notes found in this folder. The folder is relative to the vault root, for example projects/api. Call list_vault_files without folder to see the vault.")
 		}
 		nextCursor := ""
 		if more {
 			files, nextCursor = keysetPage(a, &n, paths, files, next, total, gen)
+		}
+		if len(f.Tags) > 0 {
+			if partial := v.PartialDocs(); partial > 0 {
+				n.Addf(partialIndexMoreNotes, partial)
+			}
 		}
 		tooLong := addPathNotes(&c, &n)
 		if nextCursor != "" {

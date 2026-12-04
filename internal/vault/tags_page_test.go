@@ -41,7 +41,7 @@ func TestTagQueriesReadNoFiles(t *testing.T) {
 	if _, err := v.TagsPage("", 0, 10); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.NotesByTagPage("acción", "", 0, 10); err != nil {
+	if _, err := v.CheckTags([]string{"acción"}); err != nil {
 		t.Fatal(err)
 	}
 	if n := reads.Load(); n != 0 {
@@ -61,7 +61,6 @@ func TestTagQueriesOneStatWalk(t *testing.T) {
 		func() { _, _ = v.GetNotesByTag("x") },
 		func() { _, _ = v.BuildTagIndex() },
 		func() { _, _ = v.TagsPage("x", 1, 5) },
-		func() { _, _ = v.NotesByTagPage("x", "a.md", 0, 5) },
 	}
 	for i, c := range calls {
 		walks.Store(0)
@@ -110,30 +109,14 @@ func TestTagsPageKeyset(t *testing.T) {
 	}
 }
 
-func TestNotesByTagPageKeysetAndErrors(t *testing.T) {
+func TestCheckTagsRefusesWhatRenameTagRefuses(t *testing.T) {
 	v := newTestVault(t)
-	for i := 0; i < 40; i++ {
-		put(t, v, fmt.Sprintf("d/n%02d.md", i), "#k\n")
-	}
-	first, err := v.NotesByTagPage("#k", "", 0, 15)
-	if err != nil || len(first.Paths) != 15 || first.Total != 40 || first.Tag != "k" {
-		t.Fatalf("first page: %+v %v", first, err)
-	}
-	second, _ := v.NotesByTagPage("k", first.Paths[14], 0, 15)
-	if second.Start != 15 || second.Paths[0] != "d/n15.md" {
-		t.Errorf("second page starts at %d with %v", second.Start, second.Paths[0])
-	}
-	// A path that does not exist any more still continues after it.
-	third, _ := v.NotesByTagPage("k", "d/n20a.md", 0, 3)
-	if third.Paths[0] != "d/n21.md" {
-		t.Errorf("after a missing path: %v", third.Paths)
-	}
-	past, _ := v.NotesByTagPage("k", "zzz", 0, 3)
-	if len(past.Paths) != 0 || past.Start != 40 {
-		t.Errorf("past the end: %+v", past)
+	got, err := v.CheckTags([]string{"#k", "Proj/api", "acción"})
+	if err != nil || strings.Join(got, ",") != "k,Proj/api,acción" {
+		t.Fatalf("CheckTags = %v, %v", got, err)
 	}
 	for _, bad := range []string{"", "#", "a b", "a#b", "x/", "a//b", strings.Repeat("x", 300), v.Root()} {
-		_, err := v.NotesByTagPage(bad, "", 0, 5)
+		_, err := v.CheckTags([]string{"fine", bad})
 		if err == nil {
 			t.Errorf("tag %q must be refused", bad)
 		} else if strings.Contains(err.Error(), v.Root()) {

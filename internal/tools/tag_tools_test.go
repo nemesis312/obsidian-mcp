@@ -17,10 +17,6 @@ import (
 
 func init() {
 	declareSweep("list_all_tags", sweepConfig{ChainArgs: map[string]any{"limit": 10}, ItemsKey: "tags"})
-	declareSweep("get_notes_by_tag", sweepConfig{
-		Defaults:  map[string]any{"tag": "tag"},
-		ChainArgs: map[string]any{"tag": "all", "limit": 10}, ItemsKey: "notes",
-	})
 	declareSweep("list_canvases", sweepConfig{ChainArgs: map[string]any{"limit": 10}, ItemsKey: "canvases"})
 	declareSweep("get_canvas", sweepConfig{
 		Defaults:  map[string]any{"path": "x.canvas"},
@@ -96,14 +92,28 @@ type tagListOut struct {
 	Notes      []string      `json:"notes"`
 }
 
+// byTagOut is the answer of list_vault_files with a tag filter: Notes are the
+// paths (the tool's files) and Messages its notes.
 type byTagOut struct {
-	Tag        string   `json:"tag"`
-	Notes      []string `json:"notes"`
+	Notes      []string `json:"files"`
 	Count      int      `json:"count"`
 	Total      int      `json:"total"`
 	Truncated  bool     `json:"truncated"`
 	NextCursor string   `json:"next_cursor"`
-	Messages   []string `json:"messages"`
+	Messages   []string `json:"notes"`
+}
+
+// tagArgs turns the arguments of a one-tag lookup (tag) into those of
+// list_vault_files (tags).
+func tagArgs(args map[string]any) map[string]any {
+	out := map[string]any{}
+	for k, v := range args {
+		if k == "tag" {
+			k, v = "tags", []any{v}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func (e *env) mustCall(name string, args map[string]any) string {
@@ -130,7 +140,7 @@ func (e *env) listTags(args map[string]any) tagListOut {
 func (e *env) byTag(args map[string]any) byTagOut {
 	e.t.Helper()
 	var out byTagOut
-	if err := json.Unmarshal([]byte(e.mustCall("get_notes_by_tag", args)), &out); err != nil {
+	if err := json.Unmarshal([]byte(e.mustCall("list_vault_files", tagArgs(args))), &out); err != nil {
 		e.t.Fatal(err)
 	}
 	return out
@@ -157,7 +167,7 @@ func (e *env) allTags(limit int) []tagEntryOut {
 	}
 }
 
-// allByTag follows get_notes_by_tag to the end.
+// allByTag follows list_vault_files with a tag filter to the end.
 func (e *env) allByTag(tag string, limit int) []string {
 	e.t.Helper()
 	var all []string
@@ -349,7 +359,7 @@ func TestTagToolsReadNoFiles(t *testing.T) {
 		t.Errorf("list_all_tags = %v", got)
 	}
 	if out := e.byTag(map[string]any{"tag": "one"}); fmt.Sprint(out.Notes) != "[a.md b.md]" {
-		t.Errorf("get_notes_by_tag = %+v", out)
+		t.Errorf("list_vault_files tags = %+v", out)
 	}
 }
 
@@ -365,14 +375,14 @@ func TestTagToolsMakeOneStatWalk(t *testing.T) {
 	}{
 		{"list_all_tags", map[string]any{}},
 		{"list_all_tags", map[string]any{"limit": 1, "cursor": first.NextCursor}},
-		{"get_notes_by_tag", map[string]any{"tag": "one"}},
-		{"get_notes_by_tag", map[string]any{"tag": "nothing"}},
+		{"list_vault_files", map[string]any{"tags": []any{"one"}}},
+		{"list_vault_files", map[string]any{"tags": []any{"nothing"}}},
 	} {
 		if n := countWalks(func() { e.call(c.tool, c.args) }); n != 1 {
 			t.Errorf("%s(%v) made %d stat walks, want 1", c.tool, c.args, n)
 		}
 	}
-	if n := countWalks(func() { e.call("get_notes_by_tag", map[string]any{"tag": "a b"}) }); n != 0 {
+	if n := countWalks(func() { e.call("list_vault_files", map[string]any{"tags": []any{"a b"}}) }); n != 0 {
 		t.Errorf("a refused call made %d walks", n)
 	}
 	e2 := newEnv(t)
@@ -382,9 +392,9 @@ func TestTagToolsMakeOneStatWalk(t *testing.T) {
 	}
 }
 
-// ---- get_notes_by_tag ----
+// ---- list_vault_files with tags ----
 
-func TestGetNotesByTagRules(t *testing.T) {
+func TestListVaultFilesByTagRules(t *testing.T) {
 	e := newEnv(t)
 	e.write("z.md", "#proj\n")
 	e.write("a.md", "---\ntags: [proj/api]\n---\n")
@@ -392,10 +402,10 @@ func TestGetNotesByTagRules(t *testing.T) {
 	e.write("c.md", "#project #Proj\n")
 	e.write("d.md", "(#proj)\n")
 	out := e.byTag(map[string]any{"tag": "proj"})
-	if fmt.Sprint(out.Notes) != "[a.md d.md m/b.md z.md]" || out.Total != 4 || out.Count != 4 || out.Tag != "proj" || out.Truncated {
+	if fmt.Sprint(out.Notes) != "[a.md d.md m/b.md z.md]" || out.Total != 4 || out.Count != 4 || out.Truncated {
 		t.Errorf("proj (a tag covers its children, not #project or #Proj): %+v", out)
 	}
-	if out := e.byTag(map[string]any{"tag": "#proj/api"}); fmt.Sprint(out.Notes) != "[a.md m/b.md]" || out.Tag != "proj/api" {
+	if out := e.byTag(map[string]any{"tag": "#proj/api"}); fmt.Sprint(out.Notes) != "[a.md m/b.md]" {
 		t.Errorf("#proj/api: %+v", out)
 	}
 	if out := e.byTag(map[string]any{"tag": "Proj"}); fmt.Sprint(out.Notes) != "[c.md]" {
@@ -405,8 +415,10 @@ func TestGetNotesByTagRules(t *testing.T) {
 	if none.Total != 0 || none.Notes == nil || len(none.Messages) == 0 || !strings.Contains(none.Messages[0], "Case matters") {
 		t.Errorf("a tag nobody holds: %+v", none)
 	}
-	for _, bad := range []string{"a b", "a#b", "x/", "a//b", "", "#", strings.Repeat("x", 300), e.root, "a\x00"} {
-		text, isErr := e.call("get_notes_by_tag", map[string]any{"tag": bad})
+	// An empty entry or a NUL byte in a list parameter is dropped (with a
+	// note), as in every other tool; the rest of the names are refused.
+	for _, bad := range []string{"a b", "a#b", "x/", "a//b", "#", strings.Repeat("x", 300), e.root} {
+		text, isErr := e.call("list_vault_files", map[string]any{"tags": []any{bad}})
 		if !isErr {
 			t.Errorf("tag %q must be refused, got %s", bad, text)
 		}
@@ -416,7 +428,7 @@ func TestGetNotesByTagRules(t *testing.T) {
 	}
 }
 
-func TestGetNotesByTagPaginates(t *testing.T) {
+func TestListVaultFilesByTagPaginates(t *testing.T) {
 	e := newEnv(t)
 	for i := 0; i < 230; i++ {
 		e.write(fmt.Sprintf("d%02d/n%03d.md", i%7, i), "#many\n")
@@ -430,7 +442,7 @@ func TestGetNotesByTagPaginates(t *testing.T) {
 			t.Errorf("limit %d: pages do not concatenate to the full list", limit)
 		}
 	}
-	if d := e.byTag(map[string]any{"tag": "many"}); d.Count != 100 || d.Total != 230 || !d.Truncated || d.NextCursor == "" {
+	if d := e.byTag(map[string]any{"tag": "many"}); d.Count != 200 || d.Total != 230 || !d.Truncated || d.NextCursor == "" {
 		t.Errorf("default: %+v", d)
 	}
 	// A note removed and one added between pages: the next page continues
@@ -446,14 +458,14 @@ func TestGetNotesByTagPaginates(t *testing.T) {
 		t.Errorf("the next page starts with %q, not after %q", second.Notes[0], last)
 	}
 	// The cursor is for this tag only.
-	if text, isErr := e.call("get_notes_by_tag", map[string]any{"tag": "other", "cursor": first.NextCursor}); !isErr || !strings.Contains(text, "does not match this request") {
+	if text, isErr := e.call("list_vault_files", map[string]any{"tags": []any{"other"}, "cursor": first.NextCursor}); !isErr || !strings.Contains(text, "does not match this request") {
 		t.Errorf("a cursor of another tag: %v %s", isErr, text)
 	}
 }
 
 // ---- the tag tools agree with rename_tag ----
 
-// For every tag of a generated vault, get_notes_by_tag lists exactly the notes
+// For every tag of a generated vault, list_vault_files with tags lists exactly the notes
 // rename_tag changes when it renames that tag (run on a copy of the vault).
 func TestTagToolsAgreeWithRenameTag(t *testing.T) {
 	src := t.TempDir()
@@ -501,7 +513,7 @@ func TestTagToolsAgreeWithRenameTag(t *testing.T) {
 			t.Fatal(err)
 		}
 		if rep.NotesUpdated != len(listed) {
-			t.Errorf("tag %q: rename_tag changed %d notes, get_notes_by_tag lists %d", tag, rep.NotesUpdated, len(listed))
+			t.Errorf("tag %q: rename_tag changed %d notes, list_vault_files lists %d", tag, rep.NotesUpdated, len(listed))
 		}
 		head := listed
 		if len(head) > 100 {

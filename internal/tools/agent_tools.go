@@ -446,7 +446,7 @@ func overviewHints(ov index.Overview, hubPath string, has func(tool string) bool
 		add("list_unresolved_links", fmt.Sprintf("%d link targets have no note. Call list_unresolved_links to see which names are linked but missing.", ov.UnresolvedTargets))
 	}
 	if len(ov.TopTags) > 0 {
-		add("get_notes_by_tag", "Call get_notes_by_tag with a tag from top_tags to list its notes.")
+		add("list_vault_files", "Call list_vault_files with tags set to a tag from top_tags to list its notes.")
 	}
 	if h == nil {
 		h = []string{}

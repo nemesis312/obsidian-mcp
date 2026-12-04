@@ -412,7 +412,7 @@ func TestVaultOverviewTool(t *testing.T) {
 		t.Errorf("relations=%+v projects=%+v", out.Relations, out.Projects)
 	}
 	joined := strings.Join(out.Hints, " ")
-	for _, tool := range []string{"search_notes", "get_orphaned_notes", "get_notes_by_tag"} {
+	for _, tool := range []string{"search_notes", "get_orphaned_notes", "list_vault_files"} {
 		if !strings.Contains(joined, tool) {
 			t.Errorf("hints do not name %s: %v", tool, out.Hints)
 		}

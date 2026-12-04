@@ -8,7 +8,7 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **33 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
+- **32 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
 - **Memory and wiki for any model**: `save_memory` keeps one note per decision, bug or wiki page, `get_session_context` summarizes a project, and read-only folders protect raw sources. No client or model is assumed
 
 ## Installation
@@ -113,7 +113,7 @@ Error messages that changed: `append_to_note`, `patch_note`, `update_frontmatter
 
 ### Read Tools (4)
 
-1. **list_vault_files** - List markdown files, optionally in a folder, one page at a time
+1. **list_vault_files** - List markdown files, optionally in a folder or holding given tags, one page at a time
 2. **get_note** - Read note content with its path and version; a large note comes in parts
 3. **get_frontmatter** - Extract YAML frontmatter
 4. **get_note_metadata** - Get frontmatter, links, and backlinks (up to 50 of each, with exact totals)
@@ -184,35 +184,34 @@ Every list result also carries `total` (the full count), `truncated`, and `next_
 
 `kind` is `wikilink`, `embed` or `markdown`. `to_kind` is `note`, `attachment` or `ghost` (`get_neighbors` calls a ghost `unresolved`). A ghost is a link whose target does not exist; its `to` is the normalized target text, lowercase and NFC-normalized (see rule 8). `ambiguous` is `true` in two cases only: several files share the name or path suffix the target was matched on, and the one reported was picked by the tie-break rules; or the matched path has duplicates that differ only in case. An exact path is not ambiguous: `[[Peer]]` with both `Peer.md` and `md/Peer.md` in the vault goes to `Peer.md` with `ambiguous` set to `false`. The graph has a node for every note, every linked attachment and every ghost, sorted by kind and then id; edges are sorted by `from`, `to_kind` and `to`.
 
-### Tag/Canvas Tools (5)
+### Tag/Canvas Tools (4)
 
 15. **list_all_tags** - List the tags with their counts, sorted
-16. **get_notes_by_tag** - Find notes with specific tag
-17. **rename_tag** - Rename tag across all notes
-18. **list_canvases** - List canvas files
-19. **get_canvas** - Read canvas file content, a page of nodes at a time
+16. **rename_tag** - Rename tag across all notes
+17. **list_canvases** - List canvas files
+18. **get_canvas** - Read canvas file content, a page of nodes at a time
 
 ### Search and Graph Tools (6)
 
-20. **search_notes** - Ranked keyword search with snippets and filters
-21. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
-22. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
-23. **get_neighbors** - List the notes around one note, nearest first
-24. **find_path** - Find the shortest chain of links between two notes
-25. **list_unresolved_links** - List link targets that have no note, with the notes that link them
+19. **search_notes** - Ranked keyword search with snippets and filters
+20. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
+21. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
+22. **get_neighbors** - List the notes around one note, nearest first
+23. **find_path** - Find the shortest chain of links between two notes
+24. **list_unresolved_links** - List link targets that have no note, with the notes that link them
 
 See [Searching and the graph tools](#searching-and-the-graph-tools) for how they work and [Limits](#limits) for the size of every response.
 
 ### Memory and Wiki Tools (8)
 
-26. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
-27. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
-28. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
-29. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
-30. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
-31. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
-32. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
-33. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
+25. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
+26. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
+27. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
+28. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
+29. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
+30. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
+31. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
+32. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
 
 `save_memory` is marked destructive (`replace_body` can remove text); `materialize_lessons` is a write tool that is not; the other five are read-only. See [Memory](#memory), [LLM wiki](#llm-wiki) and [Read-only folders](#read-only-folders).
 
@@ -231,9 +230,8 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `get_orphaned_notes` | `limit` 100 / 500 | `cursor`, `folder` |
 | `get_link_graph` | `limit` 100 notes / 500 | `cursor`, `folder` |
 | `get_linked_mentions` | `limit` 20 / 100; at most 400 candidate notes scanned per call | `cursor` |
-| `list_vault_files` | `limit` 200 / 1,000 | `cursor`, `folder` |
+| `list_vault_files` | `limit` 200 / 1,000 | `cursor`, `folder`, `tags` |
 | `list_all_tags` | `limit` 200 / 1,000 | `cursor` |
-| `get_notes_by_tag` | `limit` 100 / 500 | `cursor` |
 | `get_note` | `max_bytes` 65,536 / 90,000 | `offset` and `next_offset` |
 | `get_frontmatter` | refuses frontmatter over 90,000 bytes | use `get_note` |
 | `get_note_metadata` | 50 outgoing links and 50 backlinks | exact totals in `outgoing_total` and `backlinks_total` |
@@ -417,7 +415,7 @@ These change the shape or the meaning of a v1 result. Tool names do not change.
 2. `get_linked_mentions`: the old tool matched any substring of the note name, wikilinks included. The new one returns whole-word mentions in notes that do not link to the target.
 3. `get_link_graph`: no longer the whole graph; it is a page. `nodes` holds the page's notes and the unresolved targets and attachments its edges reach, not every node. `node_count` and `edge_count` count the page. Join pages to rebuild the graph.
 4. `get_note`: a note over 65,536 bytes is returned in part by default (`truncated: true`, with `next_offset`), unless `max_bytes` is raised (cap 90,000).
-5. `list_vault_files`, `get_orphaned_notes`, the v1 backlinks and outgoing-links lists, `list_all_tags`, `get_notes_by_tag`, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
+5. `list_vault_files`, `get_orphaned_notes`, the v1 backlinks and outgoing-links lists, `list_all_tags`, the v1 notes-by-tag list, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
 6. `list_all_tags` is sorted, and the tag tools follow the same tag rules as `rename_tag`: tags inside code are ignored, and tags with non-ASCII letters (`#acción`) are found.
 7. `get_note_metadata`: `outgoing` and `backlinks` hold up to 50 distinct paths each, with `outgoing_total`, `backlinks_total` and `*_truncated`.
 8. `rename_tag` and `move_note` reports are capped at 100 entries per list, with exact counts added.
