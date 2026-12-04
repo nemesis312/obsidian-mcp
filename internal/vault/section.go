@@ -28,7 +28,7 @@ func (v *Vault) EditSection(arg, heading string, mode SectionMode, content, expe
 	default:
 		return NoteSnapshot{}, errors.New("invalid mode: use replace, append or prepend")
 	}
-	rel, err := v.addressForWrite(arg)
+	rel, err := v.addressForWrite(arg, expected != "" || mode == SectionReplace)
 	if err != nil {
 		return NoteSnapshot{}, err
 	}

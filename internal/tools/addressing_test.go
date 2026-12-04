@@ -318,14 +318,24 @@ func TestAddressFragmentStripped(t *testing.T) {
 		t.Errorf("get_neighbors with a fragment: isErr=%v %s", isErr, out)
 	}
 
-	out, isErr = e.call("append_to_note", map[string]any{"path": "Plan#Risks", "content": "\nadded\n"})
+	// A write is versioned to take the fragment.
+	ver := func() string {
+		o, _ := e.call("get_note", map[string]any{"path": "proj/Plan"})
+		return decodeNote(t, o).Version
+	}
+	out, isErr = e.call("append_to_note", map[string]any{"path": "Plan#Risks", "content": "\nadded\n", "expected_version": ver()})
 	if isErr || !strings.Contains(e.read("proj/Plan.md"), "added") || !hasFragmentNote(resultNotes(t, out)) {
 		t.Errorf("append_to_note with a fragment: isErr=%v %s", isErr, out)
 	}
 
-	out, isErr = e.call("edit_section", map[string]any{"path": "Plan#Risks", "heading": "Risks", "mode": "append", "content": "more\n"})
+	out, isErr = e.call("edit_section", map[string]any{"path": "Plan#Risks", "heading": "Risks", "mode": "append", "content": "more\n", "expected_version": ver()})
 	if isErr || !strings.Contains(e.read("proj/Plan.md"), "more") || !hasFragmentNote(resultNotes(t, out)) {
 		t.Errorf("edit_section with a fragment: isErr=%v %s", isErr, out)
+	}
+
+	out, isErr = e.call("edit_section", map[string]any{"path": "Plan#Risks", "heading": "Risks", "mode": "replace", "content": "swapped\n", "expected_version": ver()})
+	if isErr || !strings.Contains(e.read("proj/Plan.md"), "swapped") || !hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("edit_section replace with a fragment: isErr=%v %s", isErr, out)
 	}
 
 	// Without a fragment there is no such note.
@@ -395,5 +405,39 @@ func TestAddressFragmentNoBypass(t *testing.T) {
 	}
 	if got := e.read(".obsidian/x.md"); got != "secret" {
 		t.Errorf("a protected note changed: %q", got)
+	}
+}
+
+// An unversioned write never takes the fragment: "proj#2024/plan" must not
+// append to proj.md. The refusal names proj.md; the same call with that path
+// works, and carries no fragment note.
+func TestAddressFragmentUnversionedWriteRefused(t *testing.T) {
+	e := newEnv(t)
+	e.write("proj.md", "# Proj\n\n## Risks\n")
+	const before = "# Proj\n\n## Risks\n"
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"append_to_note", map[string]any{"path": "proj#2024/plan", "content": "x"}},
+		{"append_to_note", map[string]any{"path": "proj#Risks", "content": "x"}},
+		{"update_frontmatter", map[string]any{"path": "proj#Risks", "updates": map[string]any{"a": "b"}}},
+		{"edit_section", map[string]any{"path": "proj#Risks", "heading": "Risks", "mode": "append", "content": "x"}},
+		{"move_note", map[string]any{"path": "proj#Risks", "new_path": "moved"}},
+	} {
+		out, isErr := e.call(c.tool, c.args)
+		if !isErr || !strings.Contains(out, `"proj.md"`) || !strings.Contains(out, "expected_version") {
+			t.Errorf("%s(%v): isErr=%v %s; want a refusal naming proj.md", c.tool, c.args["path"], isErr, out)
+		}
+		if strings.Contains(out, "was ignored") {
+			t.Errorf("%s(%v) claims the fragment was ignored: %s", c.tool, c.args["path"], out)
+		}
+	}
+	if got := e.read("proj.md"); got != before {
+		t.Errorf("proj.md changed: %q", got)
+	}
+	out, isErr := e.call("append_to_note", map[string]any{"path": "proj", "content": "x"})
+	if isErr || hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("append_to_note(proj): isErr=%v %s", isErr, out)
 	}
 }

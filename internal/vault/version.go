@@ -86,9 +86,18 @@ var writeLockHook func()
 
 // addressForWrite addresses an existing note for a modifying method and
 // checks that it is a writable markdown note (containment, protected
-// folders, .md symlink target) before any lock is taken.
-func (v *Vault) addressForWrite(arg string) (string, error) {
-	rel, err := v.AddressNote(arg)
+// folders, .md symlink target) before any lock is taken. fragmentOK says the
+// call is versioned (or will be refused for lacking a version): only then does
+// "Note#Heading" address Note; otherwise the call is refused with the note
+// the part before the "#" names (addressNoteUnversioned).
+func (v *Vault) addressForWrite(arg string, fragmentOK bool) (string, error) {
+	var rel string
+	var err error
+	if fragmentOK {
+		rel, err = v.AddressNote(arg)
+	} else {
+		rel, err = v.addressNoteUnversioned(arg)
+	}
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +289,7 @@ func (v *Vault) createNoteLocked(norm, out, content string) error {
 // when the note does not end with one. Empty content changes nothing. expected is optional: when given,
 // the note must still have that version.
 func (v *Vault) AppendToNote(arg, content, expected string) (NoteSnapshot, error) {
-	rel, err := v.addressForWrite(arg)
+	rel, err := v.addressForWrite(arg, expected != "")
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
@@ -312,7 +321,7 @@ func (v *Vault) AppendToNote(arg, content, expected string) (NoteSnapshot, error
 // addresses. expected is required and must be the note's current version.
 // A missing note is "note not found"; it is never created.
 func (v *Vault) ReplaceNote(arg, content, expected string) (NoteSnapshot, error) {
-	rel, err := v.addressForWrite(arg)
+	rel, err := v.addressForWrite(arg, true) // no version is its own refusal
 	if err != nil {
 		return NoteSnapshot{}, err
 	}
@@ -328,7 +337,7 @@ func (v *Vault) ReplaceNote(arg, content, expected string) (NoteSnapshot, error)
 // UpdateFrontmatter merges updates into the frontmatter of the note arg
 // addresses, keeping the body. expected is optional.
 func (v *Vault) UpdateFrontmatter(arg string, updates map[string]any, expected string) (NoteSnapshot, error) {
-	rel, err := v.addressForWrite(arg)
+	rel, err := v.addressForWrite(arg, expected != "")
 	if err != nil {
 		return NoteSnapshot{}, err
 	}

@@ -149,16 +149,28 @@ func (s *SecurityLayer) lexicalRel(abs string) (string, bool) {
 // is refused.
 func hasProtectedSegment(rel string) bool {
 	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
-		stripped := stripHFSIgnorable(seg)
-		trimmed := strings.TrimRight(stripped, ". ")
-		for _, p := range protectedSegments {
-			if strings.EqualFold(seg, p) || strings.EqualFold(stripped, p) || strings.EqualFold(trimmed, p) { // case-insensitive filesystems
+		// Trimming (after the HFS strip) is enough: a protected name has no
+		// trailing dot or space, so every other spelling that matches does
+		// so after it too. The key folds like a file system does, where
+		// strings.EqualFold does not ("\u0131" is "I" on NTFS).
+		key := readOnlyKey(strings.TrimRight(stripHFSIgnorable(seg), ". "))
+		for _, p := range protectedKeys {
+			if key == p {
 				return true
 			}
 		}
 	}
 	return false
 }
+
+// protectedKeys are protectedSegments under readOnlyKey.
+var protectedKeys = func() []string {
+	keys := make([]string, len(protectedSegments))
+	for i, p := range protectedSegments {
+		keys[i] = readOnlyKey(p)
+	}
+	return keys
+}()
 
 // hasWindowsUnsafeSegment reports whether a segment of rel (other than ".")
 // contains ':', ends in '.' or space, or is the 8.3 short-name alias of a
@@ -193,12 +205,15 @@ func hasProtectedShortSegment(rel string) bool {
 // isProtectedShortName reports whether seg can be the 8.3 short-name alias
 // of a protected folder: Windows drops the leading dot, so ".git" is
 // "GIT~1" and ".obsidian" or ".obsidian-mcp" is "OBSIDI~1". It matches,
-// ignoring case, ^\.*(GIT|OBSIDI)~[0-9]+$. Other names with "~<digit>",
+// under readOnlyKey (case and Unicode folding), ^\.*(GIT|OBSIDI)~[0-9]+$. Other names with "~<digit>",
 // such as "draft~2.md", are not aliases of a protected folder.
 func isProtectedShortName(seg string) bool {
 	seg = strings.TrimLeft(stripHFSIgnorable(seg), ".")
 	stem, num, ok := strings.Cut(seg, "~")
-	if !ok || num == "" || !(strings.EqualFold(stem, "GIT") || strings.EqualFold(stem, "OBSIDI")) {
+	if !ok || num == "" {
+		return false
+	}
+	if k := readOnlyKey(stem); k != "git" && k != "obsidi" { // like hasProtectedSegment: U+0131 is "I" on NTFS
 		return false
 	}
 	for i := 0; i < len(num); i++ {

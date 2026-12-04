@@ -133,7 +133,7 @@ func (v *Vault) MoveNote(ctx context.Context, arg, dest, expected string, dryRun
 			return MoveResult{}, err
 		}
 	}
-	src, err := v.addressForWrite(arg)
+	src, err := v.addressForWrite(arg, expected != "")
 	if err != nil {
 		return MoveResult{}, err
 	}

@@ -3,6 +3,8 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -128,7 +130,7 @@ func (v *Vault) addressNoteFragment(arg string, refresh bool) (rel, frag string,
 	rel, err = v.addressNoteExact(arg, refresh)
 	var nf *notFoundError
 	i := strings.IndexByte(arg, '#')
-	if err == nil || i < 0 || !errors.As(err, &nf) {
+	if err == nil || i < 0 || !errors.As(err, &nf) || nf.refused {
 		return rel, "", err
 	}
 	base := arg[:i]
@@ -145,14 +147,54 @@ func (v *Vault) addressNoteFragment(arg string, refresh bool) (rel, frag string,
 	return "", "", err2
 }
 
+// fragmentWriteError refuses a write that would reach a note only by dropping
+// the "#" part of its path, when the call carries no expected_version: the
+// caller may have meant a note whose name has a "#" and does not exist yet,
+// and an unversioned write has no check to catch that. It names the note the
+// part before the "#" addresses so the caller can retry with it.
+type fragmentWriteError struct {
+	arg, target string
+}
+
+func (e *fragmentWriteError) Error() string {
+	return fmt.Sprintf("note not found: %s. Without expected_version a write does not drop the part from # on; the name before it addresses %s: pass that path to write to it, or pass expected_version to address by the name before the #",
+		errText(e.arg), quoted(e.target))
+}
+func (e *fragmentWriteError) Unwrap() error { return fs.ErrNotExist }
+
+// addressNoteUnversioned addresses the note of a write that carries no
+// expected_version. It is addressNote without the fragment fallback: when the
+// exact path and the exact name miss and the name before a "#" would address a
+// note, it returns a *fragmentWriteError naming that note instead of using it.
+func (v *Vault) addressNoteUnversioned(arg string) (string, error) {
+	rel, err := v.addressNoteExact(arg, true)
+	var nf *notFoundError
+	i := strings.IndexByte(arg, '#')
+	if err == nil || i < 0 || !errors.As(err, &nf) || nf.refused {
+		return rel, err
+	}
+	base := arg[:i]
+	if strings.TrimSpace(base) == "" {
+		return "", err
+	}
+	if rel2, err2 := v.addressNoteExact(base, true); err2 == nil {
+		return "", &fragmentWriteError{arg: arg, target: rel2}
+	}
+	return "", err
+}
+
 // addressNoteExact is the lookup by path and by name, with no fragment
-// handling.
+// handling. A *notFoundError it returns has refused set when the exact path
+// was not plainly absent (the path is outside the vault or invalid, or its
+// Lstat failed for another reason than not existing): a fragment fallback
+// must not replace a refusal by the note before the "#".
 func (v *Vault) addressNoteExact(arg string, refresh bool) (string, error) {
 	rel, err := v.relArg(arg)
 	if err != nil {
 		return "", err
 	}
 	rooted := strings.HasPrefix(strings.ReplaceAll(arg, `\`, "/"), "/")
+	refused := false
 
 	if norm, err := NormalizeNotePath(rel); err == nil {
 		_, err := v.security.ValidatePath(norm)
@@ -163,9 +205,12 @@ func (v *Vault) addressNoteExact(arg string, refresh bool) (string, error) {
 				if err == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 					return v.onDiskName(r), nil
 				}
+				refused = !errors.Is(err, fs.ErrNotExist)
 			}
 		case !errors.Is(err, errOutside) && !errors.Is(err, errInvalid):
 			return "", err // protected folder
+		default:
+			refused = true
 		}
 		// Outside or invalid: like any unknown name, "note not found".
 	}
@@ -190,7 +235,7 @@ func (v *Vault) addressNoteExact(arg string, refresh bool) (string, error) {
 	case links.Ambiguous:
 		return "", &AmbiguousNoteError{Arg: arg, Candidates: res.Candidates}
 	}
-	nf := &notFoundError{arg: arg}
+	nf := &notFoundError{arg: arg, refused: refused}
 	if c := path.Clean(rel); c != ".." && !strings.HasPrefix(c, "../") {
 		nf.suggestions = suggest(rel, ix.NotePaths(), maxSuggestions)
 	}
@@ -211,10 +256,12 @@ type onDiskBudget struct{ dirs, names int }
 // onDiskName returns rel spelled as the directory entries spell it, so an
 // argument that matched through a case- or Unicode-insensitive file system
 // ("SUB/deep note.md", NFD "café") yields the canonical path. A segment is
-// replaced only when exactly one entry of its folder has the same links.Key;
-// when a folder cannot be read, or the work bound is reached, the rest is
-// kept as given (it was validated before, so the fallback can only be a less
-// canonical spelling of the same file, never another one).
+// replaced only when exactly one entry of its folder has the same links.Key
+// and that entry is the file the given spelling reaches (os.SameFile), so a
+// key collision between two different entries ("info" and "i\u0307nfo" by
+// lowercasing "\u0130") never swaps one for the other. When a folder cannot be
+// read, or the work bound is reached, the rest is kept as given (it was
+// validated before, so the fallback can only be a less canonical spelling).
 func (v *Vault) onDiskName(rel string) string {
 	var b onDiskBudget
 	return v.onDiskNameWith(rel, &b)
@@ -231,9 +278,11 @@ func (v *Vault) onDiskNameWith(rel string, b *onDiskBudget) string {
 		if err != nil {
 			return strings.Join(segs, "/")
 		}
-		names, err := f.Readdirnames(-1)
+		// One more than the budget left: enough to see that it is exceeded,
+		// without reading a huge folder whole.
+		names, err := f.Readdirnames(maxOnDiskNames - b.names + 1)
 		f.Close()
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return strings.Join(segs, "/")
 		}
 		b.dirs++
@@ -255,12 +304,22 @@ func (v *Vault) onDiskNameWith(rel string, b *onDiskBudget) string {
 				n++
 			}
 		}
-		if !exact && n == 1 {
+		if !exact && n == 1 && sameEntry(filepath.Join(dir, seg), filepath.Join(dir, match)) {
 			segs[i] = match
 		}
 		dir = filepath.Join(dir, segs[i])
 	}
 	return strings.Join(segs, "/")
+}
+
+// sameEntry reports whether a and b are the same file system entry.
+func sameEntry(a, b string) bool {
+	ia, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Lstat(b)
+	return err == nil && os.SameFile(ia, ib)
 }
 
 // suggest returns up to max notes whose name is close to query: compared by

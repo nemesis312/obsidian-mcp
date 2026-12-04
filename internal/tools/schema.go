@@ -427,6 +427,16 @@ func (d *toolDef) add(s *server.MCPServer, v *vault.Vault, h func(ctx context.Co
 	})
 }
 
+// paramNamed returns the declared parameter called name.
+func (d *toolDef) paramNamed(name string) (param, bool) {
+	for _, p := range d.params {
+		if p.name == name {
+			return p, true
+		}
+	}
+	return param{}, false
+}
+
 // noteIgnoredFragments adds a note for each note-path argument of the call
 // whose "#heading" or "#^block" part addressing drops (vault.IgnoredFragment).
 // It runs before the handler, so the note travels with the others. A tool
@@ -434,6 +444,13 @@ func (d *toolDef) add(s *server.MCPServer, v *vault.Vault, h func(ctx context.Co
 func (d *toolDef) noteIgnoredFragments(v *vault.Vault, a *args) {
 	if v == nil {
 		return
+	}
+	// A write without expected_version never takes the fragment fallback (the
+	// vault refuses it and names the note), so there is nothing to note.
+	if _, versioned := d.paramNamed("expected_version"); versioned && d.writes {
+		if ev, _ := a.vals["expected_version"].(string); ev == "" {
+			return
+		}
 	}
 	for _, p := range d.params {
 		if !p.notePath {

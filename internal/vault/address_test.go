@@ -1,9 +1,12 @@
 package vault
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -367,5 +370,119 @@ func TestAddressFragmentNoBypass(t *testing.T) {
 		if strings.Contains(err.Error(), v.Root()) {
 			t.Errorf("AddressNote(%q) leaks the root: %v", in, err)
 		}
+	}
+}
+
+// A write that carries no expected_version does not take the fragment
+// fallback: "proj#2024/plan" must not append to proj.md. The refusal names
+// the note the part before the "#" addresses.
+func TestAddressFragmentUnversionedWriteRefused(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "proj.md", "# Proj\n\n## Risks\n")
+	snap, err := v.ReadNoteVersioned("proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(name string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: want a refusal", name)
+			return
+		}
+		if !strings.Contains(err.Error(), `"proj.md"`) || !strings.Contains(err.Error(), "expected_version") {
+			t.Errorf("%s err = %q; want it to name proj.md and expected_version", name, err)
+		}
+		if strings.Contains(err.Error(), v.Root()) {
+			t.Errorf("%s leaks the root: %v", name, err)
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s err = %v; want a not-found refusal", name, err)
+		}
+	}
+	for _, arg := range []string{"proj#2024/plan", "proj#Risks", "proj#^blk"} {
+		_, err := v.AppendToNote(arg, "x", "")
+		check("AppendToNote("+arg+")", err)
+		_, err = v.UpdateFrontmatter(arg, map[string]any{"a": 1}, "")
+		check("UpdateFrontmatter("+arg+")", err)
+		_, err = v.EditSection(arg, "Risks", SectionAppend, "x", "")
+		check("EditSection append("+arg+")", err)
+		_, err = v.EditSection(arg, "Risks", SectionPrepend, "x", "")
+		check("EditSection prepend("+arg+")", err)
+		_, err = v.MoveNote(context.Background(), arg, "moved", "", false)
+		check("MoveNote("+arg+")", err)
+	}
+	if got := readRaw(t, v, "proj.md"); got != "# Proj\n\n## Risks\n" {
+		t.Errorf("proj.md changed: %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(v.Root(), "moved.md")); err == nil {
+		t.Error("an unversioned move through a fragment moved a note")
+	}
+	// The same call with the plain name works, and so do versioned writes.
+	if _, err := v.AppendToNote("proj", "plain", ""); err != nil {
+		t.Errorf("AppendToNote(proj): %v", err)
+	}
+	snap, _ = v.ReadNoteVersioned("proj")
+	if _, err := v.AppendToNote("proj#Risks", "more", snap.Version); err != nil {
+		t.Errorf("versioned AppendToNote through a fragment: %v", err)
+	}
+	snap, _ = v.ReadNoteVersioned("proj")
+	if _, err := v.EditSection("proj#Risks", "Risks", SectionReplace, "r", snap.Version); err != nil {
+		t.Errorf("EditSection replace through a fragment: %v", err)
+	}
+	snap, _ = v.ReadNoteVersioned("proj")
+	if _, err := v.ReplaceNote("proj#Risks", "new\n", snap.Version); err != nil {
+		t.Errorf("ReplaceNote through a fragment: %v", err)
+	}
+	// replace_note without a version keeps its own refusal.
+	if _, err := v.ReplaceNote("proj#Risks", "z", ""); !errors.Is(err, ErrVersionRequired) {
+		t.Errorf("ReplaceNote without a version = %v; want ErrVersionRequired", err)
+	}
+	// A fragment that names nothing keeps the plain not-found text.
+	if _, err := v.AppendToNote("Nope#H", "x", ""); err == nil || err.Error() != "note not found: Nope#H" {
+		t.Errorf("AppendToNote(Nope#H) err = %v", err)
+	}
+}
+
+// A refused exact path is not "missing": the fragment never falls back to the
+// base note then. "esc#x/a" goes through a symlink out of the vault, so the
+// exact path is refused, and "esc" is a note.
+func TestAddressFragmentRefusedExactNoFallback(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "esc.md", "base")
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "a.md"), []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(v.Root(), "esc#x")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	for _, in := range []string{"esc#x/a", "esc#x/a.md"} {
+		if got, err := v.AddressNote(in); err == nil {
+			t.Errorf("AddressNote(%q) = %q; want an error, not the note before the #", in, got)
+		}
+		if frag := v.IgnoredFragment(in); frag != "" {
+			t.Errorf("IgnoredFragment(%q) = %q", in, frag)
+		}
+		if _, err := v.AppendToNote(in, "x", ""); err == nil || strings.Contains(err.Error(), "esc.md") {
+			t.Errorf("AppendToNote(%q) err = %v; want a plain refusal", in, err)
+		}
+	}
+}
+
+// onDiskName substitutes an entry only when it is the file the given
+// spelling reaches: "\u0130nfo" has the same links.Key as "i\u0307nfo" but is
+// not that folder on a file system that tells them apart.
+func TestOnDiskNameSubstitutesOnlySameFile(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "i\u0307nfo/x.md", "x")
+	given := "\u0130nfo/x.md"
+	got := v.onDiskName(given)
+	if got == given {
+		return
+	}
+	a, err1 := os.Lstat(filepath.Join(v.Root(), filepath.FromSlash(given)))
+	b, err2 := os.Lstat(filepath.Join(v.Root(), filepath.FromSlash(got)))
+	if err1 != nil || err2 != nil || !os.SameFile(a, b) {
+		t.Errorf("onDiskName(%q) = %q, a different entry than the given spelling", given, got)
 	}
 }

@@ -15,6 +15,10 @@ import (
 type notFoundError struct {
 	arg         string
 	suggestions []string
+	// refused is set by the exact-path lookup when the path was not plainly
+	// absent (outside the vault, invalid, or an Lstat error other than not
+	// existing). The fragment fallback does not run then.
+	refused bool
 }
 
 func (e *notFoundError) Error() string {

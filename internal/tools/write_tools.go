@@ -207,12 +207,18 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 	})
 }
 
+// fragmentWriteDesc is the sentence of the write tools whose expected_version
+// is optional: the "#" part of a note path is dropped for them only when
+// expected_version is sent.
+const fragmentWriteDesc = `A "#heading" or "#^block" after the path is dropped only when expected_version is sent; without it the call is refused and names the note that the part before the # addresses. `
+
 // append_to_note - Append content to an existing note
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 	newWriteTool("append_to_note",
 		"Append content to the end of an existing note. A newline is added first when the note does not end with one. "+
 			"content is written exactly as sent: a single newline is allowed, and an empty string changes nothing (not even the newline). "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			fragmentWriteDesc+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		false,
@@ -257,6 +263,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			"New fields are added after the existing ones, in name order. A comment on the lines of a field that changes (a trailing comment, or one indented inside its value) is replaced with the old value; comments at column 0 stay. "+
 			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with replace_note. "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			fragmentWriteDesc+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
@@ -307,6 +314,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 		"Edit one section of a note, the part under a heading, leaving every other byte as it was. A section includes its subsections. "+
 			"Use \"Parent > Child\" to pick between headings with the same text. "+
 			"mode=replace needs expected_version (the version from get_note); append and prepend do not require it. "+
+			fragmentWriteDesc+
 			"content is written exactly as sent. "+
 			"Returns success, path, version (the new version) and notes. A misspelt mode or expected_version is an error, never a different action. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
@@ -505,6 +513,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 			"A note that fails to write after the move started is listed in failed; the move is not rolled back. "+
 			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
 			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
+			fragmentWriteDesc+
 			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
 			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. "+
 			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
