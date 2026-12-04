@@ -378,7 +378,7 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 		page, err := v.MentionsFit(ctx, a.Str("path"), cur.Off, a.Int("limit"), fit)
 		if err != nil {
 			// v1 labelled this tool's failures.
-			return errorResult("failed to get mentions: " + text0(toolError(v, err)))
+			return toolError(v, err)
 		}
 		var c clipper
 		items := make([]mentionJSON, 0, len(page.Items))

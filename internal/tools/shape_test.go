@@ -81,3 +81,45 @@ func TestEveryListResponseHasCountAndTotal(t *testing.T) {
 		}
 	}
 }
+
+// No tool puts a "failed to ..." prefix of its own before the vault's message.
+func TestNoToolPrefixesItsErrors(t *testing.T) {
+	e := newEnv(t)
+	e.write("a.md", "# A\n")
+	e.write("c.canvas", `{"nodes":[],"edges":[]}`)
+
+	want, isErr := e.call("get_neighbors", map[string]any{"path": "nothing-here"})
+	if !isErr || want == "" {
+		t.Fatalf("get_neighbors on a missing note: %v %q", isErr, want)
+	}
+	const v = "sha256:0123456789abcdef"
+	for tool, args := range map[string]map[string]any{
+		"get_note":            {"path": "nothing-here"},
+		"get_frontmatter":     {"path": "nothing-here"},
+		"get_note_metadata":   {"path": "nothing-here"},
+		"get_linked_mentions": {"path": "nothing-here"},
+		"append_to_note":      {"path": "nothing-here", "content": "x"},
+		"replace_note":        {"path": "nothing-here", "content": "x", "expected_version": v},
+		"edit_section":        {"path": "nothing-here", "heading": "H", "mode": "append", "content": "x"},
+		"update_frontmatter":  {"path": "nothing-here", "updates": map[string]any{"a": "b"}},
+		"delete_note":         {"path": "nothing-here", "expected_version": v},
+		"move_note":           {"path": "nothing-here", "new_path": "z.md", "expected_version": v},
+	} {
+		got, isErr := e.call(tool, args)
+		if !isErr || got != want {
+			t.Errorf("%s: error %v %q, want the text of get_neighbors %q", tool, isErr, got, want)
+		}
+	}
+
+	// Errors that do not come from addressing carry no prefix either.
+	for tool, args := range map[string]map[string]any{
+		"create_note": {"path": "a.md", "content": "x"},
+		"rename_tag":  {"old_tag": "nope", "new_tag": "123"},
+		"get_canvas":  {"path": "missing.canvas"},
+	} {
+		got, isErr := e.call(tool, args)
+		if !isErr || got == "" || strings.HasPrefix(got, "failed to") {
+			t.Errorf("%s: error %v %q, want a message without a failed-to prefix", tool, isErr, got)
+		}
+	}
+}

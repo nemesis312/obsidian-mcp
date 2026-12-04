@@ -421,7 +421,7 @@ func TestMoveNoteTool(t *testing.T) {
 
 	e.write("other.md", "x")
 	out, isErr = e.call("move_note", map[string]any{"path": "other.md", "new_path": "sub/dst.md"})
-	if !isErr || !strings.Contains(out, "destination already exists") || !strings.Contains(out, "failed to move") {
+	if !isErr || !strings.Contains(out, "destination already exists") {
 		t.Fatalf("existing destination: isErr=%v out=%s", isErr, out)
 	}
 }

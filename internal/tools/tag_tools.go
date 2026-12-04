@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -218,7 +217,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 	).readOnlyMode(roSkip).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {
-			return errorResult(scrubRoot("failed to rename tag: "+err.Error(), v.Root()))
+			return errorResult(scrubRoot(err.Error(), v.Root()))
 		}
 		n := a.Notes()
 		out := renameReportOf(a.Str("old_tag"), a.Str("new_tag"), res, &n)
@@ -326,7 +325,7 @@ func registerListCanvases(s *server.MCPServer, v *vault.Vault) {
 		}
 		all, err := v.ListCanvases()
 		if err != nil {
-			return toolError(v, fmt.Errorf("failed to list canvases: %w", err))
+			return toolError(v, err)
 		}
 		sort.Strings(all)
 		start := cur.Off
@@ -455,7 +454,7 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 		}
 		canvas, err := v.ReadCanvas(a.Str("path"))
 		if err != nil {
-			return toolError(v, fmt.Errorf("failed to read canvas: %w", err))
+			return toolError(v, err)
 		}
 		n := a.Notes()
 		total := len(canvas.Nodes)

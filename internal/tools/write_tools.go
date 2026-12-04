@@ -159,9 +159,10 @@ func requireInSchema(names ...string) func(in *mcp.ToolInputSchema) {
 	return func(in *mcp.ToolInputSchema) { in.Required = append(in.Required, names...) }
 }
 
-// writeFailure is the error result of a failed write: "failed to <what>: <why>".
-func writeFailure(v *vault.Vault, what string, err error) *mcp.CallToolResult {
-	return toolError(v, fmt.Errorf("failed to %s: %w", what, err))
+// writeFailure is the error result of a failed write: the vault's message,
+// with no prefix of its own, like every other tool.
+func writeFailure(v *vault.Vault, err error) *mcp.CallToolResult {
+	return toolError(v, err)
 }
 
 // writeResult is the result of a write that leaves a note behind.
@@ -200,7 +201,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 		// Single, exclusive write: fails if the note already exists.
 		snap, err := v.CreateNote(a.Str("path"), a.Str("content"), fm)
 		if err != nil {
-			return writeFailure(v, "create note", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -221,7 +222,7 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.AppendToNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "append", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -241,7 +242,7 @@ func registerReplaceNote(s *server.MCPServer, v *vault.Vault) {
 	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.ReplaceNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "replace note", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -272,7 +273,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 		}
 		snap, err := v.UpdateFrontmatter(a.Str("path"), updates, a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "update frontmatter", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -289,7 +290,7 @@ func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
 	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		path, err := v.DeleteNote(a.Str("path"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "delete note", err)
+			return writeFailure(v, err)
 		}
 		return jsonResult(struct {
 			Success bool   `json:"success"`
@@ -322,7 +323,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 	}, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.EditSection(a.Str("path"), a.Str("heading"), vault.SectionMode(a.Enum("mode")), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "edit section", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -516,7 +517,7 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 	).readOnlyMode(roBoth).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MoveNote(ctx, a.Str("path"), a.Str("new_path"), a.Str("expected_version"), a.Bool("dry_run"))
 		if err != nil {
-			return writeFailure(v, "move", err)
+			return writeFailure(v, err)
 		}
 		n := a.Notes()
 		out := boundMoveResult(res, &n)
