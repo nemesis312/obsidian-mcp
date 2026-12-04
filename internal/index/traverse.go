@@ -1,6 +1,7 @@
 package index
 
 import (
+	"math/bits"
 	"sort"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
@@ -242,10 +243,10 @@ type Neighbor struct {
 	// Forward is true when Via links to this node (a link out of Via).
 	Forward bool
 	// LinkKinds is the syntax of the links between Via and this node that the
-	// direction and relation filter allow: the distinct kinds, sorted by
-	// value (wikilink, embed, markdown). Ambiguous is true when any of those
-	// links was resolved by the tie-break between several notes of one name.
-	LinkKinds []links.Kind
+	// direction and relation filter allow (a set: wikilink, embed, markdown).
+	// Ambiguous is true when any of those links was resolved by the tie-break
+	// between several notes of one name.
+	LinkKinds KindSet
 	Ambiguous bool
 }
 
@@ -300,7 +301,7 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					if n.Via == p { // another edge to the same node from the same parent
 						n.Relations = appendUnique(n.Relations, name)
 						n.Forward = n.Forward || forward
-						n.LinkKinds = appendKind(n.LinkKinds, ed.Kind)
+						n.LinkKinds.add(ed.Kind)
 						n.Ambiguous = n.Ambiguous || ed.Ambiguous
 					}
 					return true
@@ -310,7 +311,7 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					return true
 				}
 				n := &Neighbor{Path: other, Kind: kind, Depth: d, Via: p, Relations: []string{name}, Forward: forward,
-					LinkKinds: []links.Kind{ed.Kind}, Ambiguous: ed.Ambiguous}
+					LinkKinds: kindSet(ed.Kind), Ambiguous: ed.Ambiguous}
 				level[k] = n
 				order = append(order, n)
 				return true
@@ -329,7 +330,6 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 		for _, n := range order {
 			seen[nodeKey{n.Kind, n.Path}] = struct{}{}
 			sort.Strings(n.Relations)
-			sortKinds(n.LinkKinds)
 			res.Items = append(res.Items, *n)
 			if n.Kind == NodeNote {
 				frontier = append(frontier, n.Path)
@@ -341,17 +341,27 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 	return res
 }
 
-func appendKind(list []links.Kind, k links.Kind) []links.Kind {
-	for _, x := range list {
-		if x == k {
-			return list
+// KindSet is a set of link kinds, as bits, so a neighbor carries it without an
+// allocation.
+type KindSet uint8
+
+func kindSet(k links.Kind) KindSet { return 1 << uint(k) }
+
+func (s *KindSet) add(k links.Kind) { *s |= kindSet(k) }
+
+// Len is how many kinds the set holds.
+func (s KindSet) Len() int { return bits.OnesCount8(uint8(s)) }
+
+// Kinds returns the kinds of the set, in value order (wikilink, embed,
+// markdown).
+func (s KindSet) Kinds() []links.Kind {
+	var out []links.Kind
+	for k := links.KindWikilink; k <= links.KindMarkdown; k++ {
+		if s&kindSet(k) != 0 {
+			out = append(out, k)
 		}
 	}
-	return append(list, k)
-}
-
-func sortKinds(list []links.Kind) {
-	sort.Slice(list, func(i, j int) bool { return list[i] < list[j] })
+	return out
 }
 
 // NeighborKey is the sort key of a depth-1 neighbor: its path, then its kind.
@@ -471,7 +481,7 @@ func (ix *Index) NeighborsDepth1(path string, o Depth1Options) Depth1Result {
 				return
 			}
 			n.Relations = appendUnique(n.Relations, relName(ed.Rel))
-			n.LinkKinds = appendKind(n.LinkKinds, ed.Kind)
+			n.LinkKinds.add(ed.Kind)
 			n.Ambiguous = n.Ambiguous || ed.Ambiguous
 			n.Forward = n.Forward || forward
 		}
@@ -489,7 +499,6 @@ func (ix *Index) NeighborsDepth1(path string, o Depth1Options) Depth1Result {
 		}
 		if n != nil {
 			sort.Strings(n.Relations)
-			sortKinds(n.LinkKinds)
 			res.Items = append(res.Items, *n)
 		}
 	}

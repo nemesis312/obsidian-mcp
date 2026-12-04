@@ -87,10 +87,10 @@ func TestNeighborsDepth1LinkKindsAndAmbiguity(t *testing.T) {
 			dup = n
 		}
 	}
-	if len(tt.LinkKinds) != 2 || tt.Ambiguous || len(tt.Relations) != 2 {
+	if tt.LinkKinds.Len() != 2 || tt.Ambiguous || len(tt.Relations) != 2 {
 		t.Errorf("t.md: %+v, want two kinds, two relations, not ambiguous", tt)
 	}
-	if !dup.Ambiguous || len(dup.LinkKinds) != 1 {
+	if !dup.Ambiguous || dup.LinkKinds.Len() != 1 {
 		t.Errorf("Dup: %+v, want ambiguous with one kind", dup)
 	}
 }

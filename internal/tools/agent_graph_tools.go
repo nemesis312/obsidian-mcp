@@ -455,7 +455,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			via, viaLong := c.path(it.Via)
 			ni := neighborItem{Path: p, PathTooLong: long, Kind: neighborKind(it.Kind), Depth: it.Depth,
 				Via: via, ViaTooLong: viaLong, Forward: it.Forward, Relations: []string{},
-				LinkKinds: linkKindNames(it.LinkKinds), Ambiguous: it.Ambiguous}
+				LinkKinds: linkKindNames(it.LinkKinds.Kinds()), Ambiguous: it.Ambiguous}
 			rels := it.Relations
 			if len(rels) > maxRelationsShown {
 				rels, ni.RelationsTruncated = rels[:maxRelationsShown], true
