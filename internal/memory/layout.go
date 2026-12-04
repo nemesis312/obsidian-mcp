@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // DefaultRoot is the memory root when none is configured.

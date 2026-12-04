@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // floodNote is a note of about size bytes made only of distinct wikilinks.

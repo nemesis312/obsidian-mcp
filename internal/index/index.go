@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 // FileStat is the stat data the index compares to detect changes.

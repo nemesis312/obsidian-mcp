@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 func addressVault(t *testing.T) *Vault {

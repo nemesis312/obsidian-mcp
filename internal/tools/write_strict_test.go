@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 func init() {

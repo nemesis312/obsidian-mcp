@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // TagIndex maps tag names to file paths

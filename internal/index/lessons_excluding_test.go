@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // LessonsIn counts only the notes under the folder, on whole segments.

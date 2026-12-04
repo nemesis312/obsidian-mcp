@@ -9,10 +9,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 // SaveRequest is one save_memory call.

@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // RelLinksTo is the relation name of a plain link (an Edge with an empty Rel).

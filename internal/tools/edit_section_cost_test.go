@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // A note of 100,000 short lines with no blank line used to stall every

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 func TestAddMemoriesIsDeterministicAndShaped(t *testing.T) {

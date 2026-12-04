@@ -3,7 +3,7 @@ package vault
 import (
 	"context"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // linkIndex returns the vault's link index, building it on first use. A

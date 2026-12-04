@@ -4,9 +4,9 @@ import (
 	"runtime"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // heapGate is the budget for everything the index retains for 10,000 notes

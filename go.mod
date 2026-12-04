@@ -1,4 +1,4 @@
-module github.com/nemesis312/obsidian-mcp
+module github.com/nemesis312/obsidian-mcp/v2
 
 go 1.26.1
 

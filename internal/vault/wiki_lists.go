@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // The two lint lists of the LLM wiki workflow. Both answer from the index

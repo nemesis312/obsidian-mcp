@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // Workload note. These benchmarks run on testvault.Generate. Since phase 4

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // mrNote writes a memory note at rel. extra is more frontmatter lines.

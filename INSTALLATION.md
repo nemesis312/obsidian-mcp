@@ -38,7 +38,7 @@ obsidian-mcp --version
 ### Option B: Build from source (requires Go 1.26.1+)
 
 ```bash
-go install github.com/nemesis312/obsidian-mcp/cmd/obsidian-mcp@latest
+go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest
 ```
 
 The binary lands in `$(go env GOPATH)/bin/obsidian-mcp`. Make sure that directory is on your `$PATH`.

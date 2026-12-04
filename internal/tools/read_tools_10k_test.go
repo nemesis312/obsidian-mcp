@@ -4,7 +4,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // On the generated 10,000-note vault: list_vault_files pages the whole vault

@@ -11,9 +11,9 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 func init() {

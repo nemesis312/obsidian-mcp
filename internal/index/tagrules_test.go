@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 var tagUniverse = []string{"a", "b", "a/b", "c", "B", "x", "y", "a/b/c", "t-1", "añ"}

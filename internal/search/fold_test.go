@@ -3,7 +3,7 @@ package search_test
 import (
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 func TestFold(t *testing.T) {

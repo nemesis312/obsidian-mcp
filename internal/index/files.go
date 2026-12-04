@@ -4,7 +4,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // FileEntry is a file the index knows: a note or an attachment, with the size

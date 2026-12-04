@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // memoryHeapGate is the phase 5 budget for everything the index retains for

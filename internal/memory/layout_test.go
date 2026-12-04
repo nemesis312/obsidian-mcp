@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 var created = time.Date(2026, 12, 1, 14, 5, 0, 0, time.UTC)

@@ -27,7 +27,7 @@ Available for:
 Requires Go 1.26.1+ (see `go.mod`):
 
 ```bash
-go install github.com/nemesis312/obsidian-mcp/cmd/obsidian-mcp@latest
+go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest
 ```
 
 Or build locally:

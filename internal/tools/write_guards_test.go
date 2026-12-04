@@ -11,7 +11,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 )
 
 // nameVariants returns every spelling of a parameter name a client or a model

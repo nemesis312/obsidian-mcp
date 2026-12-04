@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 )
 
 // defaultBudgetBytes is, for each tool, the most its response may weigh on the

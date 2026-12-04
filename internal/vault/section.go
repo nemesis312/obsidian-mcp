@@ -3,7 +3,7 @@ package vault
 import (
 	"errors"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // SectionMode says how EditSection changes a section.

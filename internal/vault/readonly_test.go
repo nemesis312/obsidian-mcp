@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 const roNote = "---\ntitle: A\n---\n# A\n\n## Sec\n\nbody [[b]]\n"

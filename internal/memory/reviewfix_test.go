@@ -1,13 +1,13 @@
 package memory_test
 
 import (
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 	"runtime"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 func TestNormalizeRootRejectsDotSegments(t *testing.T) {
