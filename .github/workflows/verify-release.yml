@@ -1,8 +1,32 @@
 name: Verify release
 
-# Runs after a release is published and checks what users actually get:
-# `go install` at the tag, `@latest`, and the downloaded archive.
+# Checks what users actually get once a release exists: `go install` at the
+# tag, `@latest`, and the downloaded archive.
+#
+# release.yml calls it (workflow_call) because goreleaser publishes with
+# GITHUB_TOKEN and such releases never trigger `release: published`. That event
+# still covers a release made by hand; workflow_dispatch re-runs it for a tag.
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to verify, for example v2.0.0
+        type: string
+        required: true
+      prerelease:
+        description: The release is a pre-release (skips the @latest check)
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to verify, for example v2.0.0
+        type: string
+        required: true
+      prerelease:
+        description: The release is a pre-release (skips the @latest check)
+        type: boolean
+        default: false
   release:
     types: [published]
 
@@ -28,13 +52,15 @@ jobs:
       run:
         shell: bash
     env:
-      TAG: ${{ github.event.release.tag_name }}
-      PRERELEASE: ${{ github.event.release.prerelease }}
+      # Inputs are empty on the release event, the event's fields on the others.
+      # PRERELEASE is compared as the string 'true' in the steps below.
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+      PRERELEASE: ${{ inputs.prerelease || github.event.release.prerelease }}
       MODULE: github.com/nemesis312/obsidian-mcp/v2
       GOFLAGS: -modcacherw
     steps:
       # No checkout: the check must not depend on the repository's files.
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: stable
           cache: false

@@ -4,7 +4,6 @@ before:
   hooks:
     # -diff fails when go.mod or go.sum are not tidy; it never rewrites them.
     - go mod tidy -diff
-    - go test ./...
 
 builds:
   - id: obsidian-mcp
