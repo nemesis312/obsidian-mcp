@@ -404,3 +404,28 @@ func TestNewCheckerTransport(t *testing.T) {
 		t.Errorf("MaxResponseHeaderBytes = %d", tr.MaxResponseHeaderBytes)
 	}
 }
+
+func TestWithTimeoutIsCachedAsTimeout(t *testing.T) {
+	var n atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	c := update.NewChecker(
+		update.WithTimeout(100*time.Millisecond),
+		update.WithEndpoint(srv.URL, srv.Client().Transport),
+	)
+	// The caller's deadline is longer than the checker's own.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for i := 0; i < 2; i++ {
+		_, err := c.Latest(ctx)
+		if err == nil || !strings.Contains(err.Error(), "timed out") {
+			t.Fatalf("call %d: %v", i, err)
+		}
+	}
+	if n.Load() != 1 {
+		t.Errorf("%d requests, want 1 (timeout cached)", n.Load())
+	}
+}

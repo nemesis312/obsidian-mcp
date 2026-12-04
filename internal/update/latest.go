@@ -72,7 +72,12 @@ type Checker struct {
 // NewChecker returns a checker for the project's GitHub "latest release"
 // endpoint. It has its own transport: TLS 1.2 or later, the proxy of the
 // environment, no keep-alive.
-func NewChecker() *Checker {
+//
+// By default one request is bounded by 5 seconds. A caller that wants its own,
+// shorter bound passes WithTimeout, so that the checker's deadline fires first
+// and is cached like any other failure of the server. A bound that lives only
+// in the caller's context is never cached.
+func NewChecker(opts ...Option) *Checker {
 	tr := &http.Transport{
 		Proxy:                  http.ProxyFromEnvironment,
 		TLSClientConfig:        &tls.Config{MinVersion: tls.VersionTLS12},
@@ -81,14 +86,32 @@ func NewChecker() *Checker {
 		DisableKeepAlives:      true,
 		MaxResponseHeaderBytes: maxHeaderBytes,
 	}
-	return newChecker(latestURL, tr)
+	return newChecker(latestURL, tr, opts...)
 }
 
-func newChecker(rawURL string, rt http.RoundTripper) *Checker {
-	host := ""
-	if u, err := url.Parse(rawURL); err == nil {
-		host = u.Host
+// Option changes a Checker made by NewChecker.
+type Option func(*Checker)
+
+// WithTimeout bounds one request (and the wait for the response) by d.
+func WithTimeout(d time.Duration) Option {
+	return func(c *Checker) {
+		if d > 0 {
+			c.timeout = d
+			c.client.Timeout = d
+		}
 	}
+}
+
+// WithEndpoint points the checker at another URL and transport. It exists for
+// tests of callers; the package is internal, so it is not public surface.
+func WithEndpoint(rawURL string, rt http.RoundTripper) Option {
+	return func(c *Checker) {
+		c.url = rawURL
+		c.client.Transport = rt
+	}
+}
+
+func newChecker(rawURL string, rt http.RoundTripper, opts ...Option) *Checker {
 	c := &Checker{url: rawURL, timeout: defaultTimeout, now: time.Now, sem: make(chan struct{}, 1)}
 	c.client = &http.Client{
 		Transport: rt,
@@ -97,11 +120,18 @@ func newChecker(rawURL string, rt http.RoundTripper) *Checker {
 			if len(via) > maxRedirects {
 				return errRedirect
 			}
+			host := ""
+			if u, err := url.Parse(c.url); err == nil {
+				host = u.Host
+			}
 			if req.URL.Scheme != "https" || req.URL.Host != host {
 				return errRedirect
 			}
 			return nil
 		},
+	}
+	for _, o := range opts {
+		o(c)
 	}
 	return c
 }

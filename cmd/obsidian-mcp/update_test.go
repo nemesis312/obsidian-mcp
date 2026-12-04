@@ -100,7 +100,7 @@ func TestServerInfoVersion(t *testing.T) {
 }
 
 func TestParseConfigNoUpdateCheck(t *testing.T) {
-	for val, want := range map[string]bool{"1": true, " 1 ": true, "": false, "0": false, "true": false} {
+	for val, want := range map[string]bool{"1": true, " 1 ": true, "true": true, "TRUE": true, "True": true, "yes": true, "YES": true, "": false, "0": false, "false": false, "no": false, "2": false} {
 		cfg, err := parseConfig(nil, env(map[string]string{"OBSIDIAN_MCP_NO_UPDATE_CHECK": val}))
 		if err != nil || cfg.NoUpdateCheck != want {
 			t.Errorf("%q: %v, %v", val, cfg.NoUpdateCheck, err)

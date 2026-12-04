@@ -65,3 +65,11 @@ func SetLatestCheckForTest(f func(context.Context, update.Info) update.Report) (
 		serverState.Unlock()
 	}
 }
+
+// SetCheckerForTest makes check_latest=true use c and returns the call that
+// puts the previous check back.
+func SetCheckerForTest(c *update.Checker) (restore func()) {
+	return SetLatestCheckForTest(func(ctx context.Context, cur update.Info) update.Report {
+		return update.Check(ctx, cur, c)
+	})
+}

@@ -75,7 +75,10 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	}
 
 	cfg := config{Vault: *vaultFlag, ShowVersion: *showVersion, CheckUpdate: *checkUpdateFlag}
-	cfg.NoUpdateCheck = strings.TrimSpace(getenv(envNoUpdateCheck)) == "1"
+	switch strings.ToLower(strings.TrimSpace(getenv(envNoUpdateCheck))) {
+	case "1", "true", "yes":
+		cfg.NoUpdateCheck = true
+	}
 	if cfg.ShowVersion || cfg.CheckUpdate {
 		return cfg, nil // these never depend on the other settings
 	}

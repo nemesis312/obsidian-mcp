@@ -14,7 +14,9 @@ import (
 
 func init() { register(registerGetServerVersion) }
 
-// versionCheckTimeout bounds the one request check_latest may make.
+// versionCheckTimeout bounds the one request check_latest may make. It is the
+// checker's own timeout, not the caller's context, so a slow server is cached
+// as "timed out" instead of being retried by every call.
 const versionCheckTimeout = 3 * time.Second
 
 const howToUpdate = "Download the new release from https://github.com/nemesis312/obsidian-mcp/releases, or run: go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest"
@@ -38,7 +40,7 @@ var serverState = struct {
 
 // defaultChecker keeps its cache for the life of the process. It opens no
 // connection until a call asks for one.
-var defaultChecker = update.NewChecker()
+var defaultChecker = update.NewChecker(update.WithTimeout(versionCheckTimeout))
 
 // SetBuildInfo sets the version get_server_version reports. main calls it once
 // before RegisterAll.
@@ -97,9 +99,7 @@ func registerGetServerVersion(s *server.MCPServer, _ *vault.Vault) {
 			resp.Latest = "unknown"
 			n.Add("update check disabled by OBSIDIAN_MCP_NO_UPDATE_CHECK: no request was made.")
 		default:
-			ctx, cancel := context.WithTimeout(ctx, versionCheckTimeout)
 			rep := check(ctx, info)
-			cancel()
 			resp.LatestChecked = true
 			resp.Latest, resp.UpdateAvailable, resp.ReleaseURL = rep.Latest, rep.UpdateAvailable, rep.ReleaseURL
 			if rep.Reason != "" {

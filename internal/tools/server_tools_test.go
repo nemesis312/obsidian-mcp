@@ -3,9 +3,12 @@ package tools_test
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/update"
@@ -57,9 +60,6 @@ func useFake(t *testing.T, latest string, reason string) *atomic.Int32 {
 	var calls atomic.Int32
 	restore := tools.SetLatestCheckForTest(func(ctx context.Context, cur update.Info) update.Report {
 		calls.Add(1)
-		if _, ok := ctx.Deadline(); !ok {
-			t.Error("the check has no deadline")
-		}
 		rep := update.Report{Current: cur, Latest: "unknown", Reason: reason}
 		if latest != "" {
 			rep.Latest, rep.Reason = latest, ""
@@ -191,5 +191,38 @@ func TestNoTestReachesNetwork(t *testing.T) {
 	out := callVersion(t, newEnv(t), map[string]any{"check_latest": true})
 	if out.Latest != "unknown" || !strings.Contains(strings.Join(out.Notes, " "), noNetworkReason) {
 		t.Errorf("the suite's default check is not the failing one: %+v", out)
+	}
+}
+
+// A server that never answers: the checker's own timeout fires first, the
+// failure is cached as "timed out" (not "cancelled"), and the second call
+// within the failure TTL makes no request.
+func TestGetServerVersionTimeoutIsCached(t *testing.T) {
+	var hits atomic.Int32
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	c := update.NewChecker(
+		update.WithTimeout(150*time.Millisecond),
+		update.WithEndpoint(srv.URL+"/repos/x/releases/latest", srv.Client().Transport),
+	)
+	t.Cleanup(tools.SetCheckerForTest(c))
+
+	e := newEnv(t)
+	for i := 0; i < 2; i++ {
+		out := callVersion(t, e, map[string]any{"check_latest": true})
+		joined := strings.Join(out.Notes, " ")
+		if out.Latest != "unknown" || !strings.Contains(joined, "timed out") || strings.Contains(joined, "cancelled") {
+			t.Fatalf("call %d: latest=%q notes=%v", i, out.Latest, out.Notes)
+		}
+	}
+	if n := hits.Load(); n != 1 {
+		t.Errorf("%d requests for two calls; the timeout should have been cached", n)
 	}
 }
