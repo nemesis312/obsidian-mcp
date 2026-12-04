@@ -233,7 +233,7 @@ func Check(ctx context.Context, cur Info, c *Checker) Report
   - Any non-200 status (403 rate limit, 404 no release), a timeout, or a bad body gives `latest: "unknown"` with a short `reason` that names no host internals.
 - Cache: in-process, under a mutex. A success is kept 1 h and a failure 5 min, so a model that loops does not hit the 60-requests-per-hour unauthenticated limit *(planner's call)*.
 - An off switch **[Q5]**: when `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` is set, the tool reports `latest: "unknown"` with `reason: "update check disabled by OBSIDIAN_MCP_NO_UPDATE_CHECK"` and makes no request. The CLI flag ignores it, because a person asked explicitly.
-- `--check-update` prints two lines to stdout and exits 0, whether the version is up to date, older, or unknown. A usage error exits 2 *(planner's call)*:
+- `--check-update` prints two lines to stdout and exits 0, whether the version is up to date, older, or unknown. A usage error exits 1, like every other flag error (changed from 2 after the Task 2–5 review: one exit code for all usage errors):
   ```
   obsidian-mcp v2.0.0 (commit abc1234, built 2026-12-10T00:00:00Z)
   latest release: v2.0.1, update available: https://github.com/nemesis312/obsidian-mcp/releases/tag/v2.0.1
