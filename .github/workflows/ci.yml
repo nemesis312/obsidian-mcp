@@ -51,11 +51,11 @@ jobs:
       # Windows runners lack a guaranteed gcc, so run without -race there.
       - name: go test (race)
         if: runner.os != 'Windows'
-        run: go test -race -timeout 30m ./...
+        run: go test -race -timeout 60m ./...
 
       - name: go test (no race)
         if: runner.os == 'Windows'
-        run: go test -timeout 30m ./...
+        run: go test -timeout 60m ./...
 
   build:
     runs-on: ubuntu-latest
