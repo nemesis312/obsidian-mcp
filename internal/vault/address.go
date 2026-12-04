@@ -147,15 +147,36 @@ func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
 	return "", nf
 }
 
+// Bounds on one onDiskName call. A symlink "a -> ." makes "a/a/…/a/x.md"
+// valid, so a path of many segments can name the same large folder again and
+// again; canonicalizing stops after this much work.
+const (
+	maxOnDiskDirs  = 64
+	maxOnDiskNames = 200_000
+)
+
+// onDiskBudget counts the work one onDiskName call has done.
+type onDiskBudget struct{ dirs, names int }
+
 // onDiskName returns rel spelled as the directory entries spell it, so an
 // argument that matched through a case- or Unicode-insensitive file system
 // ("SUB/deep note.md", NFD "café") yields the canonical path. A segment is
 // replaced only when exactly one entry of its folder has the same links.Key;
-// when a folder cannot be read the rest is kept as given.
+// when a folder cannot be read, or the work bound is reached, the rest is
+// kept as given (it was validated before, so the fallback can only be a less
+// canonical spelling of the same file, never another one).
 func (v *Vault) onDiskName(rel string) string {
+	var b onDiskBudget
+	return v.onDiskNameWith(rel, &b)
+}
+
+func (v *Vault) onDiskNameWith(rel string, b *onDiskBudget) string {
 	segs := strings.Split(rel, "/")
 	dir := v.root
 	for i, seg := range segs {
+		if b.dirs >= maxOnDiskDirs || b.names >= maxOnDiskNames {
+			return strings.Join(segs, "/")
+		}
 		f, err := os.Open(dir)
 		if err != nil {
 			return strings.Join(segs, "/")
@@ -164,6 +185,11 @@ func (v *Vault) onDiskName(rel string) string {
 		f.Close()
 		if err != nil {
 			return strings.Join(segs, "/")
+		}
+		b.dirs++
+		b.names += len(names)
+		if b.names > maxOnDiskNames {
+			return strings.Join(segs, "/") // too large to scan: keep the rest as given
 		}
 		exact := false
 		match := ""

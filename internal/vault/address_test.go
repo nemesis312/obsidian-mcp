@@ -224,3 +224,55 @@ func TestBoundedLevenshteinMatchesFull(t *testing.T) {
 		}
 	}
 }
+
+// A symlink "a -> ." makes "a/a/.../a/x.md" valid. Canonicalizing every
+// segment would list the (large) folder once per segment; the work is
+// bounded and the rest of the path is kept as given.
+func TestOnDiskNameSymlinkLoopBounded(t *testing.T) {
+	v := newTestVault(t)
+	for i := range 20000 {
+		writeRaw(t, v, fmt.Sprintf("f%05d.txt", i), "")
+	}
+	writeRaw(t, v, "x.md", "x")
+	mustSymlink(t, ".", filepath.Join(v.Root(), "a"))
+
+	// Stay under the kernel's own symlink-hop limit (40 on Linux, 32 on macOS).
+	const hops = 25
+	arg := strings.Repeat("a/", hops) + "x.md"
+	start := time.Now()
+	got, err := v.AddressNote(arg)
+	took := time.Since(start)
+	if err != nil {
+		t.Fatalf("AddressNote(%d hops): %v", hops, err)
+	}
+	if got != arg {
+		t.Errorf("AddressNote = %q, want the given spelling %q", got, arg)
+	}
+	if limit := testvault.Scale(200 * time.Millisecond); took > limit {
+		t.Errorf("AddressNote took %v, want under %v", took, limit)
+	}
+
+	// The work bound itself: 20,000 names per listing stop at 200,000 names.
+	var b onDiskBudget
+	v.onDiskNameWith(strings.Repeat("a/", 30)+"x.md", &b)
+	if b.dirs > 64 || b.names > 200_000+20_001 {
+		t.Errorf("listed %d directories and %d names, want at most 64 and about 200000", b.dirs, b.names)
+	}
+}
+
+func TestOnDiskNameStillCanonicalizes(t *testing.T) {
+	v := newTestVault(t)
+	writeRaw(t, v, "Sub/Deep Note.md", "d")
+	writeRaw(t, v, "caf\u00E9/Note.md", "n")
+	for _, c := range []struct{ in, want string }{
+		{"sub/deep note.md", "Sub/Deep Note.md"},
+		{"SUB/DEEP NOTE.MD", "Sub/Deep Note.md"},
+		{"Sub/Deep Note.md", "Sub/Deep Note.md"},
+		{"cafe\u0301/Note.md", "caf\u00E9/Note.md"},
+		{"Sub/missing.md", "Sub/missing.md"},
+	} {
+		if got := v.onDiskName(c.in); got != c.want {
+			t.Errorf("onDiskName(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
