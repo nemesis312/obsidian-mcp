@@ -23,10 +23,6 @@ func init() {
 	declareSweep("list_vault_files", sweepConfig{
 		ChainArgs: map[string]any{"limit": 10}, ItemsKey: "files",
 	})
-	declareSweep("search_vault", sweepConfig{
-		Defaults: map[string]any{"query": "A"}, Echoed: []string{"query"},
-		ChainArgs: map[string]any{"query": "widget", "limit": 10}, ItemsKey: "matches",
-	})
 }
 
 // wireBytes is the size on the wire of a successful tool result with this text.
@@ -118,146 +114,6 @@ func walkCount(f func()) int {
 	defer restore()
 	f()
 	return n
-}
-
-// ---------------------------------------------------------------------------
-// search_vault
-
-func TestSearchVaultToolKeepsShape(t *testing.T) {
-	e := newEnv(t)
-	e.write("Apagón.md", "---\ntitle: Apagón\n---\nEl apagón dejó la ciudad sin luz.\n")
-	e.write("Solar.md", "Paneles de luz solar.\n")
-	e.write("Both.md", "luz solar y apagón juntos\n")
-	for i := 0; i < 260; i++ {
-		e.write(fmt.Sprintf("many/m%03d.md", i), fmt.Sprintf("common word %d\n", i))
-	}
-
-	o := e.obj("search_vault", map[string]any{"query": "luz solar"})
-	if got := keysOf(o); got != "count,matches,next_cursor,notes,terms,total,truncated" && got != "count,matches,notes,terms,total,truncated" {
-		t.Errorf("keys = %s", got)
-	}
-	m := jstrs(t, o, "matches")
-	if len(m) != 2 || jint(t, o, "count") != 2 || jint(t, o, "total") != 2 || jbool(t, o, "truncated") {
-		t.Errorf("matches=%v count=%d total=%d", m, jint(t, o, "count"), jint(t, o, "total"))
-	}
-	// Every word must appear: Solar.md has luz and solar, Both.md too, Apagón.md only luz.
-	if strings.Join(m, ",") != "Both.md,Solar.md" && strings.Join(m, ",") != "Solar.md,Both.md" {
-		t.Errorf("matches = %v", m)
-	}
-	if got := jstrs(t, o, "terms"); strings.Join(got, ",") != "luz,solar" {
-		t.Errorf("terms = %v", got)
-	}
-
-	// limit above the cap is lowered to 200, with a note; total counts everything.
-	o = e.obj("search_vault", map[string]any{"query": "common", "limit": 9999})
-	if jint(t, o, "count") != 200 || jint(t, o, "total") != 260 || !jbool(t, o, "truncated") || !notesHave(t, o, "200") {
-		t.Errorf("limit 9999: count=%d total=%d notes=%v", jint(t, o, "count"), jint(t, o, "total"), jstrs(t, o, "notes"))
-	}
-	if jstr(t, o, "next_cursor") == "" {
-		t.Error("truncated without next_cursor")
-	}
-
-	// The default is 50, and the pages chain to cover the total once.
-	seen := map[string]bool{}
-	args := map[string]any{"query": "common"}
-	for pages := 0; ; pages++ {
-		o = e.obj("search_vault", args)
-		if pages == 0 && jint(t, o, "count") != 50 {
-			t.Errorf("default page = %d, want 50", jint(t, o, "count"))
-		}
-		for _, p := range jstrs(t, o, "matches") {
-			if seen[p] {
-				t.Fatalf("%s returned twice", p)
-			}
-			seen[p] = true
-		}
-		next := jstr(t, o, "next_cursor")
-		if next == "" {
-			if jbool(t, o, "truncated") {
-				t.Error("truncated on the last page")
-			}
-			break
-		}
-		if pages > 10 {
-			t.Fatal("the cursor chain does not end")
-		}
-		args = map[string]any{"query": "common", "cursor": next}
-	}
-	if len(seen) != 260 {
-		t.Errorf("pages covered %d notes, want 260", len(seen))
-	}
-}
-
-func TestSearchVaultFoldsAccents(t *testing.T) {
-	e := newEnv(t)
-	e.write("Apagón.md", "El apagón dejó la ciudad sin luz.\n")
-	for _, q := range []string{"apagon", "apagón", "APAGÓN", "apagon\u0301"} {
-		o := e.obj("search_vault", map[string]any{"query": q})
-		if m := jstrs(t, o, "matches"); len(m) != 1 || m[0] != "Apagón.md" {
-			t.Errorf("query %q: matches = %v", q, m)
-		}
-	}
-}
-
-func TestSearchVaultSemanticsAndErrors(t *testing.T) {
-	e := newEnv(t)
-	e.write("Auth.md", "authentication tokens\n")
-	e.write("Big.md", "x\n")
-	// Whole word only: no stemming, no prefix.
-	o := e.obj("search_vault", map[string]any{"query": "authen"})
-	if jint(t, o, "total") != 0 || !notesHave(t, o, "stemming") {
-		t.Errorf("authen: total %d notes %v", jint(t, o, "total"), jstrs(t, o, "notes"))
-	}
-	if o := e.obj("search_vault", map[string]any{"query": "authentication"}); jint(t, o, "total") != 1 {
-		t.Error("authentication must match")
-	}
-	for _, c := range []struct {
-		q    any
-		want string
-	}{
-		{"", "query is required"},
-		{"   ", "query is required"},
-		{"C++", "single letter or digit"},
-		{"a b ?", "single letter or digit"},
-	} {
-		text, isErr := e.call("search_vault", map[string]any{"query": c.q})
-		if !isErr || !strings.Contains(text, c.want) {
-			t.Errorf("query %q: isErr=%v %q, want %q", c.q, isErr, text, c.want)
-		}
-	}
-	if text, isErr := e.call("search_vault", map[string]any{}); !isErr || !strings.Contains(text, "query is required") {
-		t.Errorf("no query: %v %q", isErr, text)
-	}
-	// A cursor of another tool or other arguments is refused.
-	cur := jstr(t, e.obj("search_vault", map[string]any{"query": "authentication", "limit": 1}), "next_cursor")
-	_ = cur
-	if text, isErr := e.call("search_vault", map[string]any{"query": "x", "cursor": "garbage"}); !isErr || !strings.Contains(text, "cursor") {
-		t.Errorf("garbage cursor: %v %q", isErr, text)
-	}
-	// Dropped terms and a long query are said in notes.
-	var words []string
-	for i := 0; i < 20; i++ {
-		words = append(words, fmt.Sprintf("word%02d", i))
-	}
-	o = e.obj("search_vault", map[string]any{"query": strings.Join(words, " ")})
-	if !notesHave(t, o, "more distinct words") {
-		t.Errorf("dropped terms not reported: %v", jstrs(t, o, "notes"))
-	}
-	o = e.obj("search_vault", map[string]any{"query": strings.Repeat("longword ", 100)})
-	if !notesHave(t, o, "longer than 512 bytes") {
-		t.Errorf("a long query is not reported: %v", jstrs(t, o, "notes"))
-	}
-}
-
-func TestSearchVaultOnePathPerNoteAndOneWalk(t *testing.T) {
-	e := newEnv(t)
-	for i := 0; i < 30; i++ {
-		e.write(fmt.Sprintf("n%02d.md", i), "widget\n")
-	}
-	e.call("search_vault", map[string]any{"query": "widget"}) // builds the index
-	if n := walkCount(func() { e.call("search_vault", map[string]any{"query": "widget"}) }); n != 1 {
-		t.Errorf("%d stat walks, want 1", n)
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -883,15 +739,12 @@ func TestReadToolsSchemaAndDescriptions(t *testing.T) {
 	check("get_note", "max_bytes", 65536, 16, 90000)
 	check("get_note", "offset", 0, 0, 64<<20)
 	check("list_vault_files", "limit", 200, 1, 1000)
-	check("search_vault", "limit", 50, 1, 200)
 	prop("list_vault_files", "folder")
 	prop("list_vault_files", "cursor")
-	prop("search_vault", "cursor")
 	prop("get_note", "expected_version")
 
 	want := map[string][]string{
 		"get_note":          {"next_offset", "65,536", "90,000", "truncated is false", "same on every part", "expected_version", "search_notes"},
-		"search_vault":      {"whole word", "accents", "every word", "authen", "C++", "search_notes", "next_cursor", "200"},
 		"list_vault_files":  {"1,000", "next_cursor", "folder", "total", "search_notes"},
 		"get_frontmatter":   {"90,000", "get_note", "{}"},
 		"get_note_metadata": {"50", "get_outgoing_links", "get_backlinks", "outgoing_total", "frontmatter_too_large"},

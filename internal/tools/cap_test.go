@@ -27,7 +27,7 @@ var defaultBudgetBytes = map[string]int{
 	"search_notes": 8 << 10, "query_graph": 12 << 10, "get_neighbors": 12 << 10, "find_path": 2 << 10,
 	"get_vault_overview": 6 << 10, "list_unresolved_links": 16 << 10, "get_orphaned_notes": 6 << 10,
 	"get_link_graph": 56 << 10, "get_backlinks": 12 << 10, "get_outgoing_links": 12 << 10,
-	"get_linked_mentions": 4 << 10, "search_vault": 4 << 10, "list_vault_files": 10 << 10,
+	"get_linked_mentions": 4 << 10, "list_vault_files": 10 << 10,
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
 	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
@@ -102,7 +102,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_backlinks", args: map[string]any{"path": hub}},
 		{tool: "get_outgoing_links", args: map[string]any{"path": hub}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": hub}},
-		{tool: "search_vault", args: map[string]any{"query": "the"}},
+		{tool: "search_notes", args: map[string]any{"query": "the", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
 		{tool: "list_all_tags", args: map[string]any{}},
 		{tool: "get_notes_by_tag", args: map[string]any{"tag": tag}},
@@ -133,7 +133,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "get_backlinks", args: map[string]any{"path": "adv-hub/hubnote.md"}},
 		{tool: "get_outgoing_links", args: map[string]any{"path": "adv-links/links.md"}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": "adv-hub/hubnote.md"}},
-		{tool: "search_vault", args: map[string]any{"query": "spoke"}},
+		{tool: "search_notes", args: map[string]any{"query": "spoke", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
 		{tool: "list_all_tags", args: map[string]any{}},
 		{tool: "get_notes_by_tag", args: map[string]any{"tag": "tg1"}},
@@ -290,7 +290,7 @@ func TestHostileArgumentsStayBounded(t *testing.T) {
 		{tool: "query_graph", args: map[string]any{"seeds": seeds}, errOK: true},
 		{tool: "query_graph", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
 		{tool: "search_notes", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
-		{tool: "search_vault", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
+		{tool: "search_notes", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200), "match": "all"}},
 	} {
 		text, wire, isErr := e.callWire(c.tool, c.args)
 		if wire > tools.HardCapBytes || isErr && !c.errOK {

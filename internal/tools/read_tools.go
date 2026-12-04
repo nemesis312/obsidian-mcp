@@ -8,11 +8,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
-	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -43,9 +40,6 @@ const (
 	// reads is longer (vault.MaxNoteBytes), so every next_offset is accepted.
 	getNoteMaxOffset = vault.MaxNoteBytes
 
-	searchVaultDefaultLimit = 50
-	searchVaultMaxLimit     = vault.MaxSearchVaultResults
-
 	listFilesDefaultLimit = 200
 	listFilesMaxLimit     = 1000
 
@@ -62,8 +56,7 @@ const (
 	metaListBudget        = 16 * 1024
 	metaFrontmatterBudget = HardCapBytes - 40*1024
 
-	// listBodyBudget is the wire bytes of the path list of list_vault_files and
-	// search_vault; the rest of HardCapBytes is left for the other members.
+	// listBodyBudget is the wire bytes of the path list of list_vault_files; the rest of HardCapBytes is left for the other members.
 	listBodyBudget = HardCapBytes - 12*1024
 )
 
@@ -71,7 +64,6 @@ const (
 func RegisterReadTools(s *server.MCPServer, v *vault.Vault) {
 	registerListVaultFiles(s, v)
 	registerGetNote(s, v)
-	registerSearchVault(s, v)
 	registerGetFrontmatter(s, v)
 	registerGetNoteMetadata(s, v)
 }
@@ -386,134 +378,6 @@ func noteInvalid(n *Notes, invalid int) {
 		return
 	}
 	n.Addf("%d bytes of this part are not valid UTF-8 text. They are shown as the replacement character (U+FFFD), so this text does not reproduce them. offset and next_offset still count the original bytes.", invalid)
-}
-
-// ---------------------------------------------------------------------------
-// search_vault
-
-type searchVaultResponse struct {
-	Matches      []string `json:"matches"`
-	Count        int      `json:"count"`
-	Total        int      `json:"total"`
-	Truncated    bool     `json:"truncated"`
-	NextCursor   string   `json:"next_cursor,omitempty"`
-	Terms        []string `json:"terms"`
-	PathsTooLong int      `json:"paths_too_long,omitempty"`
-	Notes        Notes    `json:"notes"`
-}
-
-// noWordsMessage says why a query has no searchable words, from what the query
-// holds (it does not repeat the query). Words are runs of letters or digits of
-// at least 2 characters; each Han, Hiragana or Katakana character is one.
-func noWordsMessage(query string) string {
-	hasAlnum := false
-	for _, r := range query {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			hasAlnum = true
-			break
-		}
-	}
-	var why string
-	switch {
-	case strings.TrimSpace(query) == "":
-		why = "The query is empty or only spaces."
-	case !hasAlnum:
-		why = "The query holds only symbols or punctuation, which are ignored."
-	default:
-		why = "Every word in the query is a single letter or digit, or too long to search (over 64 bytes), and those are ignored."
-	}
-	return why + " Search needs words of at least 2 letters or digits (each Chinese or Japanese character also counts as a word). Send plain words, for example query=\"refresh token\". To list notes without words, use list_vault_files."
-}
-
-func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
-	newReadTool("search_vault",
-		"Find notes that contain every word of a query, best match first. This is the simple search: it returns note paths only. "+
-			"Matching is by whole word, ignoring case and accents (apagon finds apagón). Every word must appear in the note. "+
-			"There is no stemming, so authen does not find authentication. "+
-			"A word is a run of letters or digits of at least 2 characters; punctuation, symbols and one-letter words are ignored, so C++ is not searchable. Each Chinese or Japanese character (Han, Hiragana, Katakana) counts as a word by itself. "+
-			"Returns at most 50 paths by default and 200 at most (limit). "+
-			"The response has matches (paths, best first), count (paths in this response), total (all notes that match), truncated and terms (the words searched). "+
-			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; when it is absent there is nothing more to page. "+
-			"Only the first 1,000 matches can be paged to: if truncated is true and next_cursor is absent, more than 1,000 notes match, and the notes say to narrow the query or use search_notes with filters (folder, tags, dates). "+
-			"A path may be passed to get_note. "+
-			"For snippets, filters (folder, tags, dates) or notes that match only some of the words, use search_notes.",
-		reqStrParam("query", "Words to search for, for example: refresh token. Up to 16 distinct words and 512 bytes are used."),
-		limitParam(searchVaultDefaultLimit, searchVaultMaxLimit),
-		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		cur, err := a.Cursor()
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		if cur.Off > index.MaxSearchDepth {
-			return errorResult(fmt.Sprintf("cursor points past the first %d matches, which is as far as results can be paged. Use more specific words, then call again without cursor.", index.MaxSearchDepth))
-		}
-		query := a.Str("query")
-		if q, _ := search.ParseQuery(query, true); len(q.Terms) == 0 {
-			return errorResult(noWordsMessage(query))
-		}
-		page, err := v.Search(ctx, vault.SearchRequest{
-			Query: query, All: true, Limit: a.Int("limit"), Offset: cur.Off, NoSnippets: true,
-		})
-		if err != nil {
-			return toolError(v, err)
-		}
-
-		n := a.Notes()
-		var c clipper
-		paths := make([]string, 0, len(page.Hits))
-		for _, h := range page.Hits {
-			paths = append(paths, h.Path)
-		}
-		matches, dropped := fitItems(pathItems(&c, paths), listBodyBudget, nil)
-		next, more := page.NextOffset, page.HasMore
-		if dropped > 0 {
-			next, more = page.Offset+len(matches), true
-			n.Addf("%d paths were left out to keep the response under the size limit. The next page starts with them.", dropped)
-		}
-		if more && next <= cur.Off {
-			return errorResult("The search could not continue from here. Use more specific words.") // a cursor must always advance
-		}
-		if cur.changed(page.Total, page.Generation) {
-			n.noteIfChanged(cur, page.Total, page.Generation)
-		}
-		if page.DroppedTerms > 0 {
-			n.Addf("The query has %d more distinct words than the 16 that are used. The extra words were ignored. Use fewer, more specific words.", page.DroppedTerms)
-		}
-		if page.QueryTruncated {
-			n.Add("The query is longer than 512 bytes, so its end was ignored. Shorten it.")
-		}
-		if page.PagingLimited {
-			n.Addf("More than %d notes match, and only the first %d can be paged to. Use more specific words, or use search_notes with filters such as folder, tags or since.", index.MaxSearchDepth, index.MaxSearchDepth)
-		}
-		if page.PartialDocs > 0 {
-			if page.PartialDocs == 1 {
-				n.Add("1 note in the vault is very large and only partly searched, so a search can miss words in it.")
-			} else {
-				n.Addf("%d notes in the vault are very large and only partly searched, so a search can miss words in them.", page.PartialDocs)
-			}
-		}
-		if page.Total == 0 {
-			n.Add("No note contains every word. Words are matched whole, with no stemming: try other word forms or fewer words, or use search_notes with match=any.")
-		}
-		tooLong := addPathNotes(&c, &n)
-		nextCursor := ""
-		if more {
-			// No After key: a path in the cursor could make it too long to issue.
-			nextCursor = a.NextCursor(&n, cursor{Off: next, Total: page.Total, Gen: page.Generation})
-			if nextCursor != "" {
-				n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next results.")
-			}
-		}
-		terms := page.Terms
-		if terms == nil {
-			terms = []string{}
-		}
-		return jsonResult(searchVaultResponse{
-			Matches: matches, Count: len(matches), Total: page.Total, Truncated: more || page.PagingLimited,
-			NextCursor: nextCursor, Terms: terms, PathsTooLong: tooLong, Notes: n,
-		})
-	})
 }
 
 // ---------------------------------------------------------------------------

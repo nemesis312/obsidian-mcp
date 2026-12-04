@@ -781,7 +781,7 @@ type SearchVaultResult struct {
 	PartialDocs    int      `json:"partial_docs,omitempty"`
 }
 
-// SearchVaultPage is the form search_vault keeps (phase 4, Q1): the ranked
+// SearchVaultPage is the paths-only form of the ranked
 // engine with match-all, so a path is returned only when it holds every word
 // of the query as a whole folded word (the nearest to the old phrase search;
 // there is no stemming, "authen" does not find "authentication"). Best first,

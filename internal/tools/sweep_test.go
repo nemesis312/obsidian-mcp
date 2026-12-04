@@ -79,8 +79,6 @@ func init() {
 	// and write_sweep_test.go.
 }
 
-
-
 // declaredSweepTools returns the declared tool names, sorted.
 func declaredSweepTools() []string {
 	var names []string

@@ -8,7 +8,7 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **36 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
+- **35 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
 - **Memory and wiki for any model**: `save_memory` keeps one note per decision, bug or wiki page, `get_session_context` summarizes a project, and read-only folders protect raw sources. No client or model is assumed
 
 ## Installation
@@ -111,23 +111,22 @@ Every note has a `version`: `sha256:` plus 16 hex characters of the hash of its 
 
 Error messages that changed: `append_to_note`, `patch_note`, `update_frontmatter` and `delete_note` on a path that is not a `.md` note now say `note not found`. `create_note` still refuses another extension with `only .md notes are supported (got ".png" extension)`. `get_linked_mentions` with an unknown name now says `note not found` too. `get_canvas` reads `.canvas` files only and refuses anything else with `not a canvas file`.
 
-### Read Tools (5)
+### Read Tools (4)
 
 1. **list_vault_files** - List markdown files, optionally in a folder, one page at a time
 2. **get_note** - Read note content with its path and version; a large note comes in parts
-3. **search_vault** - Search for notes containing query (ranked; use `search_notes` for snippets and filters)
-4. **get_frontmatter** - Extract YAML frontmatter
-5. **get_note_metadata** - Get frontmatter, links, and backlinks (up to 50 of each, with exact totals)
+3. **get_frontmatter** - Extract YAML frontmatter
+4. **get_note_metadata** - Get frontmatter, links, and backlinks (up to 50 of each, with exact totals)
 
 ### Write Tools (7)
 
-6. **create_note** - Create new note with optional frontmatter
-7. **append_to_note** - Append content to existing note
-8. **patch_note** - Replace note content
-9. **update_frontmatter** - Update frontmatter fields (preserves body)
-10. **delete_note** - Delete a note
-11. **edit_section** - Replace, append to or prepend to one section of a note
-12. **move_note** - Move or rename a note and rewrite the links the move changes
+5. **create_note** - Create new note with optional frontmatter
+6. **append_to_note** - Append content to existing note
+7. **patch_note** - Replace note content
+8. **update_frontmatter** - Update frontmatter fields (preserves body)
+9. **delete_note** - Delete a note
+10. **edit_section** - Replace, append to or prepend to one section of a note
+11. **move_note** - Move or rename a note and rewrite the links the move changes
 
 #### Section edits
 
@@ -169,11 +168,11 @@ A ghost link (one that resolved to nothing) that starts resolving because of the
 
 ### Graph/Link Tools (5)
 
-13. **get_backlinks** - Find notes linking to target
-14. **get_outgoing_links** - Get the links from a note: wikilinks, embeds and markdown links
-15. **get_orphaned_notes** - Find notes with no incoming or outgoing links
-16. **get_linked_mentions** - Find notes that say the target's name without linking it
-17. **get_link_graph** - Page through the vault link graph
+12. **get_backlinks** - Find notes linking to target
+13. **get_outgoing_links** - Get the links from a note: wikilinks, embeds and markdown links
+14. **get_orphaned_notes** - Find notes with no incoming or outgoing links
+15. **get_linked_mentions** - Find notes that say the target's name without linking it
+16. **get_link_graph** - Page through the vault link graph
 
 Links are resolved the way Obsidian does it; see [How links are resolved](#how-links-are-resolved). Paths in results are vault-relative and use `/` on every OS.
 
@@ -190,33 +189,33 @@ Every list result also carries `total` (the full count), `truncated`, and `next_
 
 ### Tag/Canvas Tools (5)
 
-18. **list_all_tags** - List the tags with their counts, sorted
-19. **get_notes_by_tag** - Find notes with specific tag
-20. **rename_tag** - Rename tag across all notes
-21. **list_canvases** - List canvas files
-22. **get_canvas** - Read canvas file content, a page of nodes at a time
+17. **list_all_tags** - List the tags with their counts, sorted
+18. **get_notes_by_tag** - Find notes with specific tag
+19. **rename_tag** - Rename tag across all notes
+20. **list_canvases** - List canvas files
+21. **get_canvas** - Read canvas file content, a page of nodes at a time
 
 ### Search and Graph Tools (6)
 
-23. **search_notes** - Ranked keyword search with snippets and filters
-24. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
-25. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
-26. **get_neighbors** - List the notes around one note, nearest first
-27. **find_path** - Find the shortest chain of links between two notes
-28. **list_unresolved_links** - List link targets that have no note, with the notes that link them
+22. **search_notes** - Ranked keyword search with snippets and filters
+23. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
+24. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
+25. **get_neighbors** - List the notes around one note, nearest first
+26. **find_path** - Find the shortest chain of links between two notes
+27. **list_unresolved_links** - List link targets that have no note, with the notes that link them
 
 See [Searching and the graph tools](#searching-and-the-graph-tools) for how they work and [Limits](#limits) for the size of every response.
 
-### Memory and Wiki Tools (7)
+### Memory and Wiki Tools (8)
 
-29. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
-30. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
-31. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
-32. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
-33. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
-34. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
-35. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
-36. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
+28. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
+29. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
+30. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
+31. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
+32. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
+33. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
+34. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
+35. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
 
 `save_memory` is marked destructive (`replace_body` can remove text); `materialize_lessons` is a write tool that is not; the other five are read-only. See [Memory](#memory), [LLM wiki](#llm-wiki) and [Read-only folders](#read-only-folders).
 
@@ -236,7 +235,6 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `get_backlinks`, `get_outgoing_links` | `limit` 100 / 500 | `cursor` |
 | `get_link_graph` | `limit` 100 notes / 500 | `cursor`, `folder` |
 | `get_linked_mentions` | `limit` 20 / 100; at most 400 candidate notes scanned per call | `cursor` |
-| `search_vault` | `limit` 50 / 200 | `cursor` |
 | `list_vault_files` | `limit` 200 / 1,000 | `cursor`, `folder` |
 | `list_all_tags` | `limit` 200 / 1,000 | `cursor` |
 | `get_notes_by_tag` | `limit` 100 / 500 | `cursor` |
@@ -265,7 +263,7 @@ Paging is the same everywhere: when `next_cursor` is present, call again with th
 
 Filters combine with AND: `folder`, `project`, `type`, `status`, `tags` (a tag also matches its child tags), `since` and `until` (a date as `YYYY-MM-DD` or RFC 3339, compared with the frontmatter `updated`, else the file's modification time). With an empty `query` and a filter, the filtered notes come back newest first. Each result has `path`, `title`, `score`, `matched_in` (the fields where the words were found), `snippet` (matches wrapped in `**`), `snippet_from` (`body`, or `summary` when the words matched only the title, tags or headings), `tags`, `project`, `type`, `status` and `updated`. The note body is not kept in memory: a snippet re-reads the first 256 KiB of the note, and at most `limit` notes are read per call.
 
-`search_vault` keeps its name and keys and runs on the same engine (see the breaking changes below).
+`match=all` is the simple search of v1 (every word must be there); to get paths only, read `results[].path`. See [Migrating from v1](#migrating-from-v1).
 
 ### query_graph
 
@@ -419,7 +417,7 @@ Tool names that already existed do not change.
 
 These change the shape or the meaning of a v1 result. Tool names do not change.
 
-1. `search_vault`: matching changes from substring to whole words (ignoring case and accents), and results are ranked and capped (50 by default, 200 at most). The keys stay: `matches` and `count`, plus `total`, `truncated` and `next_cursor`.
+1. The v1 paths-only search: matching changes from substring to whole words (ignoring case and accents), and results are ranked and capped.
 2. `get_linked_mentions`: the old tool matched any substring of the note name, wikilinks included. The new one returns whole-word mentions in notes that do not link to the target.
 3. `get_link_graph`: no longer the whole graph; it is a page. `nodes` holds the page's notes and the unresolved targets and attachments its edges reach, not every node. `node_count` and `edge_count` count the page. Join pages to rebuild the graph.
 4. `get_note`: a note over 65,536 bytes is returned in part by default (`truncated: true`, with `next_offset`), unless `max_bytes` is raised (cap 90,000).
@@ -496,13 +494,14 @@ The index skips hidden files and folders (`.obsidian`, `.git`), subfolders it la
 }
 ```
 
-### Search Vault
+### Search Notes
 
 ```json
 {
-  "name": "search_vault",
+  "name": "search_notes",
   "arguments": {
-    "query": "project timeline"
+    "query": "project timeline",
+    "match": "all"
   }
 }
 ```

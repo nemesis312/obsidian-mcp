@@ -90,6 +90,8 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 		"Search notes by keywords and return the best matches first, each with a short snippet. "+
 			"Returns at most 10 results by default and 50 at most (limit). "+
 			"Words are matched whole, ignoring case and accents (apagon finds apagón), and there is no stemming, so try other word forms or fewer words when nothing is found. "+
+			"A word is a run of letters or digits of at least 2 characters; punctuation, symbols and one-letter words are ignored, so C++ is not searchable. Each Chinese or Japanese character (Han, Hiragana, Katakana) counts as a word by itself. "+
+			"By default a note needs at least one of the words; with match=all a note must contain every word. "+
 			"A match in the title or aliases counts most, then tags, headings and text. "+
 			"Filters, all optional and combined with AND: folder, project, type, status, tags, since, until. "+
 			"Leave query empty and give a filter to list the filtered notes, newest first. "+

@@ -18,7 +18,7 @@ import (
 
 // wantTools is the exact number of tools the server registers. It changes only
 // when a tool is added or removed on purpose.
-const wantTools = 36 // 32 once Task 10 lands; lowered with each removal
+const wantTools = 35 // 32 once Task 10 lands; lowered with each removal
 
 // migrationHeading is the README section that lists the removed names; it is the
 // only part of the README allowed to name them.

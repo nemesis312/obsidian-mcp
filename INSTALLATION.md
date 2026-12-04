@@ -190,7 +190,7 @@ Create the file if it does not exist.
 1. Quit Claude Desktop completely (`Cmd+Q` / `Alt+F4`)
 2. Reopen it
 3. Look for the hammer icon (🔨) in the chat input — click it to see available tools
-4. You should see tools like `get_note`, `search_vault`, `list_vault_files`, etc.
+4. You should see tools like `get_note`, `search_notes`, `list_vault_files`, etc.
 
 ---
 
