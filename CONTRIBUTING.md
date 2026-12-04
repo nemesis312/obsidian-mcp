@@ -29,7 +29,11 @@ CI (`.github/workflows/ci.yml`) runs vet, gofmt and race tests on pull requests.
 
 ## Commit messages
 
-Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `ci:`, `refactor:`. Release notes are generated from these prefixes.
+Use [Conventional Commits](https://www.conventionalcommits.org/): `feat:`, `fix:`, `docs:`, `test:`, `chore:`, `ci:`, `refactor:`. Release notes for a version with no `docs/releases/<version>.md` file are generated from these prefixes.
+
+## Releases
+
+The maintainer releases from `master`. A pull request from `develop` into `master` is merged with a merge commit, and the tags go on `master`: a release candidate first (`v2.0.0-rc.1`), then the release (`v2.0.0`). Pushing a `v*.*.*` tag runs `.github/workflows/release.yml`, which publishes the archives with goreleaser, and `.github/workflows/verify-release.yml` then checks `go install` at the tag, `@latest` and the downloaded archive. The release notes come from `docs/releases/<tag>.md`, or from `docs/releases/<base version>.md` for a pre-release (`make release-notes TAG=v2.0.0-rc.1` prints which file would be used).
 
 ## Important: stdout is reserved for MCP
 

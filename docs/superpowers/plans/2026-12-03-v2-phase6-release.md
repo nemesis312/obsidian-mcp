@@ -188,10 +188,10 @@ v1.0.0 shipped 20 of these. Phase 3 added `edit_section` and `move_note` (the "2
 
 | Old tool and parameters | New tool and parameters | Result changes |
 |---|---|---|
-| `search_vault(query, limit, cursor)` | `search_notes(query, match="all", limit, cursor)` | `matches: [path]` becomes `results: [{path, title, score, snippet, …}]`. The limit default and cap change from 50 / 200 to 10 / 50. For paths only, read `results[].path`. |
-| `get_backlinks(path, relation, limit, cursor)` | `get_neighbors(path, direction="in", depth=1, relation, limit, cursor)` | Rows `{from, kind, ambiguous, relation}` become `{path, kind: note, attachment or unresolved, depth, via, relations, forward, link_kinds, ambiguous}`. Sorted by path. |
-| `get_outgoing_links(path, relation, limit, cursor)` | `get_neighbors(path, direction="out", depth=1, relation, limit, cursor)` | `to` becomes `path`. `to_kind: ghost` becomes `kind: unresolved` (with `example`). Sorted by path, not source order. |
-| `get_notes_by_tag(tag, limit, cursor)` | `list_vault_files(tag, limit, cursor)`, optionally with `folder` | `notes` (paths) becomes `files`, and `messages` becomes `notes`. The limit default and cap change from 100 / 500 to 200 / 1,000. |
+| `search_vault(query, limit, cursor)` | `search_notes(query, match="all", limit, cursor)` | matches: [path] becomes results: [{path, title, score, snippet, ...}]. The limit default and cap change from 50 / 200 to 10 / 50. For paths only, read results[].path. |
+| `get_backlinks(path, limit, cursor)` | `get_neighbors(path, direction="in", depth=1, limit, cursor)` | Rows {from, kind, ambiguous, relation} become {path, kind (note, attachment or unresolved), depth, via, relations, forward, link_kinds, ambiguous}: one row per linking note, not one per relation, and relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path. get_neighbors also takes a relation filter, which get_backlinks did not. The limit default and cap change from 100 / 500 to 50 / 200. count and total keep their names. The addressed note's path_too_long is gone. |
+| `get_outgoing_links(path, limit, cursor)` | `get_neighbors(path, direction="out", depth=1, limit, cursor)` | to becomes path. to_kind: ghost becomes kind: unresolved (with example). One row per linked note, not one per relation: relations lists at most 10 names (relations_truncated says more exist; get_link_graph lists all). Sorted by path, not source order. Self-links are no longer listed. get_neighbors also takes a relation filter, which get_outgoing_links did not. The limit default and cap change from 100 / 500 to 50 / 200. count and total keep their names. The addressed note's path_too_long is gone. |
+| `get_notes_by_tag(tag, limit, cursor)` | `list_vault_files(tags=[tag], limit, cursor)`, optionally with `folder` | notes (paths) becomes files, and messages becomes notes. The tag echo is gone. The limit default and cap change from 100 / 500 to 200 / 1,000. |
 | `patch_note(path, content, expected_version)` | `replace_note(path, content, expected_version)` | Unchanged. |
 
 Every other tool keeps its name. The README migration table also lists all 31 kept tools as "kept", with the phase that last changed their output, so a v1.0.0 user sees every one of the 20 v1 tools accounted for.
@@ -924,3 +924,21 @@ For a one-at-a-time subagent run, use the numeric order. It respects every depen
 - internal/tools/schema.go
 - internal/vault/address.go
 - .goreleaser.yml
+
+---
+
+## Changes during implementation
+
+This plan is a record of what shipped. Where the code differs from the text above, the code (and `internal/tools/migration.go`) is right. The deviations:
+
+- **`tags`, not `tag`.** `list_vault_files` uses its existing `tags` array filter (every tag must be held; a tag covers its children), not a new singular `tag`. A `tags` value with an empty or blank item, a NUL byte or invalid UTF-8 is refused. The migration row for `get_notes_by_tag` reads `list_vault_files(tags=[tag], ...)`. Task 9 and every mention of "`tag` filter" above mean `tags`.
+- **`--check-update` usage errors exit 1** (the plan first said 2), like every other flag error.
+- **No tool prefixes errors with `failed to ...:`.** Task 11 first dropped the prefix from `get_note`, `get_frontmatter` and `get_note_metadata`; a later fix (`cce7405`) dropped it from every tool, so each one passes the vault's message through unchanged.
+- **`get_neighbors` depth 1** does not list the note itself, caps `relations` at 10 names per pair (`relations_truncated`; `get_link_graph` lists all), and `link_kinds` lists every syntax of the pair. The migration rows say so. `get_neighbors` takes a `relation` filter that the two old tools did not have. The depth-1 limit default and cap are 50 / 200, not the old 100 / 500.
+- **Fragments.** `#heading` and `#^block` after a note path address the note for reads and for writes that send `expected_version`. Unversioned writes (`append_to_note`, `update_frontmatter`, `edit_section` with `append` or `prepend`, `move_note`) refuse and name the note the part before the `#` addresses (`8485d93`), so `proj#2024/plan` cannot append to `proj.md`. The fallback runs only when the exact path is plainly absent, not when it was refused.
+- **Protected names** also fold the dotless `ı` (U+0131), besides the HFS+ ignorable code points (`8485d93`). Task 14's fold is used only to refuse.
+- **`onDiskName` (SR-6)** stops after 64 folders or 200,000 names read and keeps the rest of the path as given; it substitutes an entry only when it is the same file as the given spelling.
+- **Pure-number tags.** `rename_tag` and the `tags` filter also refuse a digits-only name. The dead `ParseInlineTags` and `ParseAllTags` were removed.
+- **The update check builds the release link from the validated tag** (`ReleasesURL + "/tag/" + tag`), and never reads `html_url`. Only a plain `vX.Y.Z` tag counts as the latest release (no pre-release, no build part); drafts and pre-releases give "no release found".
+- **Release engineering.** Archives include `AGENTS.template.md` (from `internal/guide/agents_template.md`). Release notes come from `docs/releases/<tag>.md`, else `docs/releases/<base version>.md`, else goreleaser's changelog. `verify-release.yml` runs when a release is published. The goreleaser `before` hook is `go mod tidy -diff`.
+- **Docs.** `docs/performance.md` is linked from the README. README, INSTALLATION, SECURITY, CONTRIBUTING and `scripts/wiki-acceptance` use the final names and the count of 32. `TestReleaseNotesHaveBreakingChanges` checks the release notes against `Migrations`.

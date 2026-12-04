@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release receives security fixes.
+Only the latest v2 release (v2.x) receives security fixes. v1.0.0 and the v1.1.0 pre-release are not supported: upgrade as described in [INSTALLATION.md](INSTALLATION.md#upgrading-from-v1).
 
 ## Reporting a vulnerability
 
@@ -15,10 +15,12 @@ Include the affected version (`obsidian-mcp --version`), reproduction steps, and
 obsidian-mcp is a local MCP server with filesystem access limited to a single vault.
 
 - Every path is validated against the vault root. Paths that escape the vault, including via symlinks, are rejected.
-- `.git/` and `.obsidian/` are blocked.
+- `.git/`, `.obsidian/` and `.obsidian-mcp/` are blocked at any depth. Names are compared after case folding, after removing the code points an HFS+ volume ignores (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F, U+FEFF) and after folding the dotless `ı` (U+0131), so a spelling that a file system would open as a protected folder is refused on every OS. The folding is used to refuse, never to find a file.
 - All ten write tools (`create_note`, `append_to_note`, `replace_note`, `update_frontmatter`, `delete_note`, `edit_section`, `move_note`, `rename_tag`, `save_memory`, `materialize_lessons`) only operate on `.md` files.
 - Read-only folders (`--readonly-folders`) are enforced at one choke point every write passes. A path is inside a read-only folder when the file system says so (each existing ancestor directory is compared by identity with the folder, so case and Unicode folding, 8.3 short names and symlinks cannot get around it) or when its folded name matches (for folders that do not exist yet; this over-matches on case-sensitive file systems on purpose). Writes go through the parent folder opened as an `os.Root` and verified just before the write, and are checked again right after it; a write that fails the second check is rolled back.
 - The server communicates over stdio and opens no network listener.
+- The server makes one kind of outbound request, only when asked: `obsidian-mcp --check-update`, or the `get_server_version` tool called with `check_latest=true`. It is one HTTPS `GET` to `api.github.com` (through your HTTPS proxy, if the environment sets one), with the user agent `obsidian-mcp`, no cookies and no credentials. It sends no vault data, path, note name, user name, machine name, operating system or version. Redirects must stay on that host over HTTPS, the answer is read up to 256 KiB, the call times out after 3 seconds (5 for the flag), and the result is cached in the process. Only the release tag is used, and only when it is a plain `vX.Y.Z`; the release link is built from it, and the release name, notes and URL fields are never read, so a release text cannot reach a model. A failed request is reported as `latest: unknown`, never as an error. Set `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` to stop the tool from making the request; the flag ignores it because a person typed it. The server never downloads or installs anything. This code is the only part of the program that imports a network package, and a test enforces that.
+- A `#heading` or `#^block` after a note path addresses the note only when no note has that exact path or name. The remaining path goes through the same validation as any other, and a write without `expected_version` never uses the shortcut.
 - The server does not execute note contents.
 
 The read-only setting is trusted configuration, not a per-agent permission. Whoever starts the server chooses the folders; an agent connected to the server cannot change them, and every agent connected to one server gets the same list. Three things it does not detect:

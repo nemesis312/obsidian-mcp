@@ -22,6 +22,10 @@ Available for:
 - Linux (amd64, arm64)
 - Windows (amd64, arm64)
 
+Each archive holds the binary, `README.md`, `LICENSE` and `AGENTS.template.md` (see [Install the AGENTS.md template](#install-the-agentsmd-template)). `checksums.txt` on the release page lists the SHA-256 of every archive. Binaries are built with `-trimpath`, so they carry no build paths.
+
+Coming from v1? Read [Migrating from v1](#migrating-from-v1) and the [v2.0.0 release notes](docs/releases/v2.0.0.md) first: the module path and some tool names changed.
+
 ### From Source
 
 Requires Go 1.26.1+ (see `go.mod`):
@@ -55,11 +59,20 @@ obsidian-mcp --vault="/path/to/your/vault"
 
 If neither is set, the server falls back to Obsidian's own `obsidian.json`. With multiple vaults it prefers the open vault, then the most recently used.
 
-### Version
+### Version and updates
 
 ```bash
-obsidian-mcp --version
+obsidian-mcp --version        # obsidian-mcp v2.0.0 (commit abc1234, built 2026-12-10T00:00:00Z)
+obsidian-mcp --check-update   # the same line, then the latest release
 ```
+
+The version always starts with `v`, for a release archive and for a `go install` build alike (a `go install` build reads it from the module version; a build with no version information at all reports `dev`). The server only tells you about a newer release. It never downloads or installs anything.
+
+- `--check-update` makes one HTTPS request to the GitHub Releases API, prints two lines and exits 0 whether you are up to date, behind, or offline (a usage error exits 1, like every other flag error). The second line is `latest release: v2.0.1, update available: <release page>`, `latest release: v2.0.0, up to date` or `latest release: unknown (<reason>)`.
+- The `get_server_version` tool returns the same version, commit and build date. Only with `check_latest=true` does it make that one request; the default makes none.
+- `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` stops the tool from making the request: `check_latest=true` then answers `latest: "unknown"` and says why. The flag `--check-update` ignores it, because a person typed it.
+- What the request sends: a `GET` to `api.github.com` with the user agent `obsidian-mcp`. No vault data, path, user name, machine name, operating system or version. Redirects must stay on that host over HTTPS, the answer is limited to 256 KiB, the call times out after 3 seconds (5 for the flag), and a result is cached in the process for an hour (five minutes after a failure). Only a plain `vX.Y.Z` tag counts as a newer release, and the release link is built from that tag. The release's name, notes and URL fields are never read, so they cannot put text in front of a model.
+- These two are the only network requests the server can make. It listens on no port.
 
 ### Memory and read-only folders
 
@@ -96,6 +109,8 @@ Add to your MCP client configuration (e.g., Claude Desktop):
 ### Addressing, versions and errors
 
 Every tool that takes a note accepts `path` as a vault-relative path (with or without `.md`) or as a bare note name (`"Deep Note"`), resolved the way a `[[Deep Note]]` link written at the vault root would be. A leading `/` means the vault root. Absolute filesystem paths are refused (`absolute paths are not accepted`). A name that matches several notes is an error that lists them (`ambiguous note name "Dup": matches a/Dup.md, b/Dup.md; pass one of these paths`); an unknown name lists close matches (`note not found: Deep Not; did you mean: sub/Deep Note.md?`). Results report the canonical path.
+
+A link-style `#heading` or `#^block` after a path (`"Deep Note#Setup"`, `"notes/a.md#^abc123"`) addresses the note. It is dropped only when no note has that exact path or name (a note whose real name contains `#` still wins), and what is left goes through the same checks as any other path. The tools that take a note path add a note saying the fragment was ignored. It does not select a section: use `edit_section` for that. A write that sends no `expected_version` (`append_to_note`, `update_frontmatter`, `edit_section` with `append` or `prepend`, `move_note`) does not take this shortcut: it is refused with the name of the note the part before the `#` addresses, so a path such as `proj#2024/plan` cannot change `proj.md` by mistake. `create_note` takes its path as written. A note whose file name contains `\` cannot be addressed, because `\` is read as a folder separator in a path; rename it first.
 
 Every note has a `version`: `sha256:` plus 16 hex characters of the hash of its bytes. `get_note` and `get_note_metadata` return it, and every write returns the new one.
 
@@ -176,7 +191,7 @@ Links are resolved the way Obsidian does it; see [How links are resolved](#how-l
 
 | Tool | Result |
 | --- | --- |
-| `get_neighbors` (`direction` `in` or `out`, `depth` 1) | `{"path": "b.md", "neighbors": [{"path": "a.md", "kind": "note", "depth": 1, "via": "b.md", "relations": ["links_to"], "forward": false, "link_kinds": ["wikilink"], "ambiguous": false}], "total": 1}`. Sorted by `path`, one entry per linked note, complete however many links the note has. A note is never its own neighbor. |
+| `get_neighbors` (`direction` `in` or `out`, `depth` 1) | `{"path": "b.md", "neighbors": [{"path": "a.md", "kind": "note", "depth": 1, "via": "b.md", "relations": ["links_to"], "forward": false, "link_kinds": ["wikilink"], "ambiguous": false}], "total": 1}`. Sorted by `path`, one entry per linked note, complete however many links the note has. A note is never its own neighbor. `link_kinds` lists every syntax the pair uses (`wikilink`, `embed`, `markdown`). `relations` lists at most 10 names per pair: when there are more, `relations_truncated` is `true` and `get_link_graph` lists them all. |
 | `get_orphaned_notes` | `{"orphans": ["lonely.md"], "count": 1}`. Sorted. |
 | `get_link_graph` | `{"nodes": [{"id": "a.md", "kind": "note"}], "edges": [{"from": "a.md", "to": "b.md", "to_kind": "note", "kind": "wikilink", "ambiguous": false}], "node_count": 1, "edge_count": 1}`. |
 
@@ -342,7 +357,17 @@ Result (trimmed):
 }
 ```
 
-The server never writes an `AGENTS.md`. `get_agent_guide` returns the built-in guide ([`internal/guide/agents_template.md`](internal/guide/agents_template.md)) with this server's memory root and read-only folders filled in. `get_vault_overview` has a `conventions` object: `agents_md_in_vault` says whether the vault root holds its own `AGENTS.md`, and `read_with` is `get_note` when it does (read that file; it wins where it differs) and `get_agent_guide` when it does not. The server also sends a short `instructions` text in the initialize response. It names the loop (`get_session_context` before a task, `save_memory` after it) and points to the guide. Not every client shows it, so nothing depends on it.
+### Install the AGENTS.md template
+
+There are three ways to put the guide in a vault. The server never writes `AGENTS.md` itself.
+
+1. **Ask the agent to do it.** Say: "Call `get_agent_guide` and save the text, unchanged, as `AGENTS.md` at the vault root with `create_note`." The server fills in this vault's memory root and read-only folders first, so nothing is left to edit. Do this once per vault and again after you change `--memory-root` or `--readonly-folders`.
+2. **Copy the file from the release.** Every archive holds `AGENTS.template.md`. Copy it to `AGENTS.md` at the vault root and replace `{{memory_root}}` with your memory root (`memory` by default) and `{{readonly_folders}}` with a sentence naming your read-only folders, or with "No read-only folder is configured on this server, so every folder can be written." when you set none.
+3. **Point a client at it.** A client that reads its own instruction file (`CLAUDE.md` for Claude Code, `AGENTS.md` for Codex CLI and others) can name the vault's `AGENTS.md` there, for example "Read `AGENTS.md` in the vault before you use the obsidian tools." Without a copy in the vault, the agent can still call `get_agent_guide`, and the server's `instructions` tell it to.
+
+A vault `AGENTS.md` sets conventions: naming, folders, types, tone. It cannot override the safety rules. Read-only folders, `expected_version` and never storing passwords, keys or tokens in a note apply whatever the file says, and the server enforces the first two itself.
+
+`get_agent_guide` returns the built-in guide ([`internal/guide/agents_template.md`](internal/guide/agents_template.md)) with this server's memory root and read-only folders filled in. `get_vault_overview` has a `conventions` object: `agents_md_in_vault` says whether the vault root holds its own `AGENTS.md`, and `read_with` is `get_note` when it does (read that file; it wins where it differs) and `get_agent_guide` when it does not. The server also sends a short `instructions` text in the initialize response. It names the loop (`get_session_context` before a task, `save_memory` after it) and points to the guide. Not every client shows it, so nothing depends on it.
 
 ## LLM wiki
 
@@ -409,35 +434,9 @@ Self-links are not neighbors: `get_neighbors` never lists the note itself, where
 
 Every other tool keeps its name: `append_to_note`, `create_note`, `delete_note`, `edit_section`, `find_path`, `get_agent_guide`, `get_canvas`, `get_frontmatter`, `get_link_graph`, `get_linked_mentions`, `get_note`, `get_note_metadata`, `get_orphaned_notes`, `get_session_context`, `get_vault_overview`, `list_all_tags`, `list_canvases`, `list_stale_notes`, `list_uningested_sources`, `list_unresolved_links`, `materialize_lessons`, `move_note`, `query_graph`, `rename_tag`, `save_memory`, `search_memory` and `update_frontmatter`. `get_server_version` is new.
 
-## Breaking changes in phase 5
+## Breaking changes
 
-Tool names that already existed do not change.
-
-1. `update_frontmatter` and `create_note` with `frontmatter` no longer re-encode the whole frontmatter. Before, the keys were sorted and comments dropped on every call; now untouched keys are left as written and new keys go after the existing ones, in name order. A frontmatter that is a flow mapping or a list is refused (it was rewritten before), and so are the other cases under [Frontmatter edits](#frontmatter-edits).
-2. A write that changes nothing no longer rewrites the file. `update_frontmatter` with values already there, `append_to_note` with empty `content`, and a `replace_note` or `edit_section` that gives the same text leave the modification time and the version unchanged and are not an index event. The result is still `success` with the current `version`.
-3. Frontmatter that ends in a block scalar (`key: |` or `key: >` as the last key) is now read with its final newline: `"a\nb\n"`, not `"a\nb"`. This matches what the editor reads.
-4. When read-only folders are set, every write tool is refused inside them with `path_read_only`, and `move_note` and `rename_tag` reports gain `skipped_read_only` and `skipped_read_only_total`. With no folder set (the default) nothing changes.
-5. `get_vault_overview` gains `read_only_folders`, `memory` (`notes` and `projects`) and `conventions` (additive).
-6. The server sends `instructions` in the initialize response (additive).
-7. New flags and variables: `--readonly-folders` / `OBSIDIAN_READONLY_FOLDERS` and `--memory-root` / `OBSIDIAN_MEMORY_ROOT`.
-8. Seven new tools, 28 to 35: `save_memory`, `search_memory`, `get_session_context`, `materialize_lessons`, `list_stale_notes`, `list_uningested_sources` and `get_agent_guide`.
-9. The descriptions of `create_note` and `update_frontmatter` changed to say what 1 and 2 say. A client that caches descriptions should refresh them.
-
-## Breaking changes in phase 4
-
-These change the shape or the meaning of a v1 result. Tool names do not change.
-
-1. The v1 paths-only search: matching changes from substring to whole words (ignoring case and accents), and results are ranked and capped.
-2. `get_linked_mentions`: the old tool matched any substring of the note name, wikilinks included. The new one returns whole-word mentions in notes that do not link to the target.
-3. `get_link_graph`: no longer the whole graph; it is a page. `nodes` holds the page's notes and the unresolved targets and attachments its edges reach, not every node. `node_count` and `edge_count` count the page. Join pages to rebuild the graph.
-4. `get_note`: a note over 65,536 bytes is returned in part by default (`truncated: true`, with `next_offset`), unless `max_bytes` is raised (cap 90,000).
-5. `list_vault_files`, `get_orphaned_notes`, the v1 backlinks and outgoing-links lists, `list_all_tags`, the v1 notes-by-tag list, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
-6. `list_all_tags` is sorted, and the tag tools follow the same tag rules as `rename_tag`: tags inside code are ignored, and tags with non-ASCII letters (`#acción`) are found.
-7. `get_note_metadata`: `outgoing` and `backlinks` hold up to 50 distinct paths each, with `outgoing_total`, `backlinks_total` and `*_truncated`.
-8. `rename_tag` and `move_note` reports are capped at 100 entries per list, with exact counts added.
-9. Outputs gain a `relation` field on edges (additive).
-
-Error texts changed too: a refused path now gets a plain sentence (`the path is in a protected folder (.git, .obsidian or .obsidian-mcp), which cannot be read or written`) instead of `path_violation: protected directory: x.md`. It names no path and no vault root.
+Every breaking change from phase 1 to phase 6 (v1.0.0 to v2.0.0) is listed in the [v2.0.0 release notes](docs/releases/v2.0.0.md), with the migration table and the upgrade steps. The tool names that changed are in [Migrating from v1](#migrating-from-v1).
 
 ## How links are resolved
 
@@ -623,6 +622,7 @@ Limits:
 
 - **Vault confinement**: paths that escape the vault, including via symlinks, are rejected.
 - **Protected directories**: `.git/`, `.obsidian/` and `.obsidian-mcp/` are blocked at any depth: no tool lists, reads or writes them. Spellings Windows treats as the same folder are blocked too: a name with trailing dots or spaces (`.git.`) on every OS, as is the 8.3 short name of a protected folder (`GIT~1`, `OBSIDI~1`), and on Windows any path segment that contains `:` or ends in a dot or space; other names with `~` and a digit, such as `draft~2.md`, work.
+- **Protected names under folding**: the protected and read-only folder names are compared after dropping the code points an HFS+ volume ignores (U+200C to U+200F, U+202A to U+202E, U+206A to U+206F, U+FEFF) and after folding the dotless `ı` (U+0131), so `.obs\u200Cidian` and `.gıt` are refused on every OS. The folding is used only to refuse.
 - **Lock directory**: the server creates `.obsidian-mcp/write.lock` in the vault on the first write (see [Concurrency](#concurrency)). It is created through the vault root, so a symlink or junction at `.obsidian-mcp` cannot redirect it outside the vault; if `.obsidian-mcp` is not a real directory, or `write.lock` is not a regular file (a symlink included), writes are refused. The folder is created with mode `0700` and the lock file with `0600`, so other users on the machine cannot open the lock and block writes; a folder created by an earlier version keeps its mode. The lock file is never listed as a note. Add `.obsidian-mcp/` to `.gitignore` if the vault is a git repository.
 - **Lock behavior**: the lock is advisory and serializes obsidian-mcp writers only; a write waits at most 5 seconds for it. It does not protect against other programs, and it is not reliable on NFS or SMB shares.
 - **Read-only folders**: when set, one check that every write passes refuses paths inside them, by file system identity and not by name only. Writes go through the parent folder opened as an `os.Root` and are checked again after the write. See [Read-only folders](#read-only-folders) and [SECURITY.md](SECURITY.md) for the limits.
@@ -632,6 +632,8 @@ Limits:
 - **Symlinked notes**: a note that is a symlink is written through to its target, which must be a `.md` file inside the vault. `delete_note` on such a note deletes the target file and leaves the link in place, now dangling.
 - **Canvas reads**: `get_canvas` reads `.canvas` files only (the symlink target too), and only regular files, so a FIFO cannot block it.
 - **Safe tag renames**: `rename_tag` also renames nested tags (`#a/b`), skips code blocks, and reports per-file failures.
+- **Bounded path work**: spelling a path the way it is on disk stops after 64 folders or 200,000 names read per call and keeps the rest as given. A symlink such as `a -> .` therefore cannot make one call list a large folder hundreds of times. The path was validated first, so the fallback can only show a less canonical spelling of the same file, never reach another one.
+- **Network**: the server listens on no port. The only request it can make is the update check described under [Version and updates](#version-and-updates), and only when `--check-update` or `get_server_version` with `check_latest=true` asks for it.
 - **No code execution**: pure file system operations.
 
 See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabilities.
@@ -667,7 +669,7 @@ The v1 server re-read the whole vault on every call: at 5,000 notes a search too
 
 - **Frontmatter**: YAML between `---` delimiters
 - **Links**: `[[Page]]`, `[[Page|Alias]]`, `[[Page#Section]]`, `![[embed]]` and `[text](Page.md)`; see [How links are resolved](#how-links-are-resolved)
-- **Tags**: Inline (`#tag`) and frontmatter (`tags: [tag1, tag2]`)
+- **Tags**: Inline (`#tag`) and frontmatter (`tags: [tag1, tag2]`). As in Obsidian, a name of only digits (`#2024`) is not a tag; `#y2024` and `#2024/q1` are
 - **Canvas**: JSON format (`.canvas` files)
 
 ## Development
@@ -699,14 +701,18 @@ make coverage
 
 ### Release
 
-Releases are created automatically by pushing a version tag to `master`:
+The maintainer cuts a release from `master`:
+
+1. Open a pull request from `develop` into `master` and merge it with a merge commit.
+2. Write `docs/releases/<tag>.md` (a pre-release tag such as `v2.0.0-rc.1` uses the file of its base version, `v2.0.0.md`). Its text becomes the release notes. Without it, goreleaser's generated changelog is used.
+3. Tag `master`, first a release candidate, then the release:
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v2.0.0-rc.1
+git push origin v2.0.0-rc.1
 ```
 
-GitHub Actions will run goreleaser and publish binaries for all platforms.
+GitHub Actions runs goreleaser and publishes the archives, then the `Verify release` workflow installs the tag with `go install`, checks `@latest` and runs the downloaded archive on Linux, macOS and Windows. The module proxy keeps a tag for good, so a broken release can only be retracted, never replaced: that is why a release candidate comes first.
 
 ## Contributing
 

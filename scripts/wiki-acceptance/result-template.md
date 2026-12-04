@@ -14,6 +14,7 @@ both clients again.
 | Client and version | |
 | Model name and version | |
 | Server commit (`obsidian-mcp --version`) | |
+| Tools listed by the client (`/mcp`; the server registers 32) | |
 | Vault fixture (always `testdata/wiki-acceptance/vault`; do not write the workspace path) | |
 | Operator | |
 

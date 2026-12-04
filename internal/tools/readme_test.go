@@ -245,7 +245,7 @@ func TestReadmeToolNamesAreRegistered(t *testing.T) {
 func TestReadmeFlagsAreDocumented(t *testing.T) {
 	text := readReadme(t)
 	install := readRepoText(t, "INSTALLATION.md")
-	for _, flag := range []string{"--readonly-folders", "--memory-root", "OBSIDIAN_READONLY_FOLDERS", "OBSIDIAN_MEMORY_ROOT"} {
+	for _, flag := range []string{"--readonly-folders", "--memory-root", "--check-update", "OBSIDIAN_READONLY_FOLDERS", "OBSIDIAN_MEMORY_ROOT", "OBSIDIAN_MCP_NO_UPDATE_CHECK"} {
 		if !strings.Contains(text, flag) {
 			t.Errorf("README.md does not mention %s", flag)
 		}
