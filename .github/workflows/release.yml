@@ -4,14 +4,56 @@ on:
   push:
     tags:
       - 'v*.*.*'
+  # Re-run a release for a tag that already exists (for example when two tags
+  # point at the same commit and the push run picked the wrong one).
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to publish, for example v2.0.0
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 jobs:
+  # Single source of truth for the tag: every other job takes it from here, so
+  # nothing downstream reads github.ref_name (which is the branch on a manual
+  # run) or lets goreleaser guess among several tags on one commit.
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+    steps:
+      # Full history so every tag is present when the run is a manual one.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag
+        id: validate
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::'${TAG}' is not a release tag (expected vMAJOR.MINOR.PATCH[-prerelease])"
+            exit 1
+          fi
+          if ! git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}" > /dev/null; then
+            echo "::error::tag '${TAG}' does not exist in this repository"
+            exit 1
+          fi
+          echo "releasing ${TAG} at $(git rev-parse "refs/tags/${TAG}^{commit}")"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
   # Tests run without the write token: a test (or a dependency's test helper)
   # must not be able to use it.
   test:
+    needs: tag
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
@@ -19,6 +61,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
           persist-credentials: false
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -31,13 +74,14 @@ jobs:
       - run: go test -race -timeout 60m ./...
 
   release:
-    needs: test
+    needs: [tag, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: refs/tags/${{ needs.tag.outputs.tag }}
           fetch-depth: 0
           # goreleaser publishes with GITHUB_TOKEN from the environment and
           # pushes nothing with git, so no git credential is kept on disk.
@@ -52,7 +96,7 @@ jobs:
       - name: Choose release notes
         id: notes
         env:
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.tag.outputs.tag }}
         run: |
           base="${TAG%%-*}"
           base="${base%%+*}"
@@ -76,15 +120,18 @@ jobs:
           args: release --clean${{ steps.notes.outputs.flag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Two tags can share a commit (v2.0.0-rc.2 and v2.0.0); without this
+          # goreleaser picks one of them on its own.
+          GORELEASER_CURRENT_TAG: ${{ needs.tag.outputs.tag }}
 
   # A release made with GITHUB_TOKEN does not start other workflows, so the
   # post-release check is called from here instead of waiting for the
   # `release: published` event.
   verify:
-    needs: release
+    needs: [tag, release]
     permissions:
       contents: read
     uses: ./.github/workflows/verify-release.yml
     with:
-      tag: ${{ github.ref_name }}
-      prerelease: ${{ contains(github.ref_name, '-') }}
+      tag: ${{ needs.tag.outputs.tag }}
+      prerelease: ${{ contains(needs.tag.outputs.tag, '-') }}
