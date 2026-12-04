@@ -391,7 +391,7 @@ func TestProtectedSegmentIgnorable(t *testing.T) {
 			t.Errorf("%q must not be protected", rel)
 		}
 	}
-	if got := stripHFSIgnorable("a\u200C\u200F\u202A\u202E\u206A\u206F\uFEFFb\u200D"); got != "ab\u200D" {
+	if got := stripHFSIgnorable("a\u200C\u200F\u202A\u202E\u206A\u206F\uFEFFb\u200D"); got != "ab" {
 		t.Errorf("stripHFSIgnorable = %q", got)
 	}
 }
