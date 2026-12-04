@@ -407,3 +407,35 @@ func TestReadsUnaffected(t *testing.T) {
 		t.Errorf("sibling folder with a shared prefix: %v", err)
 	}
 }
+
+// A read-only folder that does not exist yet is matched by name; HFS+
+// ignores some code points in names, so "ra<ZWJ>w" is "raw" there.
+func TestReadOnlyIgnorableNotYetExisting(t *testing.T) {
+	v, err := New(t.TempDir(), WithReadOnlyFolders([]string{"raw"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"ra\u200Dw/new.md", "RA\u200Cw/x/y.md", "\uFEFFraw/a.md", "raw\u202E/a.md"} {
+		if !v.IsReadOnly(p) {
+			t.Errorf("IsReadOnly(%q) = false, want true", p)
+		}
+		_, err := v.CreateNote(p, "x", nil)
+		wantReadOnly(t, v, "CreateNote "+p, err)
+	}
+	for _, p := range []string{"raw2/a.md", "ra\u200Dw2/a.md", "rxaw/a.md", "b.md"} {
+		if v.IsReadOnly(p) {
+			t.Errorf("IsReadOnly(%q) = true, want false", p)
+		}
+	}
+}
+
+// A configured name with an ignorable code point folds the same way.
+func TestReadOnlyEntryWithIgnorable(t *testing.T) {
+	v, err := New(t.TempDir(), WithReadOnlyFolders([]string{"ra\u200Dw"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v.IsReadOnly("raw/a.md") || !v.IsReadOnly("ra\u200Dw/a.md") {
+		t.Error("both spellings must be read-only")
+	}
+}

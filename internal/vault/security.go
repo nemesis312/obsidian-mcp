@@ -144,12 +144,15 @@ func (s *SecurityLayer) lexicalRel(abs string) (string, bool) {
 
 // hasProtectedSegment reports whether a segment of rel names a protected
 // folder, ignoring case and any trailing dots and spaces (which Windows
-// strips, so ".git." is ".git" there). It does so on every OS.
+// strips, so ".git." is ".git" there) and the code points HFS+ ignores
+// (stripHFSIgnorable). It does so on every OS. The folding only widens what
+// is refused.
 func hasProtectedSegment(rel string) bool {
 	for _, seg := range strings.Split(rel, string(filepath.Separator)) {
-		trimmed := strings.TrimRight(seg, ". ")
+		stripped := stripHFSIgnorable(seg)
+		trimmed := strings.TrimRight(stripped, ". ")
 		for _, p := range protectedSegments {
-			if strings.EqualFold(seg, p) || strings.EqualFold(trimmed, p) { // case-insensitive filesystems
+			if strings.EqualFold(seg, p) || strings.EqualFold(stripped, p) || strings.EqualFold(trimmed, p) { // case-insensitive filesystems
 				return true
 			}
 		}
@@ -193,7 +196,7 @@ func hasProtectedShortSegment(rel string) bool {
 // ignoring case, ^\.*(GIT|OBSIDI)~[0-9]+$. Other names with "~<digit>",
 // such as "draft~2.md", are not aliases of a protected folder.
 func isProtectedShortName(seg string) bool {
-	seg = strings.TrimLeft(seg, ".")
+	seg = strings.TrimLeft(stripHFSIgnorable(seg), ".")
 	stem, num, ok := strings.Cut(seg, "~")
 	if !ok || num == "" || !(strings.EqualFold(stem, "GIT") || strings.EqualFold(stem, "OBSIDI")) {
 		return false
@@ -230,4 +233,25 @@ func resolveExisting(p string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(resolvedParent, filepath.Base(p)), nil
+}
+
+// stripHFSIgnorable removes the code points HFS+ ignores in file names
+// (Apple TN1150): U+200C-U+200F, U+202A-U+202E, U+206A-U+206F and U+FEFF.
+// It is used only to refuse: a name that matches a protected or read-only
+// name once these are removed is treated as that name. It is never used to
+// open, create or rename anything.
+func stripHFSIgnorable(s string) string {
+	if !strings.ContainsFunc(s, isHFSIgnorable) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if isHFSIgnorable(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func isHFSIgnorable(r rune) bool {
+	return r >= 0x200C && r <= 0x200F || r >= 0x202A && r <= 0x202E || r >= 0x206A && r <= 0x206F || r == 0xFEFF
 }

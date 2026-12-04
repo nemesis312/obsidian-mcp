@@ -363,3 +363,35 @@ func violationCode(err error) string {
 	}
 	return ""
 }
+
+// HFS+ ignores U+200C-U+200F, U+202A-U+202E, U+206A-U+206F and U+FEFF in
+// names, so ".obs<ZWNJ>idian" opens ".obsidian" there. The check is lexical
+// and refuses on every OS.
+func TestProtectedSegmentIgnorable(t *testing.T) {
+	sl := NewSecurityLayer(tempRoot(t))
+	for _, rel := range []string{
+		".obs\u200Cidian/x.md", ".git\uFEFF/x.md", "\u202E.obsidian/x.md",
+		"sub/.obsidian-mcp\u200D/x.md", ".\u206Fgit/x.md", "OBSIDI\u200C~1/x.md",
+	} {
+		_, err := sl.ValidatePath(rel)
+		if c := violationCode(err); c != CodePathProtected && c != CodePathName {
+			t.Errorf("ValidatePath(%q) err = %v; want a protected-folder refusal", rel, err)
+		}
+	}
+	for _, rel := range []string{".obs\u200Cidian", ".git\uFEFF", "\u202E.obsidian"} {
+		if !hasProtectedSegment(rel) {
+			t.Errorf("hasProtectedSegment(%q) = false, want true", rel)
+		}
+	}
+	if !isProtectedShortName("OBSIDI\u200C~1") {
+		t.Error("isProtectedShortName must fold ignorable code points")
+	}
+	for _, rel := range []string{"a\u200Db.md", ".github/x.md", "\u200Dnotes/x.md", "my\u202Egit/x.md"} {
+		if hasProtectedSegment(filepath.FromSlash(rel)) || hasProtectedShortSegment(filepath.FromSlash(rel)) {
+			t.Errorf("%q must not be protected", rel)
+		}
+	}
+	if got := stripHFSIgnorable("a\u200C\u200F\u202A\u202E\u206A\u206F\uFEFFb\u200D"); got != "ab\u200D" {
+		t.Errorf("stripHFSIgnorable = %q", got)
+	}
+}
