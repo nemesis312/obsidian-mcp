@@ -152,6 +152,8 @@ type nbItem struct {
 	Via         string   `json:"via"`
 	Relations   []string `json:"relations"`
 	Forward     bool     `json:"forward"`
+	LinkKinds   []string `json:"link_kinds"`
+	Ambiguous   bool     `json:"ambiguous"`
 }
 
 type nbOut struct {
@@ -1786,6 +1788,8 @@ func TestQueryGraphToolFanoutNoteMatchesReturnedNotes(t *testing.T) {
 
 // A walk cut by its visit cap ends with a last page that says so, with no
 // cursor: following next_cursor ends, and the cap is explained on every page.
+// Only depth 2 and 3 have the cap: depth 1 lists every neighbor (see
+// TestNeighborsDepth1HubPagesCompletely).
 func TestGetNeighborsVisitCappedPages(t *testing.T) {
 	if testing.Short() {
 		t.Skip("writes 10,100 notes")
@@ -1795,7 +1799,7 @@ func TestGetNeighborsVisitCappedPages(t *testing.T) {
 	for i := 0; i < 10100; i++ {
 		e.write(fmt.Sprintf("s%05d.md", i), "[[hub]]\n")
 	}
-	args := map[string]any{"path": "hub", "direction": "in", "limit": 200}
+	args := map[string]any{"path": "hub", "direction": "in", "depth": 2, "limit": 200}
 	pages := 0
 	for {
 		o := e.nb(args)

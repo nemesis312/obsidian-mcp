@@ -18,8 +18,6 @@ import (
 
 // RegisterGraphTools registers all graph/link navigation tools
 func RegisterGraphTools(s *server.MCPServer, v *vault.Vault) {
-	registerGetBacklinks(s, v)
-	registerGetOutgoingLinks(s, v)
 	registerGetOrphanedNotes(s, v)
 	registerGetLinkedMentions(s, v)
 	registerGetLinkGraph(s, v)
@@ -72,24 +70,6 @@ func linkKindName(k links.Kind) string {
 	default:
 		return "wikilink"
 	}
-}
-
-// PathTooLong on an item says the path in it is cut (see clipper.path).
-type backlinkJSON struct {
-	From        string `json:"from"`
-	Kind        string `json:"kind"`
-	Ambiguous   bool   `json:"ambiguous"`
-	Relation    string `json:"relation,omitempty"`
-	PathTooLong bool   `json:"path_too_long,omitempty"`
-}
-
-type outLinkJSON struct {
-	To          string `json:"to"`
-	ToKind      string `json:"to_kind"`
-	Kind        string `json:"kind"`
-	Ambiguous   bool   `json:"ambiguous"`
-	Relation    string `json:"relation,omitempty"`
-	PathTooLong bool   `json:"path_too_long,omitempty"`
 }
 
 // nodeJSON is a node of a graph page. A note that lost edges says so
@@ -235,166 +215,6 @@ func emptyAfterEnd(n *Notes, cur cursor, start, total int) {
 	}
 }
 
-// ---- get_backlinks ----
-
-type backlinksResponse struct {
-	Path        string         `json:"path"`
-	PathTooLong bool           `json:"path_too_long,omitempty"`
-	Backlinks   []backlinkJSON `json:"backlinks"`
-	Count       int            `json:"count"`
-	Total       int            `json:"total"`
-	Truncated   bool           `json:"truncated"`
-	NextCursor  string         `json:"next_cursor,omitempty"`
-	Notes       Notes          `json:"notes"`
-}
-
-func registerGetBacklinks(s *server.MCPServer, v *vault.Vault) {
-	newReadTool("get_backlinks",
-		"List the notes that link to one note. "+
-			"path names the note (a path or a bare note name). "+
-			"Each backlink has from (the linking note, pass it to get_note), kind (wikilink, embed or markdown), "+
-			"ambiguous (true when the link name matches several notes and was resolved by a tie-break) "+
-			"and relation (the frontmatter relation name of a typed link; absent for a plain link). "+
-			"A note that links this note both plainly and through a relation appears once per relation. "+
-			"Sorted by from. "+
-			"Returns 100 backlinks by default and 500 at most (limit). "+
-			"The response has path (the note that was addressed), count (returned), total (all backlinks), truncated and notes. "+
-			"Paging: when next_cursor is present, call again with the same path and cursor set to next_cursor, unchanged. "+
-			"To see what a note links to, use get_outgoing_links. To find notes by words, use search_notes.",
-		reqStrParam("path", notePathDesc),
-		intParam("limit", "Most backlinks to return in this call.", graphListDefault, 1, graphListMax),
-		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		cur, err := a.Cursor()
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		note, edges, err := v.NoteBacklinks(a.Str("path"))
-		if err != nil {
-			return toolError(v, err)
-		}
-		gen := v.IndexGeneration()
-		sort.SliceStable(edges, func(i, j int) bool {
-			if edges[i].From != edges[j].From {
-				return edges[i].From < edges[j].From
-			}
-			return edges[i].Rel < edges[j].Rel
-		})
-		start, err := cur.startAt(len(edges), 2, func(p []string) (func(int) bool, bool) {
-			return func(i int) bool {
-				return edges[i].From > p[0] || edges[i].From == p[0] && edges[i].Rel > p[1]
-			}, true
-		})
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		page := edges[start:min(start+a.Int("limit"), len(edges))]
-
-		n := a.Notes()
-		var c clipper
-		items := make([]backlinkJSON, 0, len(page))
-		for _, e := range page {
-			from, long := c.path(e.From)
-			items = append(items, backlinkJSON{From: from, Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous, Relation: c.name(e.Rel), PathTooLong: long})
-		}
-		shownNote, noteLong := c.path(note)
-		c.addNotes(&n)
-		items, dropped := fitItems(items, listBodyBudget, nil)
-		if dropped > 0 {
-			n.Addf("%d backlinks were left out to keep the response under the size limit. The next page starts with them.", dropped)
-		}
-		end := start + len(items)
-		hasMore := end < len(edges)
-		n.noteIfChanged(cur, len(edges), gen)
-		emptyAfterEnd(&n, cur, start, len(edges))
-		next := ""
-		if hasMore {
-			last := edges[end-1]
-			next = a.listCursor(&n, encKey(last.From, last.Rel), end, len(edges), gen)
-		}
-		return jsonResult(backlinksResponse{
-			Path: shownNote, PathTooLong: noteLong, Backlinks: items, Count: len(items), Total: len(edges),
-			Truncated: hasMore, NextCursor: next, Notes: n,
-		})
-	})
-}
-
-// ---- get_outgoing_links ----
-
-type outgoingResponse struct {
-	Path        string        `json:"path"`
-	PathTooLong bool          `json:"path_too_long,omitempty"`
-	Links       []outLinkJSON `json:"links"`
-	Count       int           `json:"count"`
-	Total       int           `json:"total"`
-	Truncated   bool          `json:"truncated"`
-	NextCursor  string        `json:"next_cursor,omitempty"`
-	Notes       Notes         `json:"notes"`
-}
-
-func registerGetOutgoingLinks(s *server.MCPServer, v *vault.Vault) {
-	newReadTool("get_outgoing_links",
-		"List the links of one note (wikilinks, embeds, markdown links and frontmatter relations), "+
-			"resolved to notes, attachments or missing notes, in the order they first appear. "+
-			"path names the note (a path or a bare note name). "+
-			"Each link has to (the target: a note path, an attachment path, or for a missing note its normalized name), "+
-			"to_kind (note, attachment or ghost; ghost means no such note exists), kind (wikilink, embed or markdown), "+
-			"ambiguous (true when the link name matches several notes and was resolved by a tie-break) "+
-			"and relation (the frontmatter relation name of a typed link; absent for a plain link). "+
-			"The same target and relation is listed once. "+
-			"Returns 100 links by default and 500 at most (limit). "+
-			"The response has path (the note that was addressed), count (returned), total (all links), truncated and notes. "+
-			"Paging: when next_cursor is present, call again with the same path and cursor set to next_cursor, unchanged. "+
-			"To see which notes link to this one, use get_backlinks. To list every missing note, use list_unresolved_links.",
-		reqStrParam("path", notePathDesc),
-		intParam("limit", "Most links to return in this call.", graphListDefault, 1, graphListMax),
-		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		cur, err := a.Cursor()
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		if cur.After != "" {
-			return errorResult(errCursorInvalid.Error())
-		}
-		note, edges, err := v.NoteOutgoingLinks(a.Str("path"))
-		if err != nil {
-			return toolError(v, err)
-		}
-		gen := v.IndexGeneration()
-		// The links are in source order, which has no key to resume from, so
-		// this list pages by offset (and says so when the note changed).
-		start := min(cur.Off, len(edges))
-		page := edges[start:min(start+a.Int("limit"), len(edges))]
-
-		n := a.Notes()
-		var c clipper
-		items := make([]outLinkJSON, 0, len(page))
-		for _, e := range page {
-			to, long := c.path(e.To)
-			items = append(items, outLinkJSON{To: to, ToKind: nodeKindName(e.ToKind), Kind: linkKindName(e.Kind), Ambiguous: e.Ambiguous, Relation: c.name(e.Rel), PathTooLong: long})
-		}
-		shownNote, noteLong := c.path(note)
-		c.addNotes(&n)
-		items, dropped := fitItems(items, listBodyBudget, nil)
-		if dropped > 0 {
-			n.Addf("%d links were left out to keep the response under the size limit. The next page starts with them.", dropped)
-		}
-		end := start + len(items)
-		hasMore := end < len(edges)
-		n.noteIfChanged(cur, len(edges), gen)
-		emptyAfterEnd(&n, cur, start, len(edges))
-		next := ""
-		if hasMore {
-			next = a.NextCursor(&n, cursor{Off: end, Total: len(edges), Gen: gen})
-		}
-		return jsonResult(outgoingResponse{
-			Path: shownNote, PathTooLong: noteLong, Links: items, Count: len(items), Total: len(edges),
-			Truncated: hasMore, NextCursor: next, Notes: n,
-		})
-	})
-}
-
 // ---- get_orphaned_notes ----
 
 type orphansResponse struct {
@@ -419,7 +239,7 @@ func registerGetOrphanedNotes(s *server.MCPServer, v *vault.Vault) {
 			"Returns 100 paths by default and 500 at most (limit). "+
 			"The response has orphans (paths, pass one to get_note), count (returned), total (all orphans in scope), folder, truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
-			"For the number of orphans without the list, use get_vault_overview. To see the links of one note, use get_backlinks and get_outgoing_links.",
+			"For the number of orphans without the list, use get_vault_overview. To see the links of one note, use get_neighbors.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
@@ -524,7 +344,7 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			"truncated is also true, with has_more false and no next_cursor, when paging_limited is true: the unreachable candidates cannot be paged to. "+
 			"A note found under two names (its file name and an alias) can be listed twice across pages. "+
 			"Each page costs one walk of the vault and reads up to 400 notes, so a full export is one walk per page. "+
-			"To see the notes that already link here, use get_backlinks. To find notes by keywords, use search_notes.",
+			"To see the notes that already link here, use get_neighbors with direction in. To find notes by keywords, use search_notes.",
 		reqStrParam("path", notePathDesc),
 		intParam("limit", "Most mentions to return in this call.", mentionsDefault, 1, mentionsMax),
 		cursorParam(),
@@ -686,11 +506,11 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			"With folder, an edge can also end at a note outside the folder: that note gets no node, because only the notes in scope are source notes. "+
 			"edges have from, to, to_kind (note, attachment or ghost), kind (wikilink, embed or markdown), ambiguous and relation (typed links only). "+
 			"A note keeps at most 100 edges in a page. When it has more, its node has edges_truncated true and out_total with its real number of links; "+
-			"use get_outgoing_links on that note to page through all of them. "+
+			"use get_neighbors with direction out on that note to page through all of them. "+
 			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged; truncated true always comes with a next_cursor, even when the last path is too long to be a key (the cursor then counts notes). "+
 			"Each page costs one walk of the vault, so the whole graph is one walk per page. "+
 			"To rebuild the whole graph, join the edges of every page and merge the nodes by kind and id (a ghost can appear on several pages). "+
-			"For one note use get_backlinks or get_outgoing_links; for counts and hubs use get_vault_overview.",
+			"For one note use get_neighbors; for counts and hubs use get_vault_overview.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
@@ -808,7 +628,7 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 		})
 		c.addNotes(&n)
 		if cutEdges > 0 {
-			n.Addf("%d notes have more outgoing links than a page keeps (edges_truncated is true on them; out_total is their real number). Use get_outgoing_links on such a note to see all of them.", cutEdges)
+			n.Addf("%d notes have more outgoing links than a page keeps (edges_truncated is true on them; out_total is their real number). Use get_neighbors with direction out on such a note to see all of them.", cutEdges)
 		}
 		if sizeTrimmed > 0 {
 			n.Addf("The first note of this page has links so long that %d of its edges were left out to keep the response under the size limit.", sizeTrimmed)
@@ -873,7 +693,7 @@ func registerListUnresolvedLinks(s *server.MCPServer, v *vault.Vault) {
 			"sources (up to 5 notes that link it, pass one to get_note) and sources_total (how many distinct notes link it). "+
 			"The response has count (returned), total (all targets in scope), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
-			"For the number of missing targets without the list, use get_vault_overview. To see every link of one note, use get_outgoing_links.",
+			"For the number of missing targets without the list, use get_vault_overview. To see every link of one note, use get_neighbors with direction out.",
 		params...,
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
@@ -919,7 +739,7 @@ func registerListUnresolvedLinks(s *server.MCPServer, v *vault.Vault) {
 		}
 		sp.addNotes(&n)
 		if cutText > 0 {
-			n.Addf("%d link targets were longer than %d bytes and are shown cut, ending in …. Use get_outgoing_links on a source note to see the full link.", cutText, maxTitleBytes)
+			n.Addf("%d link targets were longer than %d bytes and are shown cut, ending in …. Use get_neighbors with direction out on a source note to see the full link.", cutText, maxTitleBytes)
 		}
 		items, dropped := fitItems(items, listBodyBudget, func(u unresolvedJSON) unresolvedJSON { u.Sources = []string{}; return u })
 		if dropped > 0 {

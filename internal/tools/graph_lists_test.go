@@ -138,74 +138,77 @@ func TestOrphansAndUnresolvedFolderIsSearchNotesFolder(t *testing.T) {
 	}
 }
 
-// ---- get_backlinks and get_outgoing_links ----
+// ---- get_neighbors depth 1: backlinks and outgoing links ----
 
-func TestBacklinksToolPaginates(t *testing.T) {
+func TestNeighborsDepth1InPaginates(t *testing.T) {
 	e := newEnv(t)
 	e.write("T.md", "target\n")
+	var want []string
 	for i := 0; i < 299; i++ {
 		e.write(spoke(i), "see [[T]]\n")
+		want = append(want, spoke(i))
 	}
 	e.write("rel.md", "---\nrelations:\n  supersedes: \"[[T]]\"\n---\nbody [[T]]\n")
-	v := oracleVault(t, e)
-	_, edges, err := v.NoteBacklinks("T.md")
-	if err != nil || len(edges) != 301 {
-		t.Fatalf("oracle: %d edges, %v", len(edges), err)
-	}
+	want = append(want, "rel.md")
+	sort.Strings(want)
 
-	pages := e.chain("get_backlinks", map[string]any{"path": "T"}, 10)
-	if len(pages) != 4 {
-		t.Fatalf("%d pages, want 4 (100, 100, 100, 1)", len(pages))
-	}
-	for i, want := range []int{100, 100, 100, 1} {
-		p := pages[i]
-		if p.num("count") != want || p.num("total") != 301 || p.str("path") != "T.md" {
-			t.Errorf("page %d: count %d total %d path %q", i, p.num("count"), p.num("total"), p.str("path"))
+	var got []string
+	args := map[string]any{"path": "T", "direction": "in", "limit": 100}
+	for i, wantCount := range []int{100, 100, 100} {
+		o := e.nb(args)
+		if o.Returned != wantCount || o.Total != 300 || o.Path != "T.md" || o.Limit != 100 {
+			t.Errorf("page %d: returned %d total %d path %q", i, o.Returned, o.Total, o.Path)
 		}
+		if (o.NextCursor != "") != (i < 2) || o.Truncated != (i < 2) || o.HasMore != (i < 2) {
+			t.Errorf("page %d: next_cursor %q truncated %v has_more %v", i, o.NextCursor, o.Truncated, o.HasMore)
+		}
+		got = append(got, o.paths()...)
+		args["cursor"] = o.NextCursor
 	}
-	// The vault's order: by source, then relation.
-	var wantFrom, wantRel []string
-	for _, ed := range edges {
-		wantFrom = append(wantFrom, ed.From)
-		wantRel = append(wantRel, ed.Rel)
-	}
-	sameList(t, "from", collect(t, pages, "backlinks", "from"), wantFrom)
-	sameList(t, "relation", collect(t, pages, "backlinks", "relation"), wantRel)
+	// Sorted by path, once each; a source with a typed and a plain link is one
+	// neighbor with both relations.
+	sameList(t, "backlinks", got, want)
 	typed, plain := 0, 0
-	for _, p := range pages {
-		for _, it := range p.items(t, "backlinks") {
-			if r, ok := it["relation"]; ok {
-				if r != "supersedes" || it["from"] != "rel.md" {
-					t.Errorf("unexpected typed edge %v", it)
-				}
+	for _, p := range []string{"rel.md", spoke(0)} {
+		o := e.nb(map[string]any{"path": "T", "direction": "in", "limit": 200})
+		for _, it := range o.Neighbors {
+			if it.Path != p {
+				continue
+			}
+			switch strings.Join(it.Relations, ",") {
+			case "links_to,supersedes":
 				typed++
-			} else {
+			case "links_to":
 				plain++
+			default:
+				t.Errorf("%s relations = %v", p, it.Relations)
 			}
 		}
 	}
-	if typed != 1 || plain != 300 {
-		t.Errorf("%d typed and %d plain, want 1 and 300", typed, plain)
+	if typed != 1 || plain != 1 {
+		t.Errorf("%d typed and %d plain, want 1 and 1", typed, plain)
 	}
 	// A limit above the cap is lowered, with a note, and nothing else changes.
-	p := e.page("get_backlinks", map[string]any{"path": "T", "limit": 9999})
-	if p.num("count") != 301 || !p.hasNote("above the maximum of 500") {
-		t.Errorf("limit 9999: count %d notes %v", p.num("count"), p.notes())
+	o := e.nb(map[string]any{"path": "T", "direction": "in", "limit": 9999})
+	if o.Returned != 200 || o.Total != 300 || !containsNote(o.Notes, "above the maximum of 200") {
+		t.Errorf("limit 9999: returned %d notes %v", o.Returned, o.Notes)
 	}
 }
 
-func TestBacklinksToolInsertBetweenPages(t *testing.T) {
+func TestNeighborsDepth1InsertBetweenPages(t *testing.T) {
 	e := newEnv(t)
 	e.write("T.md", "target\n")
 	for i := 0; i < 30; i++ {
 		e.write(spoke(i), "see [[T]]\n")
 	}
-	first := e.page("get_backlinks", map[string]any{"path": "T", "limit": 10})
+	first := e.nb(map[string]any{"path": "T", "direction": "in", "limit": 10})
 	e.write("a-first.md", "[[T]]\n") // sorts before the cursor
 	e.write("zz-last.md", "[[T]]\n") // sorts after it
-	rest := e.chain("get_backlinks", map[string]any{"path": "T", "limit": 10, "cursor": first.str("next_cursor")}, 10)
-	got := collect(t, rest, "backlinks", "from")
-	var want []string
+	rest, _, _ := depth1All(t, e, map[string]any{"path": "T", "direction": "in", "limit": 10, "cursor": first.NextCursor})
+	var got, want []string
+	for _, it := range rest {
+		got = append(got, it.Path)
+	}
 	for i := 10; i < 30; i++ {
 		want = append(want, spoke(i))
 	}
@@ -213,72 +216,61 @@ func TestBacklinksToolInsertBetweenPages(t *testing.T) {
 	sameList(t, "after the insert", got, want)
 }
 
-func TestOutgoingToolPaginates(t *testing.T) {
+func TestNeighborsDepth1OutPaginates(t *testing.T) {
 	e := newEnv(t)
 	var sb strings.Builder
 	sb.WriteString("---\nrelations:\n  extends: \"[[n150]]\"\n---\n")
+	var want []string
 	for i := 0; i < 299; i++ {
 		fmt.Fprintf(&sb, "[[n%03d]] ", i)
+		want = append(want, fmt.Sprintf("n%03d.md", i))
 	}
 	e.write("A.md", sb.String())
 	for i := 0; i < 299; i++ {
 		e.write(fmt.Sprintf("n%03d.md", i), "x\n")
 	}
-	pages := e.chain("get_outgoing_links", map[string]any{"path": "A"}, 10)
-	if len(pages) != 3 {
-		t.Fatalf("%d pages, want 3", len(pages))
-	}
-	v := oracleVault(t, e)
-	_, edges, _ := v.NoteOutgoingLinks("A.md")
-	if len(edges) != 300 {
-		t.Fatalf("oracle has %d edges", len(edges))
-	}
-	var want []string
-	for _, ed := range edges {
-		want = append(want, ed.To+"|"+ed.Rel)
-	}
 	var got []string
-	for _, p := range pages {
-		if p.num("total") != 300 || p.num("count") != 100 {
-			t.Errorf("count %d total %d", p.num("count"), p.num("total"))
-		}
-		for _, it := range p.items(t, "links") {
-			rel, _ := it["relation"].(string)
-			got = append(got, it["to"].(string)+"|"+rel)
-		}
-	}
-	sameList(t, "links in source order", got, want)
 	typed := 0
-	for _, g := range got {
-		if strings.HasSuffix(g, "|extends") {
-			typed++
+	args := map[string]any{"path": "A", "direction": "out", "limit": 100}
+	for i, wantCount := range []int{100, 100, 99} {
+		o := e.nb(args)
+		if o.Returned != wantCount || o.Total != 299 {
+			t.Errorf("page %d: returned %d total %d", i, o.Returned, o.Total)
 		}
+		for _, it := range o.Neighbors {
+			got = append(got, it.Path)
+			if strings.Contains(strings.Join(it.Relations, ","), "extends") {
+				typed++
+			}
+		}
+		args["cursor"] = o.NextCursor
 	}
+	// Sorted by path (the removed tool kept source order, which has no key).
+	sameList(t, "links by path", got, want)
 	if typed != 1 {
-		t.Errorf("%d typed links, want 1", typed)
+		t.Errorf("%d neighbors with the extends relation, want 1", typed)
 	}
 }
 
-func TestBacklinksAndOutgoingKeepV1Keys(t *testing.T) {
+func TestNeighborsKeepTheirKeys(t *testing.T) {
 	e := newEnv(t)
 	e.write("A.md", "[[B]]\n")
 	e.write("B.md", "x\n")
-	for tool, wantKeys := range map[string][]string{
-		"get_backlinks":      {"path", "backlinks", "count", "total", "truncated", "notes"},
-		"get_outgoing_links": {"path", "links", "count", "total", "truncated", "notes"},
-	} {
-		path := "B"
-		if tool == "get_outgoing_links" {
-			path = "A"
-		}
-		p := e.page(tool, map[string]any{"path": path})
-		var got []string
-		for k := range p.obj {
-			got = append(got, k)
-		}
-		sort.Strings(got)
-		if strings.Join(got, ",") != strings.Join(sortedCopy(wantKeys), ",") {
-			t.Errorf("%s keys = %v, want %v", tool, got, wantKeys)
+	p := e.page("get_neighbors", map[string]any{"path": "A", "direction": "out"})
+	var got []string
+	for k := range p.obj {
+		got = append(got, k)
+	}
+	sort.Strings(got)
+	want := []string{"path", "direction", "depth", "total", "returned", "limit", "neighbors", "truncated", "has_more", "notes"}
+	if strings.Join(got, ",") != strings.Join(sortedCopy(want), ",") {
+		t.Errorf("keys = %v, want %v", got, want)
+	}
+	for _, it := range p.items(t, "neighbors") {
+		for _, k := range []string{"path", "kind", "depth", "via", "relations", "forward", "link_kinds", "ambiguous"} {
+			if _, ok := it[k]; !ok {
+				t.Errorf("a neighbor has no %q: %v", k, it)
+			}
 		}
 	}
 }
@@ -648,8 +640,8 @@ func TestGraphToolsOneStatWalkPerCall(t *testing.T) {
 	}{
 		{"get_orphaned_notes", map[string]any{}},
 		{"get_orphaned_notes", map[string]any{"folder": "a", "limit": 1}},
-		{"get_backlinks", map[string]any{"path": "T"}},
-		{"get_outgoing_links", map[string]any{"path": "A", "limit": 1}},
+		{"get_neighbors", map[string]any{"path": "T", "direction": "in"}},
+		{"get_neighbors", map[string]any{"path": "A", "direction": "out", "limit": 1}},
 		{"get_link_graph", map[string]any{}},
 		{"get_link_graph", map[string]any{"folder": "a", "limit": 1}},
 		{"get_linked_mentions", map[string]any{"path": "Lonely Note"}},
@@ -673,13 +665,13 @@ func TestGraphToolsOneStatWalkPerCall(t *testing.T) {
 func TestGraphToolsArgumentErrors(t *testing.T) {
 	e := newEnv(t)
 	e.write("A.md", "x\n")
-	for _, tool := range []string{"get_backlinks", "get_outgoing_links", "get_linked_mentions"} {
+	for _, tool := range []string{"get_neighbors", "get_linked_mentions"} {
 		text, isErr := e.call(tool, map[string]any{})
 		if !isErr || !strings.HasPrefix(text, "path is required.") {
 			t.Errorf("%s with no path: %q", tool, text)
 		}
 	}
-	for _, tool := range []string{"get_backlinks", "get_outgoing_links", "get_linked_mentions", "get_orphaned_notes", "get_link_graph", "list_unresolved_links"} {
+	for _, tool := range []string{"get_neighbors", "get_linked_mentions", "get_orphaned_notes", "get_link_graph", "list_unresolved_links"} {
 		args := map[string]any{"path": "A"}
 		text, isErr := e.call(tool, map[string]any{"path": "A", "limit": "many"})
 		if !isErr || !strings.Contains(text, "limit: must be a whole number") {
@@ -715,8 +707,7 @@ func TestGraphToolsDescriptions(t *testing.T) {
 	}
 	for tool, want := range map[string][]string{
 		"get_orphaned_notes":    {"100 paths by default and 500 at most", "next_cursor", "folder"},
-		"get_backlinks":         {"100 backlinks by default and 500 at most", "next_cursor", "relation"},
-		"get_outgoing_links":    {"100 links by default and 500 at most", "next_cursor", "relation"},
+		"get_neighbors":         {"backlinks", "outgoing links", "direction in", "direction out", "link_kinds", "ambiguous", "50 neighbors per call by default and 200 at most", "next_cursor", "relation", "exact"},
 		"get_link_graph":        {"obsidian-mcp-graph/1", "100 source notes by default and 500 at most", "edges_truncated", "out_total", "48 KB"},
 		"list_unresolved_links": {"50 targets by default and 100 at most", "mentioned but have no page", "sources_total", "example"},
 	} {
@@ -730,7 +721,7 @@ func TestGraphToolsDescriptions(t *testing.T) {
 		t.Errorf("list_unresolved_links must say it lists concepts that notes mention but that have no page: %s", desc)
 	}
 	// The caps in the schema and the description are one number.
-	for tool, caps := range map[string][2]int{"get_orphaned_notes": {100, 500}, "get_backlinks": {100, 500}, "get_outgoing_links": {100, 500},
+	for tool, caps := range map[string][2]int{"get_orphaned_notes": {100, 500}, "get_neighbors": {50, 200},
 		"get_link_graph": {100, 500}, "get_linked_mentions": {20, 100}, "list_unresolved_links": {50, 100}} {
 		def := toolSchema(e.s.GetTool(tool).Tool).Properties["limit"].(map[string]any)
 		def0, _ := asInt(def["default"])

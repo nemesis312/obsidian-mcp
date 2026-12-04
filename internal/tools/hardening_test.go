@@ -170,12 +170,12 @@ func TestErrorsCarryArgumentNotes(t *testing.T) {
 // a hint takes its place.)
 func TestGuardNamesToolAndHint(t *testing.T) {
 	e := newEnv(t)
-	tools.AddToolForTest(e.s, "get_backlinks", func() string { return strings.Repeat("word ", 40000) }) // 200 KB
-	text, isErr := e.call("get_backlinks", map[string]any{})
+	tools.AddToolForTest(e.s, "get_neighbors", func() string { return strings.Repeat("word ", 40000) }) // 200 KB
+	text, isErr := e.call("get_neighbors", map[string]any{})
 	if !isErr {
 		t.Fatal("a 200 KB result must be refused by the guard")
 	}
-	for _, want := range []string{"The response of get_backlinks would be", "has no parameter that limits", "search_notes"} {
+	for _, want := range []string{"The response of get_neighbors would be", "has no parameter that limits", "search_notes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q does not contain %q", text, want)
 		}

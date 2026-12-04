@@ -653,7 +653,7 @@ func TestGetNoteMetadataBounded(t *testing.T) {
 	if out := jstrs(t, o, "outgoing"); len(out) != 50 || jint(t, o, "outgoing_total") != 120 || !jbool(t, o, "outgoing_truncated") {
 		t.Errorf("outgoing: %d listed, total %d", len(out), jint(t, o, "outgoing_total"))
 	}
-	if !notesHave(t, o, "get_backlinks") || !notesHave(t, o, "get_outgoing_links") {
+	if !notesHave(t, o, "get_neighbors with direction in") || !notesHave(t, o, "get_neighbors with direction out") {
 		t.Errorf("the cut lists do not point to the paged tools: %v", jstrs(t, o, "notes"))
 	}
 	if jstr(t, o, "version") != e.versionOf("hub.md") {
@@ -747,7 +747,7 @@ func TestReadToolsSchemaAndDescriptions(t *testing.T) {
 		"get_note":          {"next_offset", "65,536", "90,000", "truncated is false", "same on every part", "expected_version", "search_notes"},
 		"list_vault_files":  {"1,000", "next_cursor", "folder", "total", "search_notes"},
 		"get_frontmatter":   {"90,000", "get_note", "{}"},
-		"get_note_metadata": {"50", "get_outgoing_links", "get_backlinks", "outgoing_total", "frontmatter_too_large"},
+		"get_note_metadata": {"50", "get_neighbors", "outgoing_total", "frontmatter_too_large"},
 	}
 	for tool, subs := range want {
 		d := e.s.GetTool(tool).Tool.Description

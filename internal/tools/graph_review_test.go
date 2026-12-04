@@ -9,7 +9,7 @@ import (
 // A note whose links change between two pages gets the "list changed" note on
 // the second page, and the note does not promise a repeat that a keyset cursor
 // cannot make.
-func TestOutgoingToolSaysWhenTheListChanged(t *testing.T) {
+func TestNeighborsDepth1SaysWhenTheListChanged(t *testing.T) {
 	links := func(n int) string {
 		var sb strings.Builder
 		for i := 0; i < n; i++ {
@@ -25,40 +25,38 @@ func TestOutgoingToolSaysWhenTheListChanged(t *testing.T) {
 		e.write("A.md", links(150))
 		return e
 	}
+	args := func(cursor string) map[string]any {
+		a := map[string]any{"path": "A", "direction": "out", "limit": 100}
+		if cursor != "" {
+			a["cursor"] = cursor
+		}
+		return a
+	}
 	t.Run("the note lost links", func(t *testing.T) {
 		e := setup(t)
-		first := e.page("get_outgoing_links", map[string]any{"path": "A", "limit": 100})
+		first := e.page("get_neighbors", args(""))
 		if first.hasNote("changed since the previous page") {
 			t.Fatalf("the first page cannot say the list changed: %v", first.notes())
 		}
 		e.write("A.md", links(120))
-		second := e.page("get_outgoing_links", map[string]any{"path": "A", "limit": 100, "cursor": first.str("next_cursor")})
+		second := e.page("get_neighbors", args(first.str("next_cursor")))
 		if !second.hasNote("changed since the previous page") || !second.hasNote("without cursor") {
 			t.Errorf("notes = %v", second.notes())
 		}
-	})
-	t.Run("an unrelated edit, offset cursor", func(t *testing.T) {
-		e := setup(t)
-		first := e.page("get_outgoing_links", map[string]any{"path": "A", "limit": 100})
-		e.write("other.md", "x\n")
-		second := e.page("get_outgoing_links", map[string]any{"path": "A", "limit": 100, "cursor": first.str("next_cursor")})
-		if !second.hasNote("changed since the previous page") || !second.hasNote("may repeat or skip") {
-			t.Errorf("an offset cursor may repeat or skip: %v", second.notes())
+		// The page continues after the last neighbor served: n100 on.
+		if got := collect(t, []gpage{second}, "neighbors", "path"); len(got) != 20 || got[0] != "n100.md" {
+			t.Errorf("second page = %v", got)
 		}
 	})
 	t.Run("an unrelated edit, keyset cursor", func(t *testing.T) {
-		e := newEnv(t)
-		e.write("T.md", "target\n")
-		for i := 0; i < 30; i++ {
-			e.write(spoke(i), "see [[T]]\n")
-		}
-		first := e.page("get_backlinks", map[string]any{"path": "T", "limit": 10})
+		e := setup(t)
+		first := e.page("get_neighbors", args(""))
 		e.write("other.md", "x\n")
-		second := e.page("get_backlinks", map[string]any{"path": "T", "limit": 10, "cursor": first.str("next_cursor")})
+		second := e.page("get_neighbors", args(first.str("next_cursor")))
 		if !second.hasNote("changed since the previous page") {
 			t.Fatalf("notes = %v", second.notes())
 		}
-		if second.hasNote("may repeat or skip") || !second.hasNote("missing or in a different place") {
+		if second.hasNote("may repeat or skip") || !second.hasNote("none repeats") {
 			t.Errorf("a keyset cursor must not promise repeats or skips: %v", second.notes())
 		}
 	})

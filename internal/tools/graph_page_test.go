@@ -369,16 +369,16 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 	e := sharedAdversarialEnv(t)
 	v := sharedAdv.oracleOf(t)
 
-	// Pages of the largest size (500): the default size of 100 would take 100
+	// Pages of the largest size (200): the default size of 50 would take 200
 	// calls, each with its own stat walk of the vault, for no extra coverage;
 	// the default limit pages are followed by TestRepeatedPagingIsStable.
-	t.Run("hub backlinks page through 20 pages", func(t *testing.T) {
+	t.Run("hub backlinks page through 50 pages", func(t *testing.T) {
 		start := time.Now()
-		pages := e.chain("get_backlinks", map[string]any{"path": "adv-hub/hubnote.md", "limit": 500}, 200)
-		if len(pages) != 20 {
-			t.Fatalf("%d pages, want 20", len(pages))
+		pages := e.chain("get_neighbors", map[string]any{"path": "adv-hub/hubnote.md", "direction": "in", "limit": 200}, 200)
+		if len(pages) != 50 {
+			t.Fatalf("%d pages, want 50", len(pages))
 		}
-		got := collect(t, pages, "backlinks", "from")
+		got := collect(t, pages, "neighbors", "path")
 		_, edges, _ := v.NoteBacklinks("adv-hub/hubnote.md")
 		var want []string
 		for _, ed := range edges {
@@ -392,25 +392,28 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 		if !sortedStrings(got) {
 			t.Error("backlinks are not sorted")
 		}
+		if last := pages[len(pages)-1]; last.flag("visit_capped") || last.flag("truncated") || last.num("total") != 10_000 {
+			t.Errorf("the last page: visit_capped %v truncated %v total %d", last.flag("visit_capped"), last.flag("truncated"), last.num("total"))
+		}
 		if time.Since(start) > 60*time.Second*raceScale() {
 			t.Errorf("took %v", time.Since(start))
 		}
 	})
 	t.Run("a note with 100,000 (10,000 indexed) links pages", func(t *testing.T) {
-		// Each call copies the 10,000 indexed links, so follow the first 10 pages.
-		args := map[string]any{"path": "adv-links/links.md", "limit": 500}
+		// Each page is a pass over the 10,000 indexed links, so follow the first 10 pages.
+		args := map[string]any{"path": "adv-links/links.md", "direction": "out", "limit": 200}
 		var got []string
 		for i := 0; i < 10; i++ {
-			p := e.page("get_outgoing_links", args)
-			if p.num("total") != 10_000 || p.num("count") != 500 || !p.flag("truncated") {
-				t.Fatalf("page %d: total %d count %d", i, p.num("total"), p.num("count"))
+			p := e.page("get_neighbors", args)
+			if p.num("total") != 10_000 || p.num("returned") != 200 || !p.flag("truncated") || p.flag("visit_capped") {
+				t.Fatalf("page %d: total %d returned %d", i, p.num("total"), p.num("returned"))
 			}
-			got = append(got, collect(t, []gpage{p}, "links", "to")...)
+			got = append(got, collect(t, []gpage{p}, "neighbors", "path")...)
 			args["cursor"] = p.str("next_cursor")
 		}
 		noRepeats(t, "links", got)
-		if len(got) != 5000 || got[0] != "lx0" || got[4999] != "lx4999" {
-			t.Errorf("links are not in source order: %d, first %q last %q", len(got), got[0], got[len(got)-1])
+		if len(got) != 2000 || !sortedStrings(got) {
+			t.Errorf("links are not the first 2,000 by path: %d, first %q last %q", len(got), got[0], got[len(got)-1])
 		}
 	})
 	t.Run("the clique pages under the cap", func(t *testing.T) {
@@ -436,7 +439,7 @@ func TestGraphToolsAdversarialVault(t *testing.T) {
 	})
 	t.Run("the note with 100,000 links is cut at 100 edges", func(t *testing.T) {
 		p := e.page("get_link_graph", map[string]any{"folder": "adv-links"})
-		if len(p.items(t, "edges")) != 100 || p.num("total_notes") != 1 || !p.hasNote("get_outgoing_links") {
+		if len(p.items(t, "edges")) != 100 || p.num("total_notes") != 1 || !p.hasNote("get_neighbors") {
 			t.Errorf("page = %d edges, total_notes %d, notes %v", len(p.items(t, "edges")), p.num("total_notes"), p.notes())
 		}
 	})

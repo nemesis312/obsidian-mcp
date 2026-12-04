@@ -8,7 +8,7 @@ A high-performance Model Context Protocol (MCP) server for Obsidian vaults, writ
 - **Fast & Secure**: Built in Go with path traversal protection
 - **Filesystem-Based**: Direct vault access, no Obsidian app required
 - **Full Obsidian Support**: Frontmatter (YAML), wikilinks, tags, canvas files
-- **35 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
+- **33 MCP Tools**: CRUD, ranked search, link-graph navigation, tags, agent memory and LLM wiki support, every response bounded to 100 KB
 - **Memory and wiki for any model**: `save_memory` keeps one note per decision, bug or wiki page, `get_session_context` summarizes a project, and read-only folders protect raw sources. No client or model is assumed
 
 ## Installation
@@ -166,56 +166,53 @@ A ghost link (one that resolved to nothing) that starts resolving because of the
 - **Planning and the lock.** The move plans without the write lock, then takes it, re-reads the note and every linking note, and plans again whatever changed in between, including a note that started linking to it. Edits made meanwhile are kept, and a note changed since `expected_version` is a version conflict. Cancelling the request stops the move only until the note is written; after that the move finishes, so no link is left pointing at the old path.
 - **Per-file failures.** The note moves first. A linking note that cannot be written (an I/O error) is listed in `failed` with the reason; the move is not rolled back and the other notes are still updated.
 
-### Graph/Link Tools (5)
+### Graph/Link Tools (3)
 
-12. **get_backlinks** - Find notes linking to target
-13. **get_outgoing_links** - Get the links from a note: wikilinks, embeds and markdown links
-14. **get_orphaned_notes** - Find notes with no incoming or outgoing links
-15. **get_linked_mentions** - Find notes that say the target's name without linking it
-16. **get_link_graph** - Page through the vault link graph
+12. **get_orphaned_notes** - Find notes with no incoming or outgoing links
+13. **get_linked_mentions** - Find notes that say the target's name without linking it
+14. **get_link_graph** - Page through the vault link graph
 
 Links are resolved the way Obsidian does it; see [How links are resolved](#how-links-are-resolved). Paths in results are vault-relative and use `/` on every OS.
 
 | Tool | Result |
 | --- | --- |
-| `get_backlinks` | `{"path": "b.md", "backlinks": [{"from": "a.md", "kind": "wikilink", "ambiguous": false}], "count": 1}`. Sorted by `from`. Self-links are left out. |
-| `get_outgoing_links` | `{"path": "a.md", "links": [{"to": "b.md", "to_kind": "note", "kind": "wikilink", "ambiguous": false}], "count": 1}`. Source order, one entry per target. |
+| `get_neighbors` (`direction` `in` or `out`, `depth` 1) | `{"path": "b.md", "neighbors": [{"path": "a.md", "kind": "note", "depth": 1, "via": "b.md", "relations": ["links_to"], "forward": false, "link_kinds": ["wikilink"], "ambiguous": false}], "total": 1}`. Sorted by `path`, one entry per linked note, complete however many links the note has. A note is never its own neighbor. |
 | `get_orphaned_notes` | `{"orphans": ["lonely.md"], "count": 1}`. Sorted. |
 | `get_link_graph` | `{"nodes": [{"id": "a.md", "kind": "note"}], "edges": [{"from": "a.md", "to": "b.md", "to_kind": "note", "kind": "wikilink", "ambiguous": false}], "node_count": 1, "edge_count": 1}`. |
 
-Every list result also carries `total` (the full count), `truncated`, and `next_cursor` when there is more; `count` is the number returned. `get_backlinks`, `get_outgoing_links` and `get_neighbors` take an optional `relation` (see [Typed relations](#typed-relations)), and every edge has a `relation` field when it is typed.
+Every list result also carries `total` (the full count), `truncated`, and `next_cursor` when there is more; `count` is the number returned. `get_neighbors` takes an optional `relation` (see [Typed relations](#typed-relations)), and every edge has a `relation` field when it is typed.
 
-`kind` is `wikilink`, `embed` or `markdown`. `to_kind` is `note`, `attachment` or `ghost`. A ghost is a link whose target does not exist; its `to` is the normalized target text, lowercase and NFC-normalized (see rule 8). `ambiguous` is `true` in two cases only: several files share the name or path suffix the target was matched on, and the one reported was picked by the tie-break rules; or the matched path has duplicates that differ only in case. An exact path is not ambiguous: `[[Peer]]` with both `Peer.md` and `md/Peer.md` in the vault goes to `Peer.md` with `ambiguous` set to `false`. The graph has a node for every note, every linked attachment and every ghost, sorted by kind and then id; edges are sorted by `from`, `to_kind` and `to`.
+`kind` is `wikilink`, `embed` or `markdown`. `to_kind` is `note`, `attachment` or `ghost` (`get_neighbors` calls a ghost `unresolved`). A ghost is a link whose target does not exist; its `to` is the normalized target text, lowercase and NFC-normalized (see rule 8). `ambiguous` is `true` in two cases only: several files share the name or path suffix the target was matched on, and the one reported was picked by the tie-break rules; or the matched path has duplicates that differ only in case. An exact path is not ambiguous: `[[Peer]]` with both `Peer.md` and `md/Peer.md` in the vault goes to `Peer.md` with `ambiguous` set to `false`. The graph has a node for every note, every linked attachment and every ghost, sorted by kind and then id; edges are sorted by `from`, `to_kind` and `to`.
 
 ### Tag/Canvas Tools (5)
 
-17. **list_all_tags** - List the tags with their counts, sorted
-18. **get_notes_by_tag** - Find notes with specific tag
-19. **rename_tag** - Rename tag across all notes
-20. **list_canvases** - List canvas files
-21. **get_canvas** - Read canvas file content, a page of nodes at a time
+15. **list_all_tags** - List the tags with their counts, sorted
+16. **get_notes_by_tag** - Find notes with specific tag
+17. **rename_tag** - Rename tag across all notes
+18. **list_canvases** - List canvas files
+19. **get_canvas** - Read canvas file content, a page of nodes at a time
 
 ### Search and Graph Tools (6)
 
-22. **search_notes** - Ranked keyword search with snippets and filters
-23. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
-24. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
-25. **get_neighbors** - List the notes around one note, nearest first
-26. **find_path** - Find the shortest chain of links between two notes
-27. **list_unresolved_links** - List link targets that have no note, with the notes that link them
+20. **search_notes** - Ranked keyword search with snippets and filters
+21. **get_vault_overview** - Counts, hubs, top tags, relations, projects and types in one small response
+22. **query_graph** - Answer a question with a connected set of notes, trimmed to a token budget
+23. **get_neighbors** - List the notes around one note, nearest first
+24. **find_path** - Find the shortest chain of links between two notes
+25. **list_unresolved_links** - List link targets that have no note, with the notes that link them
 
 See [Searching and the graph tools](#searching-and-the-graph-tools) for how they work and [Limits](#limits) for the size of every response.
 
 ### Memory and Wiki Tools (8)
 
-28. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
-29. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
-30. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
-31. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
-32. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
-33. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
-34. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
-35. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
+26. **save_memory** - Save a decision, bug, session, lesson, note or wiki page; the same project and title updates the same note
+27. **search_memory** - Ranked search over memory notes only (like `search_notes`, limited to notes with a `project` and a `type`)
+28. **get_session_context** - Open bugs, active decisions, lessons and hub notes of a project, trimmed to a token budget
+29. **materialize_lessons** - Write a project's lessons into `lessons.md`, inside a marker-bounded block
+30. **list_stale_notes** - Lint list: notes not updated since a cutoff, oldest first
+31. **list_uningested_sources** - Lint list: files in the read-only folders that no note links to
+32. **get_agent_guide** - Return the built-in guide for agents: conventions, formats and the wiki workflows
+33. **get_server_version** - Version, commit and build date of this server; with `check_latest=true`, one request to the GitHub Releases API to see whether a newer release exists (it never updates itself)
 
 `save_memory` is marked destructive (`replace_body` can remove text); `materialize_lessons` is a write tool that is not; the other five are read-only. See [Memory](#memory), [LLM wiki](#llm-wiki) and [Read-only folders](#read-only-folders).
 
@@ -227,12 +224,11 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | --- | --- | --- |
 | `search_notes` | `limit` 10 / 50 | `cursor`; at most the first 1,000 matches can be paged to |
 | `query_graph` | `max_tokens` 2,000 / 8,000 (at least 100); `depth` 2 / 3; `fanout` 20 / 50; at most 20 `seeds`; at most 2,000 notes visited | none: raise `max_tokens`, lower `depth` or narrow `seeds` |
-| `get_neighbors` | `limit` 50 / 200; `depth` 1 / 3; at most 10,000 notes visited | `cursor` |
+| `get_neighbors` | `limit` 50 / 200; `depth` 1 / 3; at depth 2 and 3 at most 10,000 notes visited (depth 1 has no such limit) | `cursor` |
 | `find_path` | `max_depth` 6 / 10; at most 20,000 notes visited | one path |
 | `get_vault_overview` | `top` 10 / 25; about 6 KB | none |
 | `list_unresolved_links` | `limit` 50 / 100 | `cursor`, `folder` |
 | `get_orphaned_notes` | `limit` 100 / 500 | `cursor`, `folder` |
-| `get_backlinks`, `get_outgoing_links` | `limit` 100 / 500 | `cursor` |
 | `get_link_graph` | `limit` 100 notes / 500 | `cursor`, `folder` |
 | `get_linked_mentions` | `limit` 20 / 100; at most 400 candidate notes scanned per call | `cursor` |
 | `list_vault_files` | `limit` 200 / 1,000 | `cursor`, `folder` |
@@ -296,8 +292,8 @@ relations:
 - Quote the value. `supersedes: [[X]]` without quotes is read by YAML as a list of lists and creates no typed edge.
 - A name is trimmed, lowercased, and spaces and `-` become `_` (`related-to` is `related_to`), up to 64 bytes. `links_to` is reserved for plain links. A note keeps up to 64 names and 256 targets; the rest is ignored.
 - Targets resolve like every other link, so name-only, path-qualified, aliased and unresolved targets behave alike. A typed edge to a missing note is an unresolved link and shows in `list_unresolved_links`.
-- A body link and a typed link to the same note are two edges. The pairs of linked notes are the same as without relations, so `get_backlinks`, orphans and the graph agree with Obsidian. `move_note` rewrites links inside `relations` like any other.
-- Edges in the results carry a `relation` field, omitted for plain links. `get_neighbors`, `get_backlinks`, `get_outgoing_links`, `find_path` and `query_graph` take `relation` to follow one kind only.
+- A body link and a typed link to the same note are two edges. The pairs of linked notes are the same as without relations, so the backlinks, orphans and the graph agree with Obsidian. `move_note` rewrites links inside `relations` like any other.
+- Edges in the results carry a `relation` field, omitted for plain links. `get_neighbors`, `find_path` and `query_graph` take `relation` to follow one kind only.
 
 ## Memory
 
@@ -421,7 +417,7 @@ These change the shape or the meaning of a v1 result. Tool names do not change.
 2. `get_linked_mentions`: the old tool matched any substring of the note name, wikilinks included. The new one returns whole-word mentions in notes that do not link to the target.
 3. `get_link_graph`: no longer the whole graph; it is a page. `nodes` holds the page's notes and the unresolved targets and attachments its edges reach, not every node. `node_count` and `edge_count` count the page. Join pages to rebuild the graph.
 4. `get_note`: a note over 65,536 bytes is returned in part by default (`truncated: true`, with `next_offset`), unless `max_bytes` is raised (cap 90,000).
-5. `list_vault_files`, `get_orphaned_notes`, `get_backlinks`, `get_outgoing_links`, `list_all_tags`, `get_notes_by_tag`, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
+5. `list_vault_files`, `get_orphaned_notes`, the v1 backlinks and outgoing-links lists, `list_all_tags`, `get_notes_by_tag`, `list_canvases` and `get_canvas`: capped at their default limit. `count` is the number returned and `total` the full count. Under the default limit nothing changes.
 6. `list_all_tags` is sorted, and the tag tools follow the same tag rules as `rename_tag`: tags inside code are ignored, and tags with non-ASCII letters (`#acción`) are found.
 7. `get_note_metadata`: `outgoing` and `backlinks` hold up to 50 distinct paths each, with `outgoing_total`, `backlinks_total` and `*_truncated`.
 8. `rename_tag` and `move_note` reports are capped at 100 entries per list, with exact counts added.
@@ -510,9 +506,10 @@ The index skips hidden files and folders (`.obsidian`, `.git`), subfolders it la
 
 ```json
 {
-  "name": "get_backlinks",
+  "name": "get_neighbors",
   "arguments": {
-    "path": "notes/project.md"
+    "path": "notes/project.md",
+    "direction": "in"
   }
 }
 ```
@@ -522,8 +519,8 @@ Result:
 ```json
 {
   "path": "notes/project.md",
-  "backlinks": [{"from": "daily/2026-10-30.md", "kind": "wikilink"}],
-  "count": 1
+  "neighbors": [{"path": "daily/2026-10-30.md", "kind": "note", "depth": 1, "via": "notes/project.md", "relations": ["links_to"], "forward": false, "link_kinds": ["wikilink"], "ambiguous": false}],
+  "total": 1
 }
 ```
 

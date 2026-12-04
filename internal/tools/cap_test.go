@@ -26,7 +26,7 @@ import (
 var defaultBudgetBytes = map[string]int{
 	"search_notes": 8 << 10, "query_graph": 12 << 10, "get_neighbors": 12 << 10, "find_path": 2 << 10,
 	"get_vault_overview": 6 << 10, "list_unresolved_links": 16 << 10, "get_orphaned_notes": 6 << 10,
-	"get_link_graph": 56 << 10, "get_backlinks": 12 << 10, "get_outgoing_links": 12 << 10,
+	"get_link_graph":      56 << 10,
 	"get_linked_mentions": 4 << 10, "list_vault_files": 10 << 10,
 	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
@@ -99,8 +99,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_unresolved_links", args: map[string]any{}},
 		{tool: "get_orphaned_notes", args: map[string]any{}},
 		{tool: "get_link_graph", args: map[string]any{}},
-		{tool: "get_backlinks", args: map[string]any{"path": hub}},
-		{tool: "get_outgoing_links", args: map[string]any{"path": hub}},
+		{tool: "get_neighbors", args: map[string]any{"path": hub, "direction": "in"}},
+		{tool: "get_neighbors", args: map[string]any{"path": hub, "direction": "out"}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": hub}},
 		{tool: "search_notes", args: map[string]any{"query": "the", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
@@ -130,8 +130,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_unresolved_links", args: map[string]any{}},
 		{tool: "get_orphaned_notes", args: map[string]any{}},
 		{tool: "get_link_graph", args: map[string]any{}},
-		{tool: "get_backlinks", args: map[string]any{"path": "adv-hub/hubnote.md"}},
-		{tool: "get_outgoing_links", args: map[string]any{"path": "adv-links/links.md"}},
+		{tool: "get_neighbors", args: map[string]any{"path": "adv-hub/hubnote.md", "direction": "in"}},
+		{tool: "get_neighbors", args: map[string]any{"path": "adv-links/links.md", "direction": "out"}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": "adv-hub/hubnote.md"}},
 		{tool: "search_notes", args: map[string]any{"query": "spoke", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
@@ -244,8 +244,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 36 {
-		t.Errorf("%d tools registered, want 36: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != wantTools {
+		t.Errorf("%d tools registered, want %d: %v", len(f), wantTools, f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {

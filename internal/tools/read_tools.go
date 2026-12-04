@@ -290,7 +290,7 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 			"Bytes that are not valid UTF-8 are shown as the replacement character U+FFFD and counted in invalid_utf8_bytes, so the parts of such a note do not reproduce it exactly; offsets still count the original bytes. "+
 			"offset counts bytes, not characters: send only 0 or a next_offset value. "+
 			"version is the version of the whole note, the same on every part; it is computed over the whole note on every call. If it changes between parts, the note was edited: start again from offset 0. "+
-			"Notes up to 64 MiB (67,108,864 bytes) can be read. A larger note is refused with an error that gives its size, because the version of the whole note is computed on each call; use get_frontmatter for its frontmatter and get_outgoing_links and get_backlinks for its links. "+
+			"Notes up to 64 MiB (67,108,864 bytes) can be read. A larger note is refused with an error that gives its size, because the version of the whole note is computed on each call; use get_frontmatter for its frontmatter and get_neighbors for its links. "+
 			"Pass the version of the first part as expected_version on the next parts to get an error when that happens. "+
 			"Pass version as expected_version when you replace or delete the note. "+
 			"To find a passage in a long note without reading it all, use search_notes. To read only the frontmatter, use get_frontmatter.",
@@ -475,10 +475,10 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 		"Get the metadata of one note: path, version, frontmatter, outgoing (paths the note links to) and backlinks (paths of notes that link to it). "+
 			"Each list holds distinct paths, at most 50 by default and always (a link to a missing note shows its name). "+
 			"outgoing_total and backlinks_total give the full counts, and outgoing_truncated and backlinks_truncated are true when a list was cut. "+
-			"For the full lists in pages, use get_outgoing_links and get_backlinks. "+
+			"For the full lists in pages, use get_neighbors with direction out or in. "+
 			fmt.Sprintf("The frontmatter is included when it fits beside the two link lists: its JSON may take at most %s bytes in the response, measured after escaping (quotes, backslashes, line breaks and < > & characters take 2 to 6 bytes each, so a plain-text frontmatter of about 60,000 bytes fits and one full of quotes or < > & does not). ", commaInt(metaFrontmatterBudget))+
 			"A larger frontmatter is left out and frontmatter_too_large is true: read it with get_frontmatter, which returns it when it fits a response (up to 90,000 bytes as JSON, about 100 KB after escaping), and only if that also refuses, with get_note. "+
-			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter, get_outgoing_links and get_backlinks for it. ", commaInt(vault.MaxNoteBytes))+
+			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter and get_neighbors for it. ", commaInt(vault.MaxNoteBytes))+
 			"It does not return the note text: use get_note for that.",
 		reqStrParam("path", notePathDesc),
 	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
@@ -524,8 +524,8 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 			}
 			return items, total, cut
 		}
-		res.Outgoing, res.OutgoingTotal, res.OutgoingTruncated = fit("outgoing", "get_outgoing_links", tos)
-		res.Backlinks, res.BacklinksTotal, res.BacklinksTruncated = fit("backlinks", "get_backlinks", froms)
+		res.Outgoing, res.OutgoingTotal, res.OutgoingTruncated = fit("outgoing", "get_neighbors with direction out", tos)
+		res.Backlinks, res.BacklinksTotal, res.BacklinksTruncated = fit("backlinks", "get_neighbors with direction in", froms)
 
 		switch text, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, metaFrontmatterBudget); {
 		case err != nil:

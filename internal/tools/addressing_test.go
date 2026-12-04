@@ -135,7 +135,7 @@ func TestNoteToolsByName(t *testing.T) {
 	e.write("sub/Deep Note.md", "---\ntitle: D\n---\nhello")
 	e.write("Other.md", "see [[Deep Note]] and Deep Note")
 
-	for _, tool := range []string{"get_note", "get_note_metadata", "get_frontmatter", "append_to_note", "get_backlinks", "get_outgoing_links", "get_linked_mentions"} {
+	for _, tool := range []string{"get_note", "get_note_metadata", "get_frontmatter", "append_to_note", "get_neighbors", "get_linked_mentions"} {
 		args := map[string]any{"path": "Deep Note"}
 		if tool == "append_to_note" {
 			args["content"] = "more"
@@ -168,7 +168,7 @@ func TestNoteToolsAmbiguousAndDidYouMean(t *testing.T) {
 	prefix := map[string]string{
 		"get_note": "failed to read note: ", "get_note_metadata": "failed to get metadata: ",
 		"get_frontmatter": "failed to get frontmatter: ", "append_to_note": "failed to append: ",
-		"get_backlinks": "", "get_outgoing_links": "", "get_linked_mentions": "failed to get mentions: ",
+		"get_neighbors": "", "get_linked_mentions": "failed to get mentions: ",
 	}
 	for tool, pre := range prefix {
 		for arg, want := range map[string]string{
@@ -248,7 +248,7 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 	}
 
 	for _, arg := range []string{"Notes/Alpha.md", "notes/alpha.md"} {
-		for _, tool := range []string{"get_outgoing_links", "get_backlinks", "get_linked_mentions"} {
+		for _, tool := range []string{"get_neighbors", "get_linked_mentions"} {
 			out, isErr := e.call(tool, map[string]any{"path": arg})
 			if isErr {
 				t.Fatalf("%s(%s): %s", tool, arg, out)
@@ -258,12 +258,12 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 			}
 		}
 	}
-	out, _ := e.call("get_outgoing_links", map[string]any{"path": "notes/alpha.md"})
-	if !strings.Contains(out, `"count":0`) {
+	out, _ := e.call("get_neighbors", map[string]any{"path": "notes/alpha.md", "direction": "out"})
+	if !strings.Contains(out, `"total":0`) {
 		t.Errorf("notes/alpha.md has no links, got %s", out)
 	}
-	out, _ = e.call("get_outgoing_links", map[string]any{"path": "Notes/Alpha.md"})
-	if !strings.Contains(out, `"count":1`) {
+	out, _ = e.call("get_neighbors", map[string]any{"path": "Notes/Alpha.md", "direction": "out"})
+	if !strings.Contains(out, `"total":1`) {
 		t.Errorf("Notes/Alpha.md has one link, got %s", out)
 	}
 }

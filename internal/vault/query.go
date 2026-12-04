@@ -459,6 +459,35 @@ func (v *Vault) Neighbors(arg string, o index.NeighborOptions) (NeighborsPage, e
 	return NeighborsPage{Path: rel, Items: res.Items, VisitCapped: res.VisitCapped, ScanCapped: res.ScanCapped, Scanned: res.Scanned}, nil
 }
 
+// Depth1Page is the answer of NeighborsDepth1.
+type Depth1Page struct {
+	// Path is the note the list belongs to, as the index spells it.
+	Path string
+	index.Depth1Result
+}
+
+// NeighborsDepth1 lists the direct neighbors of the note arg addresses, one
+// page at a time, in key order (path, then kind), with an exact total and no
+// visit limit (see index.Index.NeighborsDepth1). The addressing, relation and
+// error rules are those of Neighbors. One stat walk.
+func (v *Vault) NeighborsDepth1(arg string, o index.Depth1Options) (Depth1Page, error) {
+	if _, err := v.relArg(arg); err != nil {
+		return Depth1Page{}, err
+	}
+	ix, err := v.freshIndex()
+	if err != nil {
+		return Depth1Page{}, err
+	}
+	if err := checkRelation(ix, o.Relation); err != nil {
+		return Depth1Page{}, err
+	}
+	rel, err := v.addressEndpoint(ix, arg)
+	if err != nil {
+		return Depth1Page{}, err
+	}
+	return Depth1Page{Path: rel, Depth1Result: ix.NeighborsDepth1(rel, o)}, nil
+}
+
 // PathPage is the answer of ShortestPath: the canonical endpoints and the
 // index's result. When Found is false, Reason says why (index.Reason*).
 type PathPage struct {

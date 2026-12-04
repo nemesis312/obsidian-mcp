@@ -205,7 +205,7 @@ func TestSearchNotesMatchAllOneWalk(t *testing.T) {
 func TestSearchNotesDescribesMatchAll(t *testing.T) {
 	e := newEnv(t)
 	d := e.s.GetTool("search_notes").Tool.Description
-	for _, want := range []string{"match=all", "every word", "at least 2 letters or digits", "C++", "Chinese or Japanese character"} {
+	for _, want := range []string{"match=all", "every word", "at least 2 characters", "C++", "Chinese or Japanese character"} {
 		if !strings.Contains(d, want) {
 			t.Errorf("search_notes description lacks %q:\n%s", want, d)
 		}

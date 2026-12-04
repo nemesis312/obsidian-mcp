@@ -244,7 +244,7 @@ func TestWikiFlowInProcess(t *testing.T) {
 		t.Fatalf("acme = %v", acme)
 	}
 	f.step("the note that links the first", acmePath)
-	back := f.ok("get_backlinks", map[string]any{"path": aPath})
+	back := f.ok("get_neighbors", map[string]any{"path": aPath, "direction": "in"})
 	if got := fmt.Sprint(back); !strings.Contains(got, acmePath) {
 		t.Errorf("backlinks of %s do not list %s: %v", aPath, acmePath, back)
 	}
