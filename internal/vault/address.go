@@ -3,6 +3,8 @@ package vault
 import (
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -11,8 +13,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
 )
 
 // ErrAbsolutePath rejects an absolute filesystem path given as a note argument.
@@ -98,11 +100,101 @@ func (v *Vault) AddressNote(arg string) (string, error) { return v.addressNote(a
 // addressNote is AddressNote. With refresh false it trusts the index as it is
 // (the caller refreshed it for this call) and never stat-walks.
 func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
+	rel, _, err := v.addressNoteFragment(arg, refresh)
+	return rel, err
+}
+
+// IgnoredFragment returns the part of arg from its first "#" on when
+// addressing arg drops it: a link-style "Note#Heading" or "Note#^block" whose
+// exact path and exact name match no note, but whose name before the "#"
+// does. It is "" when arg names a note as written (a note whose real name
+// contains "#" wins), when arg has no "#" and when arg addresses no note.
+func (v *Vault) IgnoredFragment(arg string) string {
+	if !strings.Contains(arg, "#") {
+		return ""
+	}
+	if _, frag, err := v.addressNoteFragment(arg, true); err == nil {
+		return frag
+	}
+	return ""
+}
+
+// addressNoteFragment is addressNote that also returns the fragment it
+// dropped. Only after the exact path and the exact name both found no note,
+// and only when arg has a "#", the part from the first "#" is dropped and
+// the rest goes through the same lookup: relArg, ValidatePath, the protected
+// and outside checks and the name resolution. So the fragment can only make
+// a call succeed on a note the name before it addresses, never reach a
+// folder or path the name alone would not.
+func (v *Vault) addressNoteFragment(arg string, refresh bool) (rel, frag string, err error) {
+	rel, err = v.addressNoteExact(arg, refresh)
+	var nf *notFoundError
+	i := strings.IndexByte(arg, '#')
+	if err == nil || i < 0 || !errors.As(err, &nf) || nf.refused {
+		return rel, "", err
+	}
+	base := arg[:i]
+	if strings.TrimSpace(base) == "" {
+		return "", "", err
+	}
+	rel2, err2 := v.addressNoteExact(base, refresh)
+	switch {
+	case err2 == nil:
+		return rel2, arg[i:], nil
+	case errors.As(err2, &nf):
+		return "", "", err // the message names what the caller sent
+	}
+	return "", "", err2
+}
+
+// fragmentWriteError refuses a write that would reach a note only by dropping
+// the "#" part of its path, when the call carries no expected_version: the
+// caller may have meant a note whose name has a "#" and does not exist yet,
+// and an unversioned write has no check to catch that. It names the note the
+// part before the "#" addresses so the caller can retry with it.
+type fragmentWriteError struct {
+	arg, target string
+}
+
+func (e *fragmentWriteError) Error() string {
+	return fmt.Sprintf("note not found: %s. Without expected_version a write does not drop the part from # on; the name before it addresses %s: pass that path to write to it, or pass expected_version to address by the name before the #",
+		errText(e.arg), quoted(e.target))
+}
+func (e *fragmentWriteError) Unwrap() error { return fs.ErrNotExist }
+
+// addressNoteUnversioned addresses the note of a write that carries no
+// expected_version. It is addressNote without the fragment fallback: when the
+// exact path and the exact name miss and the name before a "#" would address a
+// note, it returns a *fragmentWriteError naming that note instead of using it.
+func (v *Vault) addressNoteUnversioned(arg string) (string, error) {
+	rel, err := v.addressNoteExact(arg, true)
+	var nf *notFoundError
+	i := strings.IndexByte(arg, '#')
+	if err == nil || i < 0 || !errors.As(err, &nf) || nf.refused {
+		return rel, err
+	}
+	base := arg[:i]
+	if strings.TrimSpace(base) == "" {
+		return "", err
+	}
+	if rel2, err2 := v.addressNoteExact(base, true); err2 == nil {
+		return "", &fragmentWriteError{arg: arg, target: rel2}
+	}
+	return "", err
+}
+
+// addressNoteExact is the lookup by path and by name, with no fragment
+// handling. A *notFoundError it returns has refused set when the exact path
+// was not plainly absent (the path is outside the vault or invalid, or its
+// Lstat failed for another reason than not existing): a fragment fallback
+// must not replace a refusal by the note before the "#".
+func (v *Vault) addressNoteExact(arg string, refresh bool) (string, error) {
 	rel, err := v.relArg(arg)
 	if err != nil {
 		return "", err
 	}
 	rooted := strings.HasPrefix(strings.ReplaceAll(arg, `\`, "/"), "/")
+	refused := false
 
 	if norm, err := NormalizeNotePath(rel); err == nil {
 		_, err := v.security.ValidatePath(norm)
@@ -113,9 +205,12 @@ func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
 				if err == nil && (info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0) {
 					return v.onDiskName(r), nil
 				}
+				refused = !errors.Is(err, fs.ErrNotExist)
 			}
 		case !errors.Is(err, errOutside) && !errors.Is(err, errInvalid):
 			return "", err // protected folder
+		default:
+			refused = true
 		}
 		// Outside or invalid: like any unknown name, "note not found".
 	}
@@ -140,30 +235,63 @@ func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
 	case links.Ambiguous:
 		return "", &AmbiguousNoteError{Arg: arg, Candidates: res.Candidates}
 	}
-	nf := &notFoundError{arg: arg}
+	nf := &notFoundError{arg: arg, refused: refused}
 	if c := path.Clean(rel); c != ".." && !strings.HasPrefix(c, "../") {
 		nf.suggestions = suggest(rel, ix.NotePaths(), maxSuggestions)
 	}
 	return "", nf
 }
 
+// Bounds on one onDiskName call. A symlink "a -> ." makes "a/a/…/a/x.md"
+// valid, so a path of many segments can name the same large folder again and
+// again; canonicalizing stops after this much work.
+const (
+	maxOnDiskDirs  = 64
+	maxOnDiskNames = 200_000
+)
+
+// onDiskBudget counts the work one onDiskName call has done.
+type onDiskBudget struct{ dirs, names int }
+
 // onDiskName returns rel spelled as the directory entries spell it, so an
 // argument that matched through a case- or Unicode-insensitive file system
 // ("SUB/deep note.md", NFD "café") yields the canonical path. A segment is
-// replaced only when exactly one entry of its folder has the same links.Key;
-// when a folder cannot be read the rest is kept as given.
+// replaced only when exactly one entry of its folder has the same links.Key
+// and, when the given spelling exists (a case- or Unicode-insensitive file
+// system reaches an entry through it), that entry is the file the given
+// spelling reaches (os.SameFile), so a key collision between two different
+// entries ("info" and "i\u0307nfo" by lowercasing "\u0130") never swaps one
+// for the other. A spelling that does not exist at all (a case-sensitive file
+// system) takes the unique key match. When a folder cannot be
+// read, or the work bound is reached, the rest is kept as given (it was
+// validated before, so the fallback can only be a less canonical spelling).
 func (v *Vault) onDiskName(rel string) string {
+	var b onDiskBudget
+	return v.onDiskNameWith(rel, &b)
+}
+
+func (v *Vault) onDiskNameWith(rel string, b *onDiskBudget) string {
 	segs := strings.Split(rel, "/")
 	dir := v.root
 	for i, seg := range segs {
+		if b.dirs >= maxOnDiskDirs || b.names >= maxOnDiskNames {
+			return strings.Join(segs, "/")
+		}
 		f, err := os.Open(dir)
 		if err != nil {
 			return strings.Join(segs, "/")
 		}
-		names, err := f.Readdirnames(-1)
+		// One more than the budget left: enough to see that it is exceeded,
+		// without reading a huge folder whole.
+		names, err := f.Readdirnames(maxOnDiskNames - b.names + 1)
 		f.Close()
-		if err != nil {
+		if err != nil && !errors.Is(err, io.EOF) {
 			return strings.Join(segs, "/")
+		}
+		b.dirs++
+		b.names += len(names)
+		if b.names > maxOnDiskNames {
+			return strings.Join(segs, "/") // too large to scan: keep the rest as given
 		}
 		exact := false
 		match := ""
@@ -179,12 +307,32 @@ func (v *Vault) onDiskName(rel string) string {
 				n++
 			}
 		}
-		if !exact && n == 1 {
+		if !exact && n == 1 && canonicalMatch(filepath.Join(dir, seg), filepath.Join(dir, match)) {
 			segs[i] = match
 		}
 		dir = filepath.Join(dir, segs[i])
 	}
 	return strings.Join(segs, "/")
+}
+
+// canonicalMatch reports whether match may replace the given spelling. A given
+// spelling that exists must be the same entry as match; one that is not there
+// (case-sensitive file system) is replaced; any other Lstat failure keeps it.
+func canonicalMatch(given, match string) bool {
+	if _, err := os.Lstat(given); err != nil {
+		return errors.Is(err, fs.ErrNotExist)
+	}
+	return sameEntry(given, match)
+}
+
+// sameEntry reports whether a and b are the same file system entry.
+func sameEntry(a, b string) bool {
+	ia, err := os.Lstat(a)
+	if err != nil {
+		return false
+	}
+	ib, err := os.Lstat(b)
+	return err == nil && os.SameFile(ia, ib)
 }
 
 // suggest returns up to max notes whose name is close to query: compared by

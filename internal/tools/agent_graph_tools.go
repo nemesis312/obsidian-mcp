@@ -9,9 +9,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -87,17 +88,18 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 			"With query alone, folder, project, type and tags only choose the start notes: notes reached through links are returned whether or not they match them. "+
 			"Only links are followed unless include_tags is true. "+
 			"Limits: depth 2 by default and 3 at most; fanout (neighbors followed per note) 20 by default and 50 at most; max_tokens 2,000 by default and 8,000 at most (100 at least); at most 2,000 notes are visited. "+
-			"Each node has path, title, depth (hops from a seed), score, why (one sentence that says why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
+			"The response has seeds, nodes, edges, visited, scanned (links examined), query_total (notes the query matched), omitted_nodes (reached notes the budget cut), estimated_tokens, truncated and notes. "+
+			"Each node has path, title, depth (hops from a seed), score, why (why the note is in the answer), via (the note it was reached from), relation (links_to for a plain link), snippet, more (neighbors left out by fanout) and tags. "+
 			"edges lists every link between two returned notes (relation limits which links count), unless scan_capped is true, which says the list may miss some. "+
-			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long (a seed over 1,024 bytes; its text is not echoed). "+
-			"estimated_tokens is the cost of the whole response, notes included, and never passes max_tokens with one exception: when max_tokens is too small for the notes about your arguments and the first start note, those are returned anyway (the note as its path alone), over_budget is true and a note says which max_tokens to send. "+
-			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). A walk limit cannot be lifted by raising max_tokens. "+
-			"notes says in plain words what was cut and what to do next. It always includes the notes about your arguments: misspelt parameters, clamped values, ignored filters and unused seeds. "+
+			"seed_problems lists seeds that were not used and why: not_found, ambiguous (candidates lists the matches), unresolved_link_target, attachment, duplicate, invalid, empty or too_long. "+
+			"estimated_tokens is the cost of the whole response and stays within max_tokens, unless max_tokens is too small for the notes about your arguments and the first start note: those are returned anyway, over_budget is true and a note says which max_tokens to send. "+
+			"truncated is true when anything was left out: by the token budget, by fanout, or by a walk limit (visit_capped or scan_capped). "+
+			"notes says in plain words what was cut and what to do next, and what was ignored or clamped in your arguments. "+
 			"There is no cursor and no next_cursor: to see more, raise max_tokens, lower depth, pass narrower seeds, or call get_neighbors on one path. "+
 			"For ranked keyword results use search_notes. To list the links of one note use get_neighbors. For the route between two notes use find_path.",
 		params...,
 	)
-	def.add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	def.add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		query, seeds, tooLong := a.Str("query"), a.List("seeds"), a.LongItems("seeds")
 		if strings.TrimSpace(query) == "" && len(seeds) == 0 && len(tooLong) == 0 {
 			return errorResult("Give query (words to search for) or seeds (note paths or names) to start from.")
@@ -237,6 +239,11 @@ type neighborItem struct {
 	Relations          []string `json:"relations"`
 	RelationsTruncated bool     `json:"relations_truncated,omitempty"`
 	Forward            bool     `json:"forward"`
+	// LinkKinds is how the links between via and the neighbor are written
+	// (wikilink, embed, markdown); Ambiguous is true when any of them was
+	// resolved by the tie-break between several notes of the same name.
+	LinkKinds []string `json:"link_kinds"`
+	Ambiguous bool     `json:"ambiguous"`
 }
 
 type neighborsResponse struct {
@@ -245,7 +252,7 @@ type neighborsResponse struct {
 	Depth       int            `json:"depth"`
 	Relation    string         `json:"relation,omitempty"`
 	Total       int            `json:"total"`
-	Returned    int            `json:"returned"`
+	Count       int            `json:"count"`
 	Limit       int            `json:"limit"`
 	VisitCapped bool           `json:"visit_capped,omitempty"`
 	ScanCapped  bool           `json:"scan_capped,omitempty"`
@@ -273,6 +280,16 @@ func walkAdvice(relationSet bool, dir string, depth int) string {
 		return "Call find_path or query_graph with narrower notes to look at a smaller part."
 	}
 	return "Narrow the walk with " + strings.Join(try, ", ") + "."
+}
+
+// linkKindNames spells the link kinds of a neighbor, sorted by name.
+func linkKindNames(kinds []links.Kind) []string {
+	out := make([]string, 0, len(kinds))
+	for _, k := range kinds {
+		out = append(out, linkKindName(k))
+	}
+	sort.Strings(out)
+	return out
 }
 
 func neighborKind(k index.NodeKind) string {
@@ -325,26 +342,29 @@ func parseNeighborKey(s string) (neighborKey, bool) {
 
 func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("get_neighbors",
-		"List the notes that link to or from one note, nearest first. "+
+		"List the notes that link to or from one note, nearest first. This is the tool for backlinks (direction in) and outgoing links (direction out). "+
 			"path is the note, as a vault path or a note name. "+
 			"direction is out (links the note makes), in (notes that link to it) or both (default). "+
 			"depth is 1 by default (direct links) and 3 at most; depth 2 adds the neighbors of the neighbors. "+
 			"relation limits the walk to links with that relation (links_to for plain links). "+
 			"Returns at most 50 neighbors per call by default and 200 at most (limit), ordered by depth and then path. "+
-			"Each neighbor has path, kind (note, attachment, or unresolved), depth, via (the note it was reached from), relations (every relation of the links between via and it) and forward (true when via links to it). "+
+			"Each neighbor has path, kind (note, attachment, or unresolved), depth, via (the note it was reached from), relations (every relation of the links between via and it), forward (true when via links to it), "+
+			"link_kinds (how those links are written: wikilink, embed or markdown) and ambiguous (true when a link name matched several notes and was resolved by a tie-break). "+
 			"Attachments and unresolved targets are listed at depth 1 only. An unresolved entry is a link target that has no note yet: its path is the link name in lower case and example is the name as written; it cannot be used as path in any tool (create a note with that name first). "+
-			"total counts all neighbors found; at most 10,000 are found (visit_capped says the walk stopped there; scan_capped says it stopped after examining its limit of links). "+
+			"At depth 1 the list is complete however many links the note has: total is exact and paging reaches every neighbor. "+
+			"At depth 2 or 3 at most 10,000 neighbors are found (visit_capped says the walk stopped there; scan_capped says it stopped after examining its limit of links), and total counts those. "+
+			"The response has neighbors, count (neighbors in this response), total, truncated, has_more and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged (has_more is then true). When next_cursor is absent you have every neighbor that can be reached. "+
 			"truncated is true when the list is not complete for any reason: more pages exist, or visit_capped or scan_capped is true. A neighbor cut by a walk limit cannot be reached by paging: narrow the walk with relation, direction or a lower depth. "+
 			"notes says in plain words anything that was cut, incomplete or may have changed between pages. "+
 			"For a connected answer to a question use query_graph. For the route between two notes use find_path.",
-		reqStrParam("path", "The note to start from: a vault-relative path or a note name."),
+		reqStrParam("path", "The note to start from: a vault-relative path or a note name.").notePathArg(),
 		enumParam("direction", "out follows links the note makes, in follows links to the note, both follows both.", "both", "out", "in", "both"),
 		intParam("depth", "How many link hops to follow. 1 is the note's direct links.", neighborsDefaultDepth, 1, neighborsMaxDepth),
 		strParam("relation", relationDesc),
 		limitParam(neighborsDefaultLimit, neighborsMaxLimit),
 		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -360,44 +380,84 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 		case "in":
 			dir = index.DirIn
 		}
-		page, err := v.Neighbors(a.Str("path"), index.NeighborOptions{Direction: dir, Depth: a.Int("depth"), Relation: rel})
-		if err != nil {
-			return toolError(v, err)
-		}
-		gen := v.IndexGeneration()
-		items := page.Items
-		sort.SliceStable(items, func(i, j int) bool {
-			return neighborKey{items[i].Depth, items[i].Path, int(items[i].Kind)}.less(neighborKey{items[j].Depth, items[j].Path, int(items[j].Kind)})
-		})
-		total := len(items)
-
-		// Where this page starts: after the last key served, else at the
-		// position the cursor holds (a key too long for a cursor).
-		start := 0
-		if cur.Set {
-			switch {
-			case cur.After != "":
-				key, ok := parseNeighborKey(cur.After)
-				if !ok {
-					return errorResult(errCursorInvalid.Error())
+		// pageItems are the neighbors of this page in order, start is the position
+		// of the first one in the whole list and total the size of the list.
+		var (
+			pageItems []index.Neighbor
+			start     int
+			total     int
+			pagePath  string
+			visitCap  bool
+			scanCap   bool
+			depth     = a.Int("depth")
+			gen       uint64
+		)
+		if depth == 1 {
+			// Direct neighbors come from the index's own sorted lists, a page at
+			// a time from the key of the last one served: no visit limit, an
+			// exact total, and a hub of any size can be paged to the end.
+			o := index.Depth1Options{Direction: dir, Relation: rel, Limit: a.Int("limit")}
+			if cur.Set {
+				switch {
+				case cur.After != "":
+					key, ok := parseNeighborKey(cur.After)
+					if !ok || key.depth != 1 || key.kind > int(index.NodeGhost) {
+						return errorResult(errCursorInvalid.Error())
+					}
+					o.After, o.HasAfter = index.NeighborKey{Path: key.path, Kind: index.NodeKind(key.kind)}, true
+				default:
+					o.Skip = cur.Off
 				}
-				start = sort.Search(total, func(i int) bool {
-					return key.less(neighborKey{items[i].Depth, items[i].Path, int(items[i].Kind)})
-				})
-			default:
-				start = min(cur.Off, total)
 			}
+			page, err := v.NeighborsDepth1(a.Str("path"), o)
+			if err != nil {
+				return toolError(v, err)
+			}
+			gen = v.IndexGeneration()
+			pageItems, start, total, pagePath = page.Items, page.Start, page.Total, page.Path
+		} else {
+			page, err := v.Neighbors(a.Str("path"), index.NeighborOptions{Direction: dir, Depth: depth, Relation: rel})
+			if err != nil {
+				return toolError(v, err)
+			}
+			gen = v.IndexGeneration()
+			items := page.Items
+			sort.SliceStable(items, func(i, j int) bool {
+				return neighborKey{items[i].Depth, items[i].Path, int(items[i].Kind)}.less(neighborKey{items[j].Depth, items[j].Path, int(items[j].Kind)})
+			})
+			total = len(items)
+			neighborAt := func(i int) neighborKey {
+				return neighborKey{items[i].Depth, items[i].Path, int(items[i].Kind)}
+			}
+
+			// Where this page starts: after the last key served, else at the
+			// position the cursor holds (a key too long for a cursor).
+			if cur.Set {
+				switch {
+				case cur.After != "":
+					key, ok := parseNeighborKey(cur.After)
+					if !ok {
+						return errorResult(errCursorInvalid.Error())
+					}
+					start = sort.Search(total, func(i int) bool { return key.less(neighborAt(i)) })
+				default:
+					start = min(cur.Off, total)
+				}
+			}
+			pageItems = items[start:min(start+a.Int("limit"), total)]
+			pagePath, visitCap, scanCap = page.Path, page.VisitCapped, page.ScanCapped
 		}
-		end := min(start+a.Int("limit"), total)
+		end := start + len(pageItems)
 
 		n := a.Notes()
 		var c clipper
-		out := make([]neighborItem, 0, end-start)
-		for _, it := range items[start:end] {
+		out := make([]neighborItem, 0, len(pageItems))
+		for _, it := range pageItems {
 			p, long := c.path(it.Path)
 			via, viaLong := c.path(it.Via)
 			ni := neighborItem{Path: p, PathTooLong: long, Kind: neighborKind(it.Kind), Depth: it.Depth,
-				Via: via, ViaTooLong: viaLong, Forward: it.Forward, Relations: []string{}}
+				Via: via, ViaTooLong: viaLong, Forward: it.Forward, Relations: []string{},
+				LinkKinds: linkKindNames(it.LinkKinds.Kinds()), Ambiguous: it.Ambiguous}
 			rels := it.Relations
 			if len(rels) > maxRelationsShown {
 				rels, ni.RelationsTruncated = rels[:maxRelationsShown], true
@@ -417,7 +477,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 		end = start + len(out)
 		var ghosts []vault.GhostRef
 		var ghostAt []int
-		for i, it := range items[start:end] {
+		for i, it := range pageItems[:len(out)] {
 			if it.Kind == index.NodeGhost {
 				ghosts = append(ghosts, vault.GhostRef{From: it.Via, Key: it.Path})
 				ghostAt = append(ghostAt, i)
@@ -442,10 +502,10 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			n.Add("The vault changed since the previous page. This page continues after the last neighbor you received, so none repeats; a neighbor added or removed before that point is not shown. Repeat the first call without cursor for a fresh list.")
 		}
 		advice := walkAdvice(a.Str("relation") != "", a.Enum("direction"), a.Int("depth"))
-		if page.VisitCapped {
+		if visitCap {
 			n.Addf("The walk stopped after %d neighbors, its limit, so the list is incomplete and total is a lower bound. The neighbors it did not reach cannot be reached by paging. %s", total, advice)
 		}
-		if page.ScanCapped {
+		if scanCap {
 			n.Addf("The walk examined its limit of links and stopped, so the list may miss neighbors and some relations, and paging cannot reach what it missed. %s", advice)
 		}
 		if total == 0 {
@@ -461,7 +521,7 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 
 		next := ""
 		if more {
-			last := items[end-1]
+			last := pageItems[len(out)-1]
 			key := neighborKey{last.Depth, last.Path, int(last.Kind)}
 			next = a.NextCursor(new(Notes), cursor{After: key.encode(), Off: end, Total: total, Gen: gen})
 			if next == "" { // the key does not fit a cursor: continue by position
@@ -476,10 +536,10 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			rname = rel.String()
 		}
 		return jsonResult(neighborsResponse{
-			Path: page.Path, Direction: a.Enum("direction"), Depth: a.Int("depth"), Relation: rname,
-			Total: total, Returned: len(out), Limit: a.Int("limit"),
-			VisitCapped: page.VisitCapped, ScanCapped: page.ScanCapped,
-			Neighbors: out, Truncated: more || page.VisitCapped || page.ScanCapped,
+			Path: pagePath, Direction: a.Enum("direction"), Depth: depth, Relation: rname,
+			Total: total, Count: len(out), Limit: a.Int("limit"),
+			VisitCapped: visitCap, ScanCapped: scanCap,
+			Neighbors: out, Truncated: more || visitCap || scanCap,
 			HasMore: next != "", NextCursor: next, Notes: n,
 		})
 	})
@@ -515,17 +575,17 @@ func registerFindPath(s *server.MCPServer, v *vault.Vault) {
 			"direction is any (default: links are followed both ways) or out (only links from from, forwards). There is no incoming-only mode: to follow links backwards, swap from and to and use direction out. "+
 			"relation limits the search to links with that relation (links_to for plain links). "+
 			"max_depth is the most hops to try: 6 by default and 10 at most. "+
-			"Returns found, length (hops), path (the notes in order, from first), steps (each with from, to, relation and forward: true when from links to to, false when the link was followed backwards) and visited (notes examined). "+
+			"Returns found, length (hops), path (the notes in order, from first), steps (each with from, to, relation and forward: true when from links to to, false when the link was followed backwards) visited (notes examined) and scanned (links examined). "+
 			"One path is returned: the first, in path order, among the shortest. "+
 			"When found is false, reason is no_path_within_depth, disconnected or search_limit_reached, and notes says what it means and what to try next. "+
 			"An endpoint that is unknown, ambiguous, an unresolved link target or an attachment is an error that says whether from or to is wrong. "+
 			"To list all the links around one note use get_neighbors. For a connected answer to a question use query_graph.",
-		reqStrParam("from", "The note to start from: a vault-relative path or a note name."),
-		reqStrParam("to", "The note to reach: a vault-relative path or a note name."),
+		reqStrParam("from", "The note to start from: a vault-relative path or a note name.").notePathArg(),
+		reqStrParam("to", "The note to reach: a vault-relative path or a note name.").notePathArg(),
 		enumParam("direction", "any follows links both ways; out follows only links from from, forwards.", "any", "any", "out"),
 		strParam("relation", relationDesc),
 		intParam("max_depth", "Most hops to try.", pathDefaultDepth, 1, pathMaxDepth),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		rel, err := index.ParseRelation(a.Str("relation"))
 		if err != nil {
 			return errorResult(err.Error())

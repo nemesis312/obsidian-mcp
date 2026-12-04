@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // The ordinal start (GraphPageFrom with skip) gives the same pages as the key

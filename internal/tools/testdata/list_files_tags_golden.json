@@ -1,0 +1,531 @@
+{
+ "gen450": {
+  "CASO": [
+   "x1.md"
+  ],
+  "Caso": [
+   "x1.md"
+  ],
+  "a": [
+   "x2.md"
+  ],
+  "acción001": [
+   "folder00/sub2/note00140.md",
+   "folder01/note00081.md",
+   "folder02/note00222.md",
+   "folder02/note00282.md",
+   "folder03/note00063.md",
+   "folder03/note00293.md",
+   "folder04/sub0/note00154.md",
+   "folder04/sub1/note00344.md",
+   "folder04/sub2/note00024.md",
+   "folder05/note00315.md",
+   "folder05/note00365.md",
+   "folder06/note00036.md",
+   "folder06/note00156.md",
+   "folder06/note00396.md",
+   "folder07/note00047.md",
+   "folder07/note00107.md",
+   "folder07/note00167.md",
+   "folder08/sub0/note00158.md",
+   "folder08/sub1/note00348.md",
+   "folder08/sub2/note00328.md",
+   "folder09/note00039.md",
+   "folder09/note00089.md",
+   "folder09/note00359.md",
+   "folder09/note00369.md"
+  ],
+  "acción011": [
+   "folder00/sub2/note00080.md",
+   "folder01/note00101.md",
+   "folder02/note00062.md",
+   "folder03/note00173.md",
+   "folder05/note00365.md",
+   "folder09/note00299.md",
+   "folder09/note00359.md"
+  ],
+  "acción021": [
+   "folder07/note00197.md"
+  ],
+  "acción031": [
+   "folder04/sub2/note00144.md",
+   "folder06/note00096.md",
+   "folder07/note00107.md",
+   "folder07/note00187.md"
+  ],
+  "acción041": [
+   "folder02/note00282.md",
+   "folder08/sub0/note00368.md"
+  ],
+  "acción061": [
+   "folder07/note00397.md"
+  ],
+  "acción081": [
+   "folder03/note00253.md"
+  ],
+  "acción111": [
+   "folder01/note00011.md"
+  ],
+  "area00/topic000": [
+   "folder00/sub2/note00080.md",
+   "folder01/note00221.md",
+   "folder01/note00231.md",
+   "folder01/note00321.md",
+   "folder02/note00062.md",
+   "folder02/note00372.md",
+   "folder02/note00392.md",
+   "folder02/note00402.md",
+   "folder03/note00093.md",
+   "folder03/note00173.md",
+   "folder03/note00223.md",
+   "folder03/note00293.md",
+   "folder03/note00383.md",
+   "folder03/note00393.md",
+   "folder04/sub0/note00154.md",
+   "folder04/sub0/note00214.md",
+   "folder04/sub0/note00424.md",
+   "folder04/sub1/note00224.md",
+   "folder04/sub2/note00144.md",
+   "folder04/sub2/note00294.md",
+   "folder05/note00015.md",
+   "folder05/note00025.md",
+   "folder05/note00105.md",
+   "folder05/note00195.md",
+   "folder05/note00235.md",
+   "folder05/note00245.md",
+   "folder05/note00345.md",
+   "folder05/note00365.md",
+   "folder06/note00156.md",
+   "folder06/note00216.md",
+   "folder06/note00386.md",
+   "folder07/note00027.md",
+   "folder07/note00107.md",
+   "folder07/note00147.md",
+   "folder07/note00187.md",
+   "folder07/note00197.md",
+   "folder07/note00207.md",
+   "folder07/note00257.md",
+   "folder07/note00387.md",
+   "folder07/note00397.md",
+   "folder08/sub0/note00008.md",
+   "folder08/sub0/note00248.md",
+   "folder08/sub0/note00338.md",
+   "folder08/sub1/note00018.md",
+   "folder08/sub1/note00258.md",
+   "folder08/sub1/note00288.md",
+   "folder08/sub2/note00328.md",
+   "folder09/note00189.md",
+   "folder09/note00299.md",
+   "folder09/note00449.md"
+  ],
+  "area01": [
+   "folder00/sub2/note00140.md",
+   "folder01/note00221.md",
+   "folder01/note00311.md",
+   "folder02/note00372.md",
+   "folder04/sub1/note00314.md",
+   "folder07/note00197.md",
+   "folder08/sub0/note00098.md",
+   "folder09/note00189.md",
+   "x3.md"
+  ],
+  "area01/topic010": [
+   "folder00/sub2/note00140.md",
+   "folder01/note00221.md",
+   "folder01/note00311.md",
+   "folder02/note00372.md",
+   "folder04/sub1/note00314.md",
+   "folder07/note00197.md",
+   "folder08/sub0/note00098.md",
+   "folder09/note00189.md"
+  ],
+  "area02/topic020": [
+   "folder02/note00202.md",
+   "folder08/sub1/note00078.md",
+   "folder09/note00309.md"
+  ],
+  "area04/topic040": [
+   "folder03/note00093.md"
+  ],
+  "area05/topic050": [
+   "folder03/note00293.md",
+   "folder07/note00207.md"
+  ],
+  "area09/topic090": [
+   "folder04/sub2/note00414.md"
+  ],
+  "area16/topic160": [
+   "folder01/note00321.md"
+  ],
+  "año": [
+   "x2.md"
+  ],
+  "año/sub": [
+   "x2.md"
+  ],
+  "b": [
+   "x2.md"
+  ],
+  "caso": [
+   "x1.md",
+   "x3.md"
+  ],
+  "niño": [
+   "x2.md"
+  ],
+  "nope": null,
+  "ok": [
+   "x2.md"
+  ],
+  "topic002": [
+   "folder00/sub0/note00060.md",
+   "folder00/sub2/note00080.md",
+   "folder01/note00121.md",
+   "folder01/note00221.md",
+   "folder01/note00391.md",
+   "folder01/note00441.md",
+   "folder02/note00422.md",
+   "folder02/note00442.md",
+   "folder04/sub2/note00024.md",
+   "folder05/note00125.md",
+   "folder05/note00345.md",
+   "folder05/note00365.md",
+   "folder06/note00406.md",
+   "folder06/note00416.md",
+   "folder07/note00007.md",
+   "folder07/note00047.md",
+   "folder07/note00147.md",
+   "folder07/note00197.md",
+   "folder08/sub1/note00348.md",
+   "folder08/sub2/note00388.md",
+   "folder09/note00069.md",
+   "folder09/note00079.md"
+  ],
+  "topic003": [
+   "folder01/note00371.md",
+   "folder01/note00441.md",
+   "folder02/note00392.md",
+   "folder02/note00432.md",
+   "folder03/note00063.md",
+   "folder03/note00173.md",
+   "folder04/sub0/note00214.md",
+   "folder04/sub2/note00024.md",
+   "folder05/note00025.md",
+   "folder06/note00096.md",
+   "folder06/note00156.md",
+   "folder07/note00167.md",
+   "folder08/sub0/note00248.md",
+   "folder08/sub1/note00348.md",
+   "folder09/note00369.md"
+  ],
+  "topic004": [
+   "folder01/note00321.md",
+   "folder02/note00302.md",
+   "folder03/note00383.md",
+   "folder04/sub2/note00024.md",
+   "folder05/note00105.md",
+   "folder06/note00096.md",
+   "folder08/sub0/note00008.md",
+   "folder08/sub1/note00348.md",
+   "folder08/sub2/note00028.md",
+   "folder08/sub2/note00388.md",
+   "folder09/note00029.md",
+   "folder09/note00449.md"
+  ],
+  "topic005": [
+   "folder01/note00331.md",
+   "folder03/note00223.md",
+   "folder03/note00393.md",
+   "folder07/note00007.md",
+   "folder07/note00047.md",
+   "folder07/note00167.md",
+   "folder08/sub1/note00198.md",
+   "folder08/sub2/note00388.md",
+   "folder09/note00029.md",
+   "folder09/note00329.md"
+  ],
+  "topic006": [
+   "folder00/sub0/note00060.md",
+   "folder01/note00121.md",
+   "folder01/note00311.md",
+   "folder02/note00062.md",
+   "folder02/note00402.md",
+   "folder03/note00263.md",
+   "folder04/sub0/note00064.md",
+   "folder04/sub2/note00264.md",
+   "folder05/note00065.md",
+   "folder06/note00156.md",
+   "folder06/note00436.md",
+   "folder07/note00207.md",
+   "folder07/note00307.md",
+   "folder09/note00139.md"
+  ],
+  "topic007": [
+   "folder06/note00036.md",
+   "folder06/note00216.md",
+   "folder06/note00386.md",
+   "folder06/note00416.md",
+   "folder07/note00307.md",
+   "folder08/sub1/note00288.md"
+  ],
+  "topic008": [
+   "folder06/note00076.md",
+   "folder07/note00177.md",
+   "folder07/note00337.md",
+   "folder08/sub0/note00428.md"
+  ],
+  "topic009": [
+   "folder04/sub2/note00414.md",
+   "folder07/note00257.md",
+   "folder08/sub2/note00028.md",
+   "folder09/note00359.md"
+  ],
+  "topic012": [
+   "folder01/note00241.md",
+   "folder06/note00036.md"
+  ],
+  "topic013": [
+   "folder00/sub2/note00320.md",
+   "folder03/note00113.md",
+   "folder04/sub0/note00424.md",
+   "folder06/note00096.md",
+   "folder08/sub0/note00428.md"
+  ],
+  "topic014": [
+   "folder00/sub0/note00060.md",
+   "folder01/note00021.md",
+   "folder03/note00413.md",
+   "folder04/sub0/note00274.md",
+   "folder04/sub2/note00294.md",
+   "folder06/note00126.md",
+   "folder06/note00416.md"
+  ],
+  "topic015": [
+   "folder00/sub2/note00140.md",
+   "folder07/note00307.md",
+   "folder09/note00079.md"
+  ],
+  "topic016": [
+   "folder03/note00393.md"
+  ],
+  "topic017": [
+   "folder02/note00442.md"
+  ],
+  "topic018": [
+   "folder07/note00337.md"
+  ],
+  "topic019": [
+   "folder07/note00307.md"
+  ],
+  "topic022": [
+   "folder02/note00392.md",
+   "folder03/note00013.md",
+   "folder09/note00189.md"
+  ],
+  "topic023": [
+   "folder00/sub0/note00420.md"
+  ],
+  "topic024": [
+   "folder03/note00063.md"
+  ],
+  "topic025": [
+   "folder02/note00062.md",
+   "folder09/note00039.md"
+  ],
+  "topic026": [
+   "folder01/note00311.md",
+   "folder05/note00345.md"
+  ],
+  "topic027": [
+   "folder01/note00391.md",
+   "folder07/note00147.md"
+  ],
+  "topic028": [
+   "folder03/note00173.md",
+   "folder04/sub0/note00154.md",
+   "folder06/note00076.md",
+   "folder09/note00079.md"
+  ],
+  "topic032": [
+   "folder03/note00303.md",
+   "folder07/note00177.md"
+  ],
+  "topic033": [
+   "folder08/sub2/note00328.md"
+  ],
+  "topic034": [
+   "folder05/note00125.md",
+   "folder09/note00039.md"
+  ],
+  "topic035": [
+   "folder03/note00113.md"
+  ],
+  "topic036": [
+   "folder07/note00257.md",
+   "folder07/note00327.md",
+   "folder08/sub0/note00158.md"
+  ],
+  "topic037": [
+   "folder01/note00371.md",
+   "folder03/note00393.md",
+   "folder05/note00125.md"
+  ],
+  "topic038": [
+   "folder03/note00303.md",
+   "folder03/note00433.md"
+  ],
+  "topic039": [
+   "folder00/sub0/note00270.md"
+  ],
+  "topic045": [
+   "folder07/note00027.md"
+  ],
+  "topic046": [
+   "folder09/note00129.md"
+  ],
+  "topic047": [
+   "folder02/note00392.md",
+   "folder03/note00173.md",
+   "folder08/sub2/note00388.md",
+   "folder09/note00369.md"
+  ],
+  "topic048": [
+   "folder07/note00027.md",
+   "folder08/sub0/note00428.md"
+  ],
+  "topic053": [
+   "folder07/note00387.md"
+  ],
+  "topic054": [
+   "folder02/note00302.md",
+   "folder07/note00247.md"
+  ],
+  "topic055": [
+   "folder03/note00173.md"
+  ],
+  "topic058": [
+   "folder03/note00213.md",
+   "folder08/sub1/note00258.md"
+  ],
+  "topic059": [
+   "folder08/sub1/note00138.md"
+  ],
+  "topic064": [
+   "folder09/note00189.md"
+  ],
+  "topic065": [
+   "folder08/sub1/note00018.md"
+  ],
+  "topic066": [
+   "folder02/note00392.md",
+   "folder08/sub0/note00338.md"
+  ],
+  "topic068": [
+   "folder03/note00113.md",
+   "folder09/note00079.md"
+  ],
+  "topic069": [
+   "folder08/sub1/note00078.md"
+  ],
+  "topic073": [
+   "folder04/sub2/note00204.md"
+  ],
+  "topic075": [
+   "folder05/note00015.md"
+  ],
+  "topic077": [
+   "folder02/note00442.md",
+   "folder08/sub0/note00428.md"
+  ],
+  "topic082": [
+   "folder03/note00273.md"
+  ],
+  "topic083": [
+   "folder00/sub0/note00420.md"
+  ],
+  "topic085": [
+   "folder07/note00327.md"
+  ],
+  "topic089": [
+   "folder04/sub2/note00144.md"
+  ],
+  "topic094": [
+   "folder01/note00441.md"
+  ],
+  "topic097": [
+   "folder03/note00213.md",
+   "folder08/sub0/note00248.md",
+   "folder08/sub1/note00078.md"
+  ],
+  "topic098": [
+   "folder04/sub2/note00204.md"
+  ],
+  "topic104": [
+   "folder02/note00282.md",
+   "folder02/note00442.md"
+  ],
+  "topic116": [
+   "folder01/note00231.md"
+  ],
+  "topic122": [
+   "folder00/sub2/note00140.md",
+   "folder02/note00262.md"
+  ],
+  "topic125": [
+   "folder07/note00177.md"
+  ],
+  "topic129": [
+   "folder06/note00406.md"
+  ],
+  "topic133": [
+   "folder00/sub2/note00320.md"
+  ],
+  "topic139": [
+   "folder04/sub2/note00024.md",
+   "folder09/note00189.md"
+  ],
+  "topic146": [
+   "folder03/note00093.md"
+  ],
+  "topic148": [
+   "folder06/note00386.md"
+  ],
+  "topic153": [
+   "folder04/sub2/note00024.md"
+  ],
+  "topic156": [
+   "folder09/note00449.md"
+  ],
+  "topic169": [
+   "folder03/note00173.md",
+   "folder05/note00195.md"
+  ],
+  "topic193": [
+   "folder01/note00221.md"
+  ],
+  "topic196": [
+   "folder00/sub2/note00080.md"
+  ]
+ },
+ "generated": {
+  "all_tags": 200,
+  "sha256": "8cdac95e1dca470630bdd65b21a3e292623a2bbde31168bef9dd0ac44d0b9c5f",
+  "tags": 40
+ },
+ "linkvault": {
+  "Caso": null,
+  "Forms": [
+   "md/Forms.md"
+  ],
+  "Top": [
+   "SelfLink.md"
+  ],
+  "año": null,
+  "nope": null
+ },
+ "relvault": {
+  "Caso": null,
+  "año": null,
+  "nope": null
+ }
+}

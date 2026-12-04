@@ -11,8 +11,8 @@ import (
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 // Option configures a Vault in New.
@@ -76,9 +76,9 @@ func (v *Vault) checkMemoryRootIdentity() error {
 	if folder := v.NewReadOnlyMatcher().Folder(v.memRoot); folder != "" {
 		return fmt.Errorf("read-only folder %q contains the memory root %q; change either --readonly-folders or --memory-root", errText(folder), errText(v.memRoot))
 	}
-	mem := segKeys(strings.Split(v.resolvedRel(v.memRoot), "/"))
+	mem := foldKeys(strings.Split(v.resolvedRel(v.memRoot), "/"))
 	for _, f := range v.readOnly {
-		ro := segKeys(strings.Split(v.resolvedRel(f.name), "/"))
+		ro := foldKeys(strings.Split(v.resolvedRel(f.name), "/"))
 		if hasKeyPrefix(ro, mem) || hasKeyPrefix(mem, ro) {
 			return fmt.Errorf("read-only folder %q contains or is inside the memory root %q (through a symlink); change either --readonly-folders or --memory-root", errText(f.name), errText(v.memRoot))
 		}
@@ -118,6 +118,16 @@ const MaxSkippedReadOnly = 100
 func readOnlyKey(s string) string {
 	f := cases.Fold().String(norm.NFD.String(s))
 	return norm.NFC.String(strings.ToLower(strings.ToUpper(f)))
+}
+
+// foldKeys is segKeys of the segments with the code points HFS+ ignores
+// removed: the form a configured read-only folder is stored and compared in.
+func foldKeys(segs []string) []string {
+	stripped := make([]string, len(segs))
+	for i, s := range segs {
+		stripped[i] = stripHFSIgnorable(s)
+	}
+	return segKeys(stripped)
 }
 
 func segKeys(segs []string) []string {
@@ -211,7 +221,7 @@ func NormalizeReadOnly(folders []string, memoryRoot string) (clean []string, war
 		if err != nil {
 			return nil, nil, err
 		}
-		mem = segKeys(segs)
+		mem = foldKeys(segs)
 	}
 	if len(folders) > MaxReadOnlyFolders {
 		return nil, nil, fmt.Errorf("read-only folders: %d entries given; the maximum is %d", len(folders), MaxReadOnlyFolders)
@@ -223,7 +233,7 @@ func NormalizeReadOnly(folders []string, memoryRoot string) (clean []string, war
 		if err != nil {
 			return nil, nil, err
 		}
-		keys := segKeys(segs)
+		keys := foldKeys(segs)
 		if mem != nil && (hasKeyPrefix(keys, mem) || hasKeyPrefix(mem, keys)) {
 			return nil, nil, fmt.Errorf("read-only folder %q contains or is inside the memory root %q; change either --readonly-folders or --memory-root", errText(entry), errText(memoryRoot))
 		}
@@ -331,9 +341,12 @@ func (m *ReadOnlyMatcher) Folder(rel string) string {
 		return ""
 	}
 	segs := strings.Split(rel, "/")
-	keys := segKeys(segs)
+	// A path is read-only when it, or the same path with the code points
+	// HFS+ ignores removed, is under a folder by name. The second form only
+	// widens the refusal; folders are stored in that stripped form.
+	keys, strippedKeys := segKeys(segs), foldKeys(segs)
 	for _, id := range m.ids {
-		if hasKeyPrefix(keys, id.folder.fold) {
+		if hasKeyPrefix(keys, id.folder.fold) || hasKeyPrefix(strippedKeys, id.folder.fold) {
 			return id.folder.name
 		}
 	}

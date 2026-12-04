@@ -8,8 +8,8 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 // applyAll applies a plan the way the vault does: the frontmatter keys by

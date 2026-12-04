@@ -4,11 +4,11 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // On the generated 10,000-note vault: list_vault_files pages the whole vault
-// once, search_vault stays under the cap at its maximum, and get_note_metadata
+// once, search_notes match=all stays under the cap at its maximum, and get_note_metadata
 // of the biggest hub is bounded. Time limits scale under the race detector.
 func TestReadToolsOn10kVault(t *testing.T) {
 	if testing.Short() {
@@ -52,12 +52,12 @@ func TestReadToolsOn10kVault(t *testing.T) {
 	}
 
 	// A word that is in most notes, at the maximum limit.
-	o = e.obj("search_vault", map[string]any{"query": "the", "limit": 9999})
-	if jint(t, o, "count") != 200 || jint(t, o, "total") < 1000 {
-		t.Errorf("search_vault the: count %d total %d", jint(t, o, "count"), jint(t, o, "total"))
+	so := e.search(map[string]any{"query": "the", "match": "all", "limit": 9999})
+	if so.Count != 50 || so.Total < 1000 {
+		t.Errorf("search_notes match=all the: returned %d total %d", so.Count, so.Total)
 	}
-	text, _ := e.call("search_vault", map[string]any{"query": "the", "limit": 200})
-	t.Logf("search_vault at limit 200: %d bytes on the wire", readWireBytes(t, text))
+	text, _ := e.call("search_notes", map[string]any{"query": "the", "match": "all", "limit": 50})
+	t.Logf("search_notes match=all at limit 50: %d bytes on the wire", readWireBytes(t, text))
 
 	if len(st.Hubs) == 0 {
 		t.Fatal("the generated vault has no hub")

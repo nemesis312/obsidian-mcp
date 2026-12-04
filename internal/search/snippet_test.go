@@ -6,7 +6,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 func TestSnippet(t *testing.T) {

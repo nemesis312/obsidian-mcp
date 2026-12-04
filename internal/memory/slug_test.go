@@ -8,7 +8,7 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 // legalEverywhere reports whether name is a legal file name on Windows, macOS

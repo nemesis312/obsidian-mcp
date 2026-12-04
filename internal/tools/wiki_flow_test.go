@@ -16,8 +16,8 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // flowClient is an MCP client wired in process to the real server (JSON-RPC
@@ -244,7 +244,7 @@ func TestWikiFlowInProcess(t *testing.T) {
 		t.Fatalf("acme = %v", acme)
 	}
 	f.step("the note that links the first", acmePath)
-	back := f.ok("get_backlinks", map[string]any{"path": aPath})
+	back := f.ok("get_neighbors", map[string]any{"path": aPath, "direction": "in"})
 	if got := fmt.Sprint(back); !strings.Contains(got, acmePath) {
 		t.Errorf("backlinks of %s do not list %s: %v", aPath, acmePath, back)
 	}

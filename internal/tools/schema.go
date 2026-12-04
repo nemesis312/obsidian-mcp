@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -19,10 +20,10 @@ import (
 //
 //	func registerFoo(s *server.MCPServer, v *vault.Vault) {
 //		newReadTool("foo", "What it does, returns, limits, paging, when to prefer another tool.",
-//			reqStrParam("path", notePathDesc),
+//			reqStrParam("path", notePathDesc).notePathArg(),
 //			limitParam(50, 200),
 //			cursorParam(),
-//		).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+//		).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 //			cur, err := a.Cursor()
 //			if err != nil {
 //				return errorResult(err.Error())
@@ -78,15 +79,17 @@ type param struct {
 	allowed       []string
 	defEnum       string
 
-	raw      bool // kString: keep leading and trailing spaces
-	maxBytes int  // kString: longest accepted text; 0 means maxStringBytes, -1 no check
-	maxItems int  // kList
-	itemCap  int  // kList: longest item in bytes; 0 means maxListItemBytes
-	truncate bool // kList: keep the first maxItems and say so, instead of refusing
-	dropLong bool // kList: leave out an item over itemCap and report its position, instead of refusing
-	endOfDay bool // kDate: a date-only value means the end of that day
-	noFp     bool // left out of the cursor fingerprint
-	isGuard  bool // protects a write: sent empty or null is an error
+	raw         bool // kString: keep leading and trailing spaces
+	maxBytes    int  // kString: longest accepted text; 0 means maxStringBytes, -1 no check
+	maxItems    int  // kList
+	itemCap     int  // kList: longest item in bytes; 0 means maxListItemBytes
+	truncate    bool // kList: keep the first maxItems and say so, instead of refusing
+	strictBytes bool // kList: refuse an item with a NUL or invalid UTF-8 byte instead of cleaning it
+	dropLong    bool // kList: leave out an item over itemCap and report its position, instead of refusing
+	endOfDay    bool // kDate: a date-only value means the end of that day
+	noFp        bool // left out of the cursor fingerprint
+	isGuard     bool // protects a write: sent empty or null is an error
+	notePath    bool // kString: names an existing note, so "Note#Heading" is addressed by "Note" (noteIgnoredFragments)
 }
 
 // strParam is an optional text parameter. Leading and trailing spaces are
@@ -187,6 +190,11 @@ func (p param) itemMax(n int) param { p.itemCap = n; return p }
 // whose items are independent.
 func (p param) droppingLong() param { p.dropLong = true; return p }
 
+// strictItems makes a list refuse an item with a NUL or invalid UTF-8 byte
+// instead of cleaning it, for items that name something: cleaning "pro\x00ject"
+// would silently name another tag.
+func (p param) strictItems() param { p.strictBytes = true; return p }
+
 // itemLimit is the longest item of the list parameter p, in bytes.
 func (p param) itemLimit() int {
 	if p.itemCap > 0 {
@@ -204,6 +212,9 @@ func (p param) truncating() param { p.truncate = true; return p }
 // mode): a call that sends it null or empty is refused instead of falling back
 // to the default, which would let the action go ahead unprotected.
 func (p param) guard() param { p.isGuard = true; return p }
+
+// notePathArg marks p as the address of an existing note (a path or a name).
+func (p param) notePathArg() param { p.notePath = true; return p }
 
 // notInCursor leaves p out of the cursor fingerprint: a cursor stays valid
 // when p changes between pages. limit and cursor are always left out.
@@ -279,6 +290,7 @@ type toolDef struct {
 	hintNeeds   []string
 	ro          roMode
 	memory      bool
+	open        bool // talks to something outside the vault (OpenWorldHint)
 }
 
 // hint sets what the over-cap message says when this tool has no parameter that
@@ -309,6 +321,12 @@ func newTool(name, desc string, ps []param) *toolDef {
 // the whole vault, whatever the other arguments.
 func (d *toolDef) memoryScope() *toolDef {
 	d.memory = true
+	return d
+}
+
+// openWorld marks a read tool that may contact a service outside the vault.
+func (d *toolDef) openWorld() *toolDef {
+	d.open = true
 	return d
 }
 
@@ -371,7 +389,11 @@ func (d *toolDef) mcpTool() mcp.Tool {
 	if d.writes {
 		return writes(t, d.destructive)
 	}
-	return readOnly(t)
+	t = readOnly(t)
+	if d.open {
+		t = openWorld(t)
+	}
+	return t
 }
 
 // add registers the tool on s. h receives the arguments already read and
@@ -384,12 +406,13 @@ func (d *toolDef) mcpTool() mcp.Tool {
 //     fails because of it;
 //   - a successful result of a write tool always has a "notes" member: the
 //     handler's own, or the argument notes if it left it out.
-func (d *toolDef) add(s *server.MCPServer, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+func (d *toolDef) add(s *server.MCPServer, v *vault.Vault, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
 	addToolWithHint(s, d.mcpTool(), capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		a, err := d.parse(req)
 		if err != nil {
 			return errorResult(withNotes(err.Error(), a)), nil
 		}
+		d.noteIgnoredFragments(v, a)
 		res := h(ctx, a)
 		if res == nil {
 			return nil, nil
@@ -402,6 +425,43 @@ func (d *toolDef) add(s *server.MCPServer, h func(ctx context.Context, a *args) 
 		}
 		return res, nil
 	})
+}
+
+// paramNamed returns the declared parameter called name.
+func (d *toolDef) paramNamed(name string) (param, bool) {
+	for _, p := range d.params {
+		if p.name == name {
+			return p, true
+		}
+	}
+	return param{}, false
+}
+
+// noteIgnoredFragments adds a note for each note-path argument of the call
+// whose "#heading" or "#^block" part addressing drops (vault.IgnoredFragment).
+// It runs before the handler, so the note travels with the others. A tool
+// without a vault (a test probe) has none.
+func (d *toolDef) noteIgnoredFragments(v *vault.Vault, a *args) {
+	if v == nil {
+		return
+	}
+	// A write without expected_version never takes the fragment fallback (the
+	// vault refuses it and names the note), so there is nothing to note.
+	if _, versioned := d.paramNamed("expected_version"); versioned && d.writes {
+		if ev, _ := a.vals["expected_version"].(string); ev == "" {
+			return
+		}
+	}
+	for _, p := range d.params {
+		if !p.notePath {
+			continue
+		}
+		if arg, _ := a.vals[p.name].(string); strings.Contains(arg, "#") {
+			if frag := v.IgnoredFragment(arg); frag != "" {
+				a.notes.Addf("The part of %s from # on was ignored: a heading or block reference is not part of a note name, so the note was found by the name before it.", p.name)
+			}
+		}
+	}
 }
 
 // withNotes appends the argument notes to an error message.

@@ -24,11 +24,11 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/nemesis312/obsidian-mcp/internal/guide"
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/guide"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // Config is what the command line says.

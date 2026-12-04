@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // MaxFilterTags is the most tags a Filter may hold.
@@ -120,6 +120,9 @@ func (f Filter) Normalize() (Scope, error) {
 	for _, t := range f.Tags {
 		t = strings.TrimRight(strings.TrimPrefix(strings.TrimSpace(t), "#"), "/")
 		if t != "" {
+			if markdown.IsPureNumberTag(t) {
+				return Scope{}, errors.New("a tag that is only digits is not a tag (as in Obsidian): a tag needs a character that is not a digit, for example y2024 or 2024/q1")
+			}
 			out.Tags = append(out.Tags, t)
 		}
 	}

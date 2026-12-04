@@ -8,12 +8,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -43,9 +40,6 @@ const (
 	// reads is longer (vault.MaxNoteBytes), so every next_offset is accepted.
 	getNoteMaxOffset = vault.MaxNoteBytes
 
-	searchVaultDefaultLimit = 50
-	searchVaultMaxLimit     = vault.MaxSearchVaultResults
-
 	listFilesDefaultLimit = 200
 	listFilesMaxLimit     = 1000
 
@@ -62,8 +56,7 @@ const (
 	metaListBudget        = 16 * 1024
 	metaFrontmatterBudget = HardCapBytes - 40*1024
 
-	// listBodyBudget is the wire bytes of the path list of list_vault_files and
-	// search_vault; the rest of HardCapBytes is left for the other members.
+	// listBodyBudget is the wire bytes of the path list of list_vault_files; the rest of HardCapBytes is left for the other members.
 	listBodyBudget = HardCapBytes - 12*1024
 )
 
@@ -71,20 +64,8 @@ const (
 func RegisterReadTools(s *server.MCPServer, v *vault.Vault) {
 	registerListVaultFiles(s, v)
 	registerGetNote(s, v)
-	registerSearchVault(s, v)
 	registerGetFrontmatter(s, v)
 	registerGetNoteMetadata(s, v)
-}
-
-// prefixed is toolError with the text the v1 tool put in front of a vault
-// error ("failed to read note: "), kept so a client that matches on it still
-// works. A cancellation is not a failure of the note and gets no prefix.
-func prefixed(v *vault.Vault, prefix string, err error) *mcp.CallToolResult {
-	res := toolError(v, err)
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return res
-	}
-	return errorResult(prefix + text0(res))
 }
 
 // pathItems applies the display limit of a path to each item. A path that is
@@ -125,23 +106,57 @@ type listFilesResponse struct {
 	Notes        Notes    `json:"notes"`
 }
 
+// tagListText names the tags of a filter for a note: "the tag a" or "every one
+// of the tags a, b", cut short so a note stays short.
+func tagListText(tags []string) string {
+	shown := make([]string, 0, len(tags))
+	for _, t := range tags {
+		shown = append(shown, display(t))
+	}
+	if len(shown) == 1 {
+		return "the tag " + shown[0]
+	}
+	return "every one of the tags " + strings.Join(shown, ", ")
+}
+
 func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
-	params := append(filterParams("folder"), limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
+	filters := filterParams("folder", "tags")
+	for i := range filters {
+		if filters[i].name == "tags" {
+			filters[i] = filters[i].strictItems()
+		}
+	}
+	params := append(filters, limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
 	newReadTool("list_vault_files",
-		"List the markdown notes of the vault as vault-relative paths, sorted by path. "+
+		"List the markdown notes of the vault as vault-relative paths, sorted by path. This is also how to list the notes that hold a tag (tags). "+
 			"Returns at most 200 paths by default and 1,000 at most (limit). "+
 			"folder limits the list to one folder and its subfolders. "+
+			"tags limits the list to the notes that hold every one of the tags, given without the # sign: a tag also covers its children (a lists the notes that hold a or a/b), "+
+			"case matters (#Project and #project are different tags), tags inside code blocks and code spans are ignored, letters of any language are allowed, and a name of only digits (#2024) is not a tag, as in Obsidian (#y2024 and #2024/q1 are). "+
+			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
+			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags. "+
 			"The response has files, count (paths in this response), total (all paths that match) and truncated. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; repeat until next_cursor is absent. "+
 			"A path may be passed to get_note. "+
 			"To find notes by words, use search_notes. For counts and a map of the vault, use get_vault_overview.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
 		}
 		f := a.Filter()
+		if a.Given("tags") && len(f.Tags) == 0 {
+			// A filter that names no tag would list the whole vault.
+			return errorResult("tags was sent but names no tag (empty or blank items). Send tag names without the # sign, for example [\"project\"], or leave tags out to list every note.")
+		}
+		if len(f.Tags) > 0 {
+			// A tag filter is checked with the rules of rename_tag, so an invalid
+			// name is refused instead of matching nothing.
+			if f.Tags, err = v.CheckTags(f.Tags); err != nil {
+				return toolError(v, err)
+			}
+		}
 		paths, total, next, err := v.ListNotesPage(f, cur.After, a.Int("limit"))
 		if err != nil {
 			return toolError(v, err)
@@ -160,12 +175,19 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 		if cur.Set && cur.Total != total {
 			n.Addf("The number of notes changed since the previous page (%d then, %d now). Pages continue after the last path returned, so no path is repeated; a note added before that path is not in this listing.", cur.Total, total)
 		}
-		if total == 0 && f.Folder != "" {
+		if total == 0 && len(f.Tags) > 0 {
+			n.Addf("No note holds %s. Case matters (A and a are different tags). Call list_all_tags to see the tags that exist.", tagListText(f.Tags))
+		} else if total == 0 && f.Folder != "" {
 			n.Add("No notes found in this folder. The folder is relative to the vault root, for example projects/api. Call list_vault_files without folder to see the vault.")
 		}
 		nextCursor := ""
 		if more {
 			files, nextCursor = keysetPage(a, &n, paths, files, next, total, gen)
+		}
+		if len(f.Tags) > 0 {
+			if partial := v.PartialDocs(); partial > 0 {
+				n.Addf(partialIndexMoreNotes, partial)
+			}
 		}
 		tooLong := addPathNotes(&c, &n)
 		if nextCursor != "" {
@@ -298,19 +320,19 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 			"Bytes that are not valid UTF-8 are shown as the replacement character U+FFFD and counted in invalid_utf8_bytes, so the parts of such a note do not reproduce it exactly; offsets still count the original bytes. "+
 			"offset counts bytes, not characters: send only 0 or a next_offset value. "+
 			"version is the version of the whole note, the same on every part; it is computed over the whole note on every call. If it changes between parts, the note was edited: start again from offset 0. "+
-			"Notes up to 64 MiB (67,108,864 bytes) can be read. A larger note is refused with an error that gives its size, because the version of the whole note is computed on each call; use get_frontmatter for its frontmatter and get_outgoing_links and get_backlinks for its links. "+
+			"Notes up to 64 MiB (67,108,864 bytes) can be read. A larger note is refused with an error that gives its size, because the version of the whole note is computed on each call; use get_frontmatter for its frontmatter and get_neighbors for its links. "+
 			"Pass the version of the first part as expected_version on the next parts to get an error when that happens. "+
 			"Pass version as expected_version when you replace or delete the note. "+
 			"To find a passage in a long note without reading it all, use search_notes. To read only the frontmatter, use get_frontmatter.",
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		intParam("offset", "Byte offset where this part starts. Use 0 for the start of the note, or the next_offset of the previous response. Bytes, not characters.", 0, 0, getNoteMaxOffset),
 		intParam("max_bytes", "Most bytes of note text to return in this call. The response can hold fewer when the text is costly to escape.", getNoteDefaultBytes, getNoteMinBytes, getNoteMaxBytes),
 		strParam("expected_version", "Optional. The version returned with the first part. When the note no longer has it, the call fails instead of returning a part of a changed note."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		offset := a.Int("offset")
 		snap, size, _, err := v.ReadNoteRange(ctx, a.Str("path"), offset, a.Int("max_bytes"))
 		if err != nil {
-			return prefixed(v, "failed to read note: ", err)
+			return toolError(v, err)
 		}
 		if exp := a.Str("expected_version"); exp != "" && exp != snap.Version {
 			return errorResult(fmt.Sprintf("version conflict: the note changed since its first part was read (expected_version differs from the current version %s). Call get_note again from offset 0 without expected_version, and read all parts again.", snap.Version))
@@ -389,134 +411,6 @@ func noteInvalid(n *Notes, invalid int) {
 }
 
 // ---------------------------------------------------------------------------
-// search_vault
-
-type searchVaultResponse struct {
-	Matches      []string `json:"matches"`
-	Count        int      `json:"count"`
-	Total        int      `json:"total"`
-	Truncated    bool     `json:"truncated"`
-	NextCursor   string   `json:"next_cursor,omitempty"`
-	Terms        []string `json:"terms"`
-	PathsTooLong int      `json:"paths_too_long,omitempty"`
-	Notes        Notes    `json:"notes"`
-}
-
-// noWordsMessage says why a query has no searchable words, from what the query
-// holds (it does not repeat the query). Words are runs of letters or digits of
-// at least 2 characters; each Han, Hiragana or Katakana character is one.
-func noWordsMessage(query string) string {
-	hasAlnum := false
-	for _, r := range query {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			hasAlnum = true
-			break
-		}
-	}
-	var why string
-	switch {
-	case strings.TrimSpace(query) == "":
-		why = "The query is empty or only spaces."
-	case !hasAlnum:
-		why = "The query holds only symbols or punctuation, which are ignored."
-	default:
-		why = "Every word in the query is a single letter or digit, or too long to search (over 64 bytes), and those are ignored."
-	}
-	return why + " Search needs words of at least 2 letters or digits (each Chinese or Japanese character also counts as a word). Send plain words, for example query=\"refresh token\". To list notes without words, use list_vault_files."
-}
-
-func registerSearchVault(s *server.MCPServer, v *vault.Vault) {
-	newReadTool("search_vault",
-		"Find notes that contain every word of a query, best match first. This is the simple search: it returns note paths only. "+
-			"Matching is by whole word, ignoring case and accents (apagon finds apagón). Every word must appear in the note. "+
-			"There is no stemming, so authen does not find authentication. "+
-			"A word is a run of letters or digits of at least 2 characters; punctuation, symbols and one-letter words are ignored, so C++ is not searchable. Each Chinese or Japanese character (Han, Hiragana, Katakana) counts as a word by itself. "+
-			"Returns at most 50 paths by default and 200 at most (limit). "+
-			"The response has matches (paths, best first), count (paths in this response), total (all notes that match), truncated and terms (the words searched). "+
-			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged; when it is absent there is nothing more to page. "+
-			"Only the first 1,000 matches can be paged to: if truncated is true and next_cursor is absent, more than 1,000 notes match, and the notes say to narrow the query or use search_notes with filters (folder, tags, dates). "+
-			"A path may be passed to get_note. "+
-			"For snippets, filters (folder, tags, dates) or notes that match only some of the words, use search_notes.",
-		reqStrParam("query", "Words to search for, for example: refresh token. Up to 16 distinct words and 512 bytes are used."),
-		limitParam(searchVaultDefaultLimit, searchVaultMaxLimit),
-		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		cur, err := a.Cursor()
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		if cur.Off > index.MaxSearchDepth {
-			return errorResult(fmt.Sprintf("cursor points past the first %d matches, which is as far as results can be paged. Use more specific words, then call again without cursor.", index.MaxSearchDepth))
-		}
-		query := a.Str("query")
-		if q, _ := search.ParseQuery(query, true); len(q.Terms) == 0 {
-			return errorResult(noWordsMessage(query))
-		}
-		page, err := v.Search(ctx, vault.SearchRequest{
-			Query: query, All: true, Limit: a.Int("limit"), Offset: cur.Off, NoSnippets: true,
-		})
-		if err != nil {
-			return toolError(v, err)
-		}
-
-		n := a.Notes()
-		var c clipper
-		paths := make([]string, 0, len(page.Hits))
-		for _, h := range page.Hits {
-			paths = append(paths, h.Path)
-		}
-		matches, dropped := fitItems(pathItems(&c, paths), listBodyBudget, nil)
-		next, more := page.NextOffset, page.HasMore
-		if dropped > 0 {
-			next, more = page.Offset+len(matches), true
-			n.Addf("%d paths were left out to keep the response under the size limit. The next page starts with them.", dropped)
-		}
-		if more && next <= cur.Off {
-			return errorResult("The search could not continue from here. Use more specific words.") // a cursor must always advance
-		}
-		if cur.changed(page.Total, page.Generation) {
-			n.noteIfChanged(cur, page.Total, page.Generation)
-		}
-		if page.DroppedTerms > 0 {
-			n.Addf("The query has %d more distinct words than the 16 that are used. The extra words were ignored. Use fewer, more specific words.", page.DroppedTerms)
-		}
-		if page.QueryTruncated {
-			n.Add("The query is longer than 512 bytes, so its end was ignored. Shorten it.")
-		}
-		if page.PagingLimited {
-			n.Addf("More than %d notes match, and only the first %d can be paged to. Use more specific words, or use search_notes with filters such as folder, tags or since.", index.MaxSearchDepth, index.MaxSearchDepth)
-		}
-		if page.PartialDocs > 0 {
-			if page.PartialDocs == 1 {
-				n.Add("1 note in the vault is very large and only partly searched, so a search can miss words in it.")
-			} else {
-				n.Addf("%d notes in the vault are very large and only partly searched, so a search can miss words in them.", page.PartialDocs)
-			}
-		}
-		if page.Total == 0 {
-			n.Add("No note contains every word. Words are matched whole, with no stemming: try other word forms or fewer words, or use search_notes with match=any.")
-		}
-		tooLong := addPathNotes(&c, &n)
-		nextCursor := ""
-		if more {
-			// No After key: a path in the cursor could make it too long to issue.
-			nextCursor = a.NextCursor(&n, cursor{Off: next, Total: page.Total, Gen: page.Generation})
-			if nextCursor != "" {
-				n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next results.")
-			}
-		}
-		terms := page.Terms
-		if terms == nil {
-			terms = []string{}
-		}
-		return jsonResult(searchVaultResponse{
-			Matches: matches, Count: len(matches), Total: page.Total, Truncated: more || page.PagingLimited,
-			NextCursor: nextCursor, Terms: terms, PathsTooLong: tooLong, Notes: n,
-		})
-	})
-}
-
-// ---------------------------------------------------------------------------
 // get_frontmatter and get_note_metadata
 
 // frontmatterJSON is the frontmatter as the compact JSON the tools return, or
@@ -551,26 +445,53 @@ func commaInt(n int) string {
 
 func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("get_frontmatter",
-		"Read the YAML frontmatter of a note as one JSON object, with the keys the note has. "+
-			"A note without frontmatter returns {}. "+
+		"Read the YAML frontmatter of a note. "+
+			"The response has path (the note that was read), frontmatter (one JSON object with the keys the note has, {} for a note without frontmatter) and notes. "+
 			"Only the start of the note is read, however long the note is. "+
 			"The frontmatter is returned when it is at most 90,000 bytes as JSON and fits in the response (about 100 KB once quotes, line breaks and < > & characters are escaped); otherwise the call is an error that says which limit was exceeded, and the note can still be read with get_note. "+
 			"To read the whole note, use get_note. For links and tags as well, use get_note_metadata.",
-		reqStrParam("path", notePathDesc),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		fm, err := v.GetFrontmatter(a.Str("path"))
+		reqStrParam("path", notePathDesc).notePathArg(),
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		rel, err := v.AddressNote(a.Str("path"))
 		if err != nil {
-			return prefixed(v, "failed to get frontmatter: ", err)
+			return toolError(v, err)
 		}
-		text, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, HardCapBytes-256)
+		head, partial, err := v.ReadNoteHead(rel, vault.FrontmatterHeadBytes)
+		if err != nil {
+			return toolError(v, err)
+		}
+		fm, err := vault.ParseFrontmatterHead(head, partial)
+		if err != nil {
+			return toolError(v, err)
+		}
+		var c clipper
+		n := a.Notes()
+		res := frontmatterResult{Frontmatter: fm}
+		res.Path, res.PathTooLong = c.path(rel)
+		c.addNotes(&n)
+		res.Notes = n
+		// The frontmatter gets what the rest of the response leaves of the cap.
+		frame := res
+		frame.Frontmatter = map[string]any{}
+		room := HardCapBytes - wireSize(jsonResult(frame)) - 16
+		_, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, room)
 		switch {
 		case err != nil:
 			return errorResult("get_frontmatter cannot return this note's frontmatter: " + err.Error() + ". Read the note with get_note to see the text.")
 		case tooLarge != "":
 			return errorResult("get_frontmatter cannot return this note's frontmatter: " + tooLarge + ". Read the start of the note with get_note: the frontmatter is the text between the first two --- lines.")
 		}
-		return mcp.NewToolResultText(text)
+		return jsonResult(res)
 	})
+}
+
+// frontmatterResult is the answer of get_frontmatter: the note, its
+// frontmatter as an object ({} when it has none) and the notes about the call.
+type frontmatterResult struct {
+	Path        string         `json:"path"`
+	PathTooLong bool           `json:"path_too_long,omitempty"`
+	Frontmatter map[string]any `json:"frontmatter"`
+	Notes       Notes          `json:"notes"`
 }
 
 type metadataResult struct {
@@ -611,27 +532,27 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 		"Get the metadata of one note: path, version, frontmatter, outgoing (paths the note links to) and backlinks (paths of notes that link to it). "+
 			"Each list holds distinct paths, at most 50 by default and always (a link to a missing note shows its name). "+
 			"outgoing_total and backlinks_total give the full counts, and outgoing_truncated and backlinks_truncated are true when a list was cut. "+
-			"For the full lists in pages, use get_outgoing_links and get_backlinks. "+
+			"For the full lists in pages, use get_neighbors with direction out or in. "+
 			fmt.Sprintf("The frontmatter is included when it fits beside the two link lists: its JSON may take at most %s bytes in the response, measured after escaping (quotes, backslashes, line breaks and < > & characters take 2 to 6 bytes each, so a plain-text frontmatter of about 60,000 bytes fits and one full of quotes or < > & does not). ", commaInt(metaFrontmatterBudget))+
 			"A larger frontmatter is left out and frontmatter_too_large is true: read it with get_frontmatter, which returns it when it fits a response (up to 90,000 bytes as JSON, about 100 KB after escaping), and only if that also refuses, with get_note. "+
-			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter, get_outgoing_links and get_backlinks for it. ", commaInt(vault.MaxNoteBytes))+
+			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter and get_neighbors for it. ", commaInt(vault.MaxNoteBytes))+
 			"It does not return the note text: use get_note for that.",
-		reqStrParam("path", notePathDesc),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		reqStrParam("path", notePathDesc).notePathArg(),
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		// One stat walk addresses the note and reads both edge lists.
 		rel, outEdges, backEdges, err := v.NoteLinkEdges(a.Str("path"))
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 		// One bounded pass gives the version of the whole note and the head that
 		// holds the frontmatter; memory does not depend on the size of the note.
 		snap, _, headCut, err := v.ReadNoteRange(ctx, rel, 0, vault.FrontmatterHeadBytes)
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 		fm, err := vault.ParseFrontmatterHead(snap.Content, headCut)
 		if err != nil {
-			return prefixed(v, "failed to get metadata: ", err)
+			return toolError(v, err)
 		}
 
 		n := a.Notes()
@@ -660,8 +581,8 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 			}
 			return items, total, cut
 		}
-		res.Outgoing, res.OutgoingTotal, res.OutgoingTruncated = fit("outgoing", "get_outgoing_links", tos)
-		res.Backlinks, res.BacklinksTotal, res.BacklinksTruncated = fit("backlinks", "get_backlinks", froms)
+		res.Outgoing, res.OutgoingTotal, res.OutgoingTruncated = fit("outgoing", "get_neighbors with direction out", tos)
+		res.Backlinks, res.BacklinksTotal, res.BacklinksTruncated = fit("backlinks", "get_neighbors with direction in", froms)
 
 		switch text, tooLarge, err := frontmatterJSON(fm, maxFrontmatterBytes, metaFrontmatterBudget); {
 		case err != nil:

@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // Vault represents an Obsidian vault with secure file operations
@@ -81,7 +81,7 @@ func New(root string, opts ...Option) (*Vault, error) {
 	}
 	v.readOnly = make([]roFolder, len(clean))
 	for i, c := range clean {
-		v.readOnly[i] = roFolder{name: c, fold: segKeys(strings.Split(c, "/"))}
+		v.readOnly[i] = roFolder{name: c, fold: foldKeys(strings.Split(c, "/"))}
 	}
 	if err := v.checkMemoryRootIdentity(); err != nil {
 		return nil, err

@@ -9,10 +9,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 // SaveRequest is one save_memory call.
@@ -508,7 +508,7 @@ func (v *Vault) updateMemory(ix *index.Index, p string, r SaveRequest, expected 
 		out := current
 		if len(plan.Frontmatter) > 0 {
 			if out, err = markdown.UpdateFrontmatter(out, plan.Frontmatter); err != nil {
-				return "", withAdvice(err, "Edit the frontmatter with patch_note")
+				return "", withAdvice(err, "Edit the frontmatter with replace_note")
 			}
 		}
 		if plan.HasBody {

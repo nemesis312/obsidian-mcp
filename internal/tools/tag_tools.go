@@ -2,12 +2,11 @@ package tools
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -16,7 +15,6 @@ import (
 // RegisterTagTools registers all tag-related tools
 func RegisterTagTools(s *server.MCPServer, v *vault.Vault) {
 	registerListAllTags(s, v)
-	registerGetNotesByTag(s, v)
 	registerRenameTag(s, v)
 	registerListCanvases(s, v)
 	registerGetCanvas(s, v)
@@ -27,8 +25,6 @@ func RegisterTagTools(s *server.MCPServer, v *vault.Vault) {
 const (
 	tagsDefaultLimit      = 200
 	tagsMaxLimit          = 1000
-	notesByTagDefault     = 100
-	notesByTagMax         = 500
 	canvasesDefaultLimit  = 200
 	canvasesMaxLimit      = 1000
 	canvasNodesDefault    = 100
@@ -117,15 +113,15 @@ func registerListAllTags(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("list_all_tags",
 		"List the distinct tags of the vault, sorted by name, each with the number of notes that hold it. "+
 			"Returns at most 200 tags by default and 1,000 at most (limit). "+
-			"Tags come from the frontmatter tags and tag fields and from inline #tags in the text; tags inside code blocks and code spans are ignored, and letters of any language are allowed (#acción). "+
+			"Tags come from the frontmatter tags and tag fields and from inline #tags in the text; tags inside code blocks and code spans are ignored, letters of any language are allowed (#acción), and a name of only digits (#2024) is not a tag, as in Obsidian, so it is not listed (#y2024 and #2024/q1 are). "+
 			"Case matters: #Project and #project are two different tags, and a nested tag such as a/b is listed on its own; its count covers only the notes that hold a/b itself. "+
 			"The response has tags (each with tag and count), count (tags returned), total (distinct tags in the vault), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more tags exist. "+
 			"A tag longer than 64 bytes is shown cut, ending in …. "+
 			"The vault index keeps at most 20,000 distinct tags; notes beyond that are flagged in notes. "+
-			"To list the notes of one tag, call get_notes_by_tag.",
+			"To list the notes of one tag, call list_vault_files with tags.",
 		limitParam(tagsDefaultLimit, tagsMaxLimit), cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -163,73 +159,6 @@ func registerListAllTags(s *server.MCPServer, v *vault.Vault) {
 			n.Add("The vault has no tags.")
 		}
 		return jsonResult(listTagsResult{Tags: items, Count: len(items), Total: page.Total, Truncated: more, NextCursor: next, Notes: n})
-	})
-}
-
-type notesByTagResult struct {
-	Tag        string   `json:"tag"`
-	Notes      []string `json:"notes"`
-	Count      int      `json:"count"`
-	Total      int      `json:"total"`
-	Truncated  bool     `json:"truncated"`
-	NextCursor string   `json:"next_cursor,omitempty"`
-	// Messages are the notes of the call (what was clamped, cut or may be
-	// out of date). They are not called "notes" here because notes is the
-	// list of paths, as it has always been.
-	Messages Notes `json:"messages"`
-}
-
-// get_notes_by_tag - Get the notes that hold a tag
-func registerGetNotesByTag(s *server.MCPServer, v *vault.Vault) {
-	newReadTool("get_notes_by_tag",
-		"List the notes that hold a tag, sorted by path. Returns at most 100 notes by default and 500 at most (limit). "+
-			"tag is the tag name without the # sign. A tag also covers its children: a lists the notes that hold a or a/b. "+
-			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are ignored, and letters of any language are allowed. "+
-			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
-			"The response has tag, notes (the vault-relative paths; pass one to get_note), count (paths returned), total (all notes that hold the tag), truncated and messages (anything cut, ignored or out of date, in plain words). "+
-			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more notes exist. "+
-			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags.",
-		reqStrParam("tag", "Tag name without the # sign, for example project/api. Letters, digits, _, - and / only. Case matters.").maxLen(tagArgMaxBytes),
-		limitParam(notesByTagDefault, notesByTagMax), cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
-		cur, err := a.Cursor()
-		if err != nil {
-			return errorResult(err.Error())
-		}
-		page, err := v.NotesByTagPage(a.Str("tag"), cur.After, cur.Off, a.Int("limit"))
-		if err != nil {
-			return toolError(v, err)
-		}
-		n := a.Notes()
-		var c clipper
-		paths, tooLong := pathStrings(&c, page.Paths)
-		c.longPath = 0 // reported below in words that fit a list of strings
-		c.addNotes(&n)
-		noteLongPaths(&n, tooLong)
-		paths, dropped := fitItems(paths, tagBodyBudget, nil)
-		end := page.Start + len(paths)
-		more := end < page.Total
-		if dropped > 0 {
-			n.Addf("%d paths were left out to keep the response under the size limit. The next page starts with them.", dropped)
-		}
-		next := ""
-		if more {
-			next = a.NextCursor(&n, cursor{Off: end, After: cursorKey(page.Paths[len(paths)-1]), Total: page.Total, Gen: page.Generation})
-			if next != "" {
-				n.Add("Pass next_cursor as cursor, with the same other arguments, to get the next notes.")
-			}
-		}
-		noteKeysetChanged(&n, cur, page.Total, page.Generation)
-		if page.Total == 0 {
-			n.Addf("No note holds the tag %s. Case matters (A and a are different tags). Call list_all_tags to see the tags that exist.", display(page.Tag))
-		}
-		if page.PartialDocs > 0 {
-			n.Addf(partialIndexMoreNotes, page.PartialDocs)
-		}
-		return jsonResult(notesByTagResult{
-			Tag: page.Tag, Notes: paths, Count: len(paths), Total: page.Total,
-			Truncated: more, NextCursor: next, Messages: n,
-		})
 	})
 }
 
@@ -275,8 +204,8 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 		"Rename a tag in every note of the vault: inline #tags in the text and the frontmatter tags and tag fields. "+
 			"A tag also covers its children: renaming a to b also renames a/x to b/x. "+
 			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are not changed, and #ab is not a. "+
-			"Both names are checked first and nothing is changed when one is invalid (spaces, symbols, empty, or old_tag equal to new_tag). "+
-			"There is no dry run: to preview, call get_notes_by_tag with old_tag, which lists the notes this tool changes (a note with more than 128 distinct tags may be missing from that list, because the index keeps at most 128 per note). "+
+			"Both names are checked first and nothing is changed when one is invalid (spaces, symbols, empty, only digits, or old_tag equal to new_tag). "+
+			"There is no dry run: to preview, call list_vault_files with tags set to old_tag, which lists the notes this tool changes (a note with more than 128 distinct tags may be missing from that list, because the index keeps at most 128 per note). "+
 			"Every note is processed. A note that cannot be written is listed in failed_files and the others still change; there is no rollback. "+
 			"A note whose frontmatter cannot be read is listed in failed_files with the error starting 'frontmatter skipped', while the tags in its text are renamed. "+
 			"Returns old_tag, new_tag, notes_updated (the exact number of notes rewritten), failed_total, frontmatter_skipped_total, failed_files and renamed_files (each lists at most 100 entries sorted by path; failed_files comes first) with failed_truncated and renamed_truncated, and notes (it says how many entries were left out). "+
@@ -284,11 +213,11 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 			"The counts are exact even when a list is cut. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
 		reqStrParam("old_tag", "Current tag name without the # sign. Case matters. A leading # is dropped.").maxLen(tagArgMaxBytes),
-		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only. A leading # is dropped.").maxLen(tagArgMaxBytes),
-	).readOnlyMode(roSkip).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only, and at least one character that is not a digit. A leading # is dropped.").maxLen(tagArgMaxBytes),
+	).readOnlyMode(roSkip).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {
-			return errorResult(scrubRoot("failed to rename tag: "+err.Error(), v.Root()))
+			return errorResult(scrubRoot(err.Error(), v.Root()))
 		}
 		n := a.Notes()
 		out := renameReportOf(a.Str("old_tag"), a.Str("new_tag"), res, &n)
@@ -362,7 +291,7 @@ func renameReportOf(oldTag, newTag string, res vault.RenameResult, n *Notes) ren
 		n.Addf("%d of the %d failed notes are not listed in failed_files (only the first %d are, as many as fit the response size limit). failed_total is exact.", failedOmitted, len(failed), len(failedKept))
 	}
 	if renamedOmitted > 0 {
-		n.Addf("%d of the %d renamed notes are not listed in renamed_files (only the first %d are, as many as fit the response size limit). notes_updated is exact. To see them all, list get_notes_by_tag for new_tag.", renamedOmitted, len(renamed), len(renamedKept))
+		n.Addf("%d of the %d renamed notes are not listed in renamed_files (only the first %d are, as many as fit the response size limit). notes_updated is exact. To see them all, call list_vault_files with tags set to new_tag.", renamedOmitted, len(renamed), len(renamedKept))
 	}
 	return renameTagResult{
 		OldTag: oldTag, NewTag: newTag, NotesUpdated: len(renamed), FailedTotal: len(failed), FrontmatterSkippedTotal: skipped,
@@ -389,14 +318,14 @@ func registerListCanvases(s *server.MCPServer, v *vault.Vault) {
 			"The response has canvases (vault-relative paths; pass one to get_canvas), count (paths returned), total (all canvas files), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more canvases exist.",
 		limitParam(canvasesDefaultLimit, canvasesMaxLimit), cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
 		}
 		all, err := v.ListCanvases()
 		if err != nil {
-			return toolError(v, fmt.Errorf("failed to list canvases: %w", err))
+			return toolError(v, err)
 		}
 		sort.Strings(all)
 		start := cur.Off
@@ -518,14 +447,14 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("path", "Vault-relative path of the .canvas file, from list_canvases."),
 		intParam("limit", "Most nodes to return in this call.", canvasNodesDefault, 1, canvasNodesMax),
 		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor() // checked first: a cursor for other arguments is refused before anything is read
 		if err != nil {
 			return errorResult(err.Error())
 		}
 		canvas, err := v.ReadCanvas(a.Str("path"))
 		if err != nil {
-			return toolError(v, fmt.Errorf("failed to read canvas: %w", err))
+			return toolError(v, err)
 		}
 		n := a.Notes()
 		total := len(canvas.Nodes)

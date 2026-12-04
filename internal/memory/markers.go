@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // The markers of the generated lessons block. They sit on lines of their own.

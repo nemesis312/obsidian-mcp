@@ -1,7 +1,10 @@
 package index
 
 import (
+	"math/bits"
 	"sort"
+
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
 )
 
 // Bounds of the traversals. A zero or negative option takes the default; a
@@ -239,6 +242,12 @@ type Neighbor struct {
 	Relations []string
 	// Forward is true when Via links to this node (a link out of Via).
 	Forward bool
+	// LinkKinds is the syntax of the links between Via and this node that the
+	// direction and relation filter allow (a set: wikilink, embed, markdown).
+	// Ambiguous is true when any of those links was resolved by the tie-break
+	// between several notes of one name.
+	LinkKinds KindSet
+	Ambiguous bool
 }
 
 // NeighborResult is the answer of Neighbors.
@@ -292,6 +301,8 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					if n.Via == p { // another edge to the same node from the same parent
 						n.Relations = appendUnique(n.Relations, name)
 						n.Forward = n.Forward || forward
+						n.LinkKinds |= ed.Kinds
+						n.Ambiguous = n.Ambiguous || ed.Ambiguous
 					}
 					return true
 				}
@@ -299,7 +310,8 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					res.VisitCapped = true // keep scanning this parent only to complete the relations
 					return true
 				}
-				n := &Neighbor{Path: other, Kind: kind, Depth: d, Via: p, Relations: []string{name}, Forward: forward}
+				n := &Neighbor{Path: other, Kind: kind, Depth: d, Via: p, Relations: []string{name}, Forward: forward,
+					LinkKinds: ed.Kinds, Ambiguous: ed.Ambiguous}
 				level[k] = n
 				order = append(order, n)
 				return true
@@ -326,6 +338,173 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 	}
 	res.ScanCapped = sc.capped
 	res.Scanned = sc.scanned
+	return res
+}
+
+// KindSet is a set of link kinds, as bits, so a neighbor carries it without an
+// allocation.
+type KindSet uint8
+
+func kindSet(k links.Kind) KindSet { return 1 << uint(k) }
+
+func (s *KindSet) add(k links.Kind) { *s |= kindSet(k) }
+
+// Len is how many kinds the set holds.
+func (s KindSet) Len() int { return bits.OnesCount8(uint8(s)) }
+
+// Kinds returns the kinds of the set, in value order (wikilink, embed,
+// markdown).
+func (s KindSet) Kinds() []links.Kind {
+	var out []links.Kind
+	for k := links.KindWikilink; k <= links.KindMarkdown; k++ {
+		if s&kindSet(k) != 0 {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// NeighborKey is the sort key of a depth-1 neighbor: its path, then its kind.
+type NeighborKey struct {
+	Path string
+	Kind NodeKind
+}
+
+// Less reports whether k sorts before o.
+func (k NeighborKey) Less(o NeighborKey) bool {
+	if k.Path != o.Path {
+		return k.Path < o.Path
+	}
+	return k.Kind < o.Kind
+}
+
+// Depth1Options configures NeighborsDepth1.
+type Depth1Options struct {
+	Direction Direction
+	Relation  Relation
+	// After, when HasAfter is set, is the key of the last neighbor served: the
+	// page starts with the first neighbor that sorts after it. Skip is used
+	// only without After: how many neighbors, from the start, the page leaves
+	// out (a position, for a cursor whose key was too long to carry).
+	After    NeighborKey
+	HasAfter bool
+	Skip     int
+	// Limit is how many neighbors the page holds (at least 1).
+	Limit int
+}
+
+// Depth1Result is a page of the direct neighbors of a note.
+type Depth1Result struct {
+	// Items are in key order (path, then kind); Depth is 1 and Via is the note.
+	Items []Neighbor
+	// Total is the exact number of direct neighbors, whatever the page holds.
+	Total int
+	// Start is the position, in key order, of the first item (the number of
+	// neighbors that sort before it).
+	Start int
+}
+
+// NeighborsDepth1 lists the direct neighbors of a note in key order, one page
+// at a time. Unlike Neighbors it has no visit limit and no edge-scan budget:
+// the list is complete however many links the note has, and a page resumes
+// from the key of the last neighbor served, so it neither repeats nor skips a
+// neighbor when notes change between pages.
+//
+// The work of a call does not depend on the page: it merges the note's links
+// out (a sorted copy, at most MaxNoteRefs) with its links in (already sorted
+// by source, read in place, never copied) in one pass over both, which counts
+// the total and builds only the page's items. A hub with 20,000 backlinks costs
+// 20,000 key comparisons and one page of allocations. It does not refresh; an
+// unknown note gives an empty result.
+func (ix *Index) NeighborsDepth1(path string, o Depth1Options) Depth1Result {
+	limit := max(o.Limit, 1)
+	ix.mu.RLock()
+	defer ix.mu.RUnlock()
+	var res Depth1Result
+	start, err := ix.noteLocked(path)
+	if err != nil {
+		return res
+	}
+	p := start.Path
+
+	var out, in []Edge
+	if o.Direction != DirIn {
+		for _, ed := range start.Out {
+			if (ed.ToKind == NodeNote && ed.To != p || ed.ToKind != NodeNote) && o.Relation.ok(ed.Rel) {
+				out = append(out, ed)
+			}
+		}
+		sort.SliceStable(out, func(i, j int) bool {
+			return NeighborKey{out[i].To, out[i].ToKind}.Less(NeighborKey{out[j].To, out[j].ToKind})
+		})
+	}
+	if o.Direction != DirOut {
+		in = ix.in[p]
+	}
+	i, j := 0, 0
+	skipIn := func() {
+		for j < len(in) && (in[j].From == p || !o.Relation.ok(in[j].Rel)) {
+			j++
+		}
+	}
+	for {
+		skipIn()
+		haveO, haveI := i < len(out), j < len(in)
+		if !haveO && !haveI {
+			break
+		}
+		var key NeighborKey
+		switch {
+		case haveO && haveI:
+			ko, ki := NeighborKey{out[i].To, out[i].ToKind}, NeighborKey{in[j].From, NodeNote}
+			key = ko
+			if ki.Less(ko) {
+				key = ki
+			}
+		case haveO:
+			key = NeighborKey{out[i].To, out[i].ToKind}
+		default:
+			key = NeighborKey{in[j].From, NodeNote}
+		}
+		rank := res.Total
+		res.Total++
+		take := len(res.Items) < limit && (o.HasAfter && o.After.Less(key) || !o.HasAfter && rank >= o.Skip)
+		var n *Neighbor
+		if take {
+			n = &Neighbor{Path: key.Path, Kind: key.Kind, Depth: 1, Via: p}
+			if len(res.Items) == 0 {
+				res.Start = rank
+			}
+		}
+		add := func(ed *Edge, forward bool) {
+			if n == nil {
+				return
+			}
+			n.Relations = appendUnique(n.Relations, relName(ed.Rel))
+			n.LinkKinds |= ed.Kinds
+			n.Ambiguous = n.Ambiguous || ed.Ambiguous
+			n.Forward = n.Forward || forward
+		}
+		for i < len(out) && (NeighborKey{out[i].To, out[i].ToKind}) == key {
+			add(&out[i], true)
+			i++
+		}
+		for {
+			skipIn()
+			if j >= len(in) || key.Kind != NodeNote || in[j].From != key.Path {
+				break
+			}
+			add(&in[j], false)
+			j++
+		}
+		if n != nil {
+			sort.Strings(n.Relations)
+			res.Items = append(res.Items, *n)
+		}
+	}
+	if len(res.Items) == 0 {
+		res.Start = res.Total // the page starts past the end
+	}
 	return res
 }
 

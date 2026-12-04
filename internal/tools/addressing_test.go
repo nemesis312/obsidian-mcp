@@ -7,6 +7,11 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/mark3labs/mcp-go/server"
+
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 var versionRE = regexp.MustCompile(`^sha256:[0-9a-f]{16}$`)
@@ -44,11 +49,11 @@ func TestGetNoteVersioned(t *testing.T) {
 	}
 }
 
-func TestPatchNoteWithoutVersionRefused(t *testing.T) {
+func TestReplaceNoteWithoutVersionRefused(t *testing.T) {
 	e := newEnv(t)
 	e.write("n.md", "old")
 
-	out, isErr := e.call("patch_note", map[string]any{"path": "n.md", "content": "new"})
+	out, isErr := e.call("replace_note", map[string]any{"path": "n.md", "content": "new"})
 	if !isErr || !strings.Contains(out, "expected_version is required") {
 		t.Fatalf("no version: isErr=%v out=%q", isErr, out)
 	}
@@ -56,7 +61,7 @@ func TestPatchNoteWithoutVersionRefused(t *testing.T) {
 		t.Error("file changed")
 	}
 
-	out, isErr = e.call("patch_note", map[string]any{"path": "n.md", "content": "new", "expected_version": "sha256:0123456789abcdef"})
+	out, isErr = e.call("replace_note", map[string]any{"path": "n.md", "content": "new", "expected_version": "sha256:0123456789abcdef"})
 	if !isErr || !strings.Contains(out, "version conflict:") || !strings.Contains(out, "current version: sha256:") {
 		t.Fatalf("stale: isErr=%v out=%q", isErr, out)
 	}
@@ -64,7 +69,7 @@ func TestPatchNoteWithoutVersionRefused(t *testing.T) {
 		t.Error("file changed")
 	}
 
-	out, isErr = e.call("patch_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")})
+	out, isErr = e.call("replace_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")})
 	if isErr {
 		t.Fatal(out)
 	}
@@ -135,7 +140,7 @@ func TestNoteToolsByName(t *testing.T) {
 	e.write("sub/Deep Note.md", "---\ntitle: D\n---\nhello")
 	e.write("Other.md", "see [[Deep Note]] and Deep Note")
 
-	for _, tool := range []string{"get_note", "get_note_metadata", "get_frontmatter", "append_to_note", "get_backlinks", "get_outgoing_links", "get_linked_mentions"} {
+	for _, tool := range []string{"get_note", "get_note_metadata", "get_frontmatter", "append_to_note", "get_neighbors", "get_linked_mentions"} {
 		args := map[string]any{"path": "Deep Note"}
 		if tool == "append_to_note" {
 			args["content"] = "more"
@@ -166,9 +171,8 @@ func TestNoteToolsAmbiguousAndDidYouMean(t *testing.T) {
 	e.write("sub/Deep Note.md", "x")
 
 	prefix := map[string]string{
-		"get_note": "failed to read note: ", "get_note_metadata": "failed to get metadata: ",
-		"get_frontmatter": "failed to get frontmatter: ", "append_to_note": "failed to append: ",
-		"get_backlinks": "", "get_outgoing_links": "", "get_linked_mentions": "failed to get mentions: ",
+		"get_note": "", "get_note_metadata": "", "get_frontmatter": "", "append_to_note": "",
+		"get_neighbors": "", "get_linked_mentions": "",
 	}
 	for tool, pre := range prefix {
 		for arg, want := range map[string]string{
@@ -201,7 +205,7 @@ func TestAbsoluteArgsRefused(t *testing.T) {
 
 func TestDescriptionsMentionVersion(t *testing.T) {
 	e := newEnv(t)
-	for _, name := range []string{"patch_note", "delete_note"} {
+	for _, name := range []string{"replace_note", "delete_note"} {
 		tool := e.s.GetTool(name).Tool
 		if !strings.Contains(tool.Description, "expected_version") {
 			t.Errorf("%s description lacks expected_version: %q", name, tool.Description)
@@ -248,7 +252,7 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 	}
 
 	for _, arg := range []string{"Notes/Alpha.md", "notes/alpha.md"} {
-		for _, tool := range []string{"get_outgoing_links", "get_backlinks", "get_linked_mentions"} {
+		for _, tool := range []string{"get_neighbors", "get_linked_mentions"} {
 			out, isErr := e.call(tool, map[string]any{"path": arg})
 			if isErr {
 				t.Fatalf("%s(%s): %s", tool, arg, out)
@@ -258,12 +262,182 @@ func TestGraphToolsLabelAddressedNote(t *testing.T) {
 			}
 		}
 	}
-	out, _ := e.call("get_outgoing_links", map[string]any{"path": "notes/alpha.md"})
-	if !strings.Contains(out, `"count":0`) {
+	out, _ := e.call("get_neighbors", map[string]any{"path": "notes/alpha.md", "direction": "out"})
+	if !strings.Contains(out, `"total":0`) {
 		t.Errorf("notes/alpha.md has no links, got %s", out)
 	}
-	out, _ = e.call("get_outgoing_links", map[string]any{"path": "Notes/Alpha.md"})
-	if !strings.Contains(out, `"count":1`) {
+	out, _ = e.call("get_neighbors", map[string]any{"path": "Notes/Alpha.md", "direction": "out"})
+	if !strings.Contains(out, `"total":1`) {
 		t.Errorf("Notes/Alpha.md has one link, got %s", out)
+	}
+}
+
+// resultNotes returns the "notes" array of a JSON result.
+func resultNotes(t *testing.T, out string) []string {
+	t.Helper()
+	var r struct {
+		Notes []string `json:"notes"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("unmarshal %q: %v", out, err)
+	}
+	return r.Notes
+}
+
+func hasFragmentNote(notes []string) bool {
+	for _, n := range notes {
+		if strings.Contains(n, "from # on was ignored") {
+			return true
+		}
+	}
+	return false
+}
+
+// A link-style "Note#Heading" or "Note#^block" as path addresses the note
+// by the name before the "#", and the notes say the fragment was ignored.
+func TestAddressFragmentStripped(t *testing.T) {
+	e := newEnv(t)
+	e.write("proj/Plan.md", "# Plan\n\n## Risks\n\nold [[Other]]\n")
+	e.write("Other.md", "see [[Plan]]\n")
+
+	for _, arg := range []string{"Plan#Risks", "proj/Plan#^abc", "Plan#", "proj/Plan.md#Risks"} {
+		out, isErr := e.call("get_note", map[string]any{"path": arg})
+		if isErr {
+			t.Fatalf("get_note(%q): %s", arg, out)
+		}
+		if r := decodeNote(t, out); r.Path != "proj/Plan.md" {
+			t.Errorf("get_note(%q) path = %q", arg, r.Path)
+		}
+		if !hasFragmentNote(resultNotes(t, out)) {
+			t.Errorf("get_note(%q): no fragment note in %s", arg, out)
+		}
+	}
+
+	out, isErr := e.call("get_neighbors", map[string]any{"path": "Plan#Risks", "direction": "out"})
+	if isErr || !strings.Contains(out, "Other.md") || !hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("get_neighbors with a fragment: isErr=%v %s", isErr, out)
+	}
+
+	// A write is versioned to take the fragment.
+	ver := func() string {
+		o, _ := e.call("get_note", map[string]any{"path": "proj/Plan"})
+		return decodeNote(t, o).Version
+	}
+	out, isErr = e.call("append_to_note", map[string]any{"path": "Plan#Risks", "content": "\nadded\n", "expected_version": ver()})
+	if isErr || !strings.Contains(e.read("proj/Plan.md"), "added") || !hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("append_to_note with a fragment: isErr=%v %s", isErr, out)
+	}
+
+	out, isErr = e.call("edit_section", map[string]any{"path": "Plan#Risks", "heading": "Risks", "mode": "append", "content": "more\n", "expected_version": ver()})
+	if isErr || !strings.Contains(e.read("proj/Plan.md"), "more") || !hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("edit_section with a fragment: isErr=%v %s", isErr, out)
+	}
+
+	out, isErr = e.call("edit_section", map[string]any{"path": "Plan#Risks", "heading": "Risks", "mode": "replace", "content": "swapped\n", "expected_version": ver()})
+	if isErr || !strings.Contains(e.read("proj/Plan.md"), "swapped") || !hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("edit_section replace with a fragment: isErr=%v %s", isErr, out)
+	}
+
+	// Without a fragment there is no such note.
+	out, _ = e.call("get_note", map[string]any{"path": "Plan"})
+	if hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("a path without # got a fragment note: %s", out)
+	}
+	// A fragment on a name that matches nothing stays "not found", fragment included.
+	out, isErr = e.call("get_note", map[string]any{"path": "Missing#Risks"})
+	if !isErr || !strings.Contains(out, "note not found: Missing#Risks") {
+		t.Errorf("get_note(Missing#Risks) = %v %q", isErr, out)
+	}
+}
+
+// A note whose real name has a "#" is found as written, without a note.
+func TestAddressFragmentExactWins(t *testing.T) {
+	e := newEnv(t)
+	e.write("C#.md", "csharp")
+	e.write("C.md", "plain c")
+	out, isErr := e.call("get_note", map[string]any{"path": "C#"})
+	if isErr {
+		t.Fatal(out)
+	}
+	if r := decodeNote(t, out); r.Path != "C#.md" || r.Content != "csharp" {
+		t.Errorf("get_note(C#) = %+v", r)
+	}
+	if hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("an exact match got a fragment note: %s", out)
+	}
+}
+
+// The fragment never reaches what the name before it could not.
+func TestAddressFragmentNoBypass(t *testing.T) {
+	dir := t.TempDir()
+	v, err := vault.New(dir, vault.WithReadOnlyFolders([]string{"raw"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := server.NewMCPServer("test", "0", tools.ServerOptions()...)
+	tools.RegisterAll(s, v)
+	e := &env{t: t, s: s, root: v.Root()}
+	e.write("raw/a.md", "# A\n")
+	e.write("x.md", "x")
+	e.write(".obsidian/x.md", "secret")
+
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"get_note", map[string]any{"path": ".obsidian/x#y"}},
+		{"get_note", map[string]any{"path": "../x#y"}},
+		{"get_note", map[string]any{"path": filepath.Join(v.Root(), "x.md") + "#y"}},
+		{"append_to_note", map[string]any{"path": ".obsidian/x#y", "content": "z"}},
+		{"append_to_note", map[string]any{"path": "raw/a#b", "content": "z"}},
+		{"edit_section", map[string]any{"path": "raw/a#b", "heading": "A", "mode": "append", "content": "z"}},
+	} {
+		out, isErr := e.call(c.tool, c.args)
+		if !isErr {
+			t.Errorf("%s(%v) succeeded: %s", c.tool, c.args["path"], out)
+		}
+		if strings.Contains(out, v.Root()) || strings.Contains(out, dir) {
+			t.Errorf("%s(%v) leaks a path: %s", c.tool, c.args["path"], out)
+		}
+	}
+	if got := e.read("raw/a.md"); got != "# A\n" {
+		t.Errorf("a read-only note changed: %q", got)
+	}
+	if got := e.read(".obsidian/x.md"); got != "secret" {
+		t.Errorf("a protected note changed: %q", got)
+	}
+}
+
+// An unversioned write never takes the fragment: "proj#2024/plan" must not
+// append to proj.md. The refusal names proj.md; the same call with that path
+// works, and carries no fragment note.
+func TestAddressFragmentUnversionedWriteRefused(t *testing.T) {
+	e := newEnv(t)
+	e.write("proj.md", "# Proj\n\n## Risks\n")
+	const before = "# Proj\n\n## Risks\n"
+	for _, c := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"append_to_note", map[string]any{"path": "proj#2024/plan", "content": "x"}},
+		{"append_to_note", map[string]any{"path": "proj#Risks", "content": "x"}},
+		{"update_frontmatter", map[string]any{"path": "proj#Risks", "updates": map[string]any{"a": "b"}}},
+		{"edit_section", map[string]any{"path": "proj#Risks", "heading": "Risks", "mode": "append", "content": "x"}},
+		{"move_note", map[string]any{"path": "proj#Risks", "new_path": "moved"}},
+	} {
+		out, isErr := e.call(c.tool, c.args)
+		if !isErr || !strings.Contains(out, `"proj.md"`) || !strings.Contains(out, "expected_version") {
+			t.Errorf("%s(%v): isErr=%v %s; want a refusal naming proj.md", c.tool, c.args["path"], isErr, out)
+		}
+		if strings.Contains(out, "was ignored") {
+			t.Errorf("%s(%v) claims the fragment was ignored: %s", c.tool, c.args["path"], out)
+		}
+	}
+	if got := e.read("proj.md"); got != before {
+		t.Errorf("proj.md changed: %q", got)
+	}
+	out, isErr := e.call("append_to_note", map[string]any{"path": "proj", "content": "x"})
+	if isErr || hasFragmentNote(resultNotes(t, out)) {
+		t.Errorf("append_to_note(proj): isErr=%v %s", isErr, out)
 	}
 }

@@ -179,12 +179,12 @@ func TestReadmeExamplesParseAgainstSchemas(t *testing.T) {
 // toolVerbs are the first words of every tool name. A name in code or bold type
 // that starts with one of them is a tool name, so it must be registered.
 var toolVerbs = []string{
-	"get", "list", "search", "save", "create", "append", "patch", "update", "delete", "edit",
+	"get", "list", "search", "save", "create", "append", "replace", "update", "delete", "edit",
 	"move", "rename", "find", "query", "materialize",
 }
 
 // notTools are names that start with a tool verb but are values of a result.
-var notTools = map[string]bool{"search_limit_reached": true}
+var notTools = map[string]bool{"search_limit_reached": true, "replace_body": true}
 
 var (
 	codeName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")
@@ -193,7 +193,9 @@ var (
 
 func TestReadmeToolNamesAreRegistered(t *testing.T) {
 	e := newEnv(t)
-	text := readReadme(t)
+	// The migration section names removed tools on purpose; the table test
+	// checks it against the migration table.
+	_, text := splitMigration(readReadme(t))
 	registered := map[string]bool{}
 	for _, n := range registeredToolNames(e) {
 		registered[n] = true
@@ -234,7 +236,7 @@ func TestReadmeToolNamesAreRegistered(t *testing.T) {
 
 	// The tool count in the README is the number of registered tools.
 	want := fmt.Sprintf("**%d MCP Tools**", len(registered))
-	if !strings.Contains(text, want) {
+	if !strings.Contains(readReadme(t), want) {
 		t.Errorf("the README does not say %q", want)
 	}
 }
@@ -243,7 +245,7 @@ func TestReadmeToolNamesAreRegistered(t *testing.T) {
 func TestReadmeFlagsAreDocumented(t *testing.T) {
 	text := readReadme(t)
 	install := readRepoText(t, "INSTALLATION.md")
-	for _, flag := range []string{"--readonly-folders", "--memory-root", "OBSIDIAN_READONLY_FOLDERS", "OBSIDIAN_MEMORY_ROOT"} {
+	for _, flag := range []string{"--readonly-folders", "--memory-root", "--check-update", "OBSIDIAN_READONLY_FOLDERS", "OBSIDIAN_MEMORY_ROOT", "OBSIDIAN_MCP_NO_UPDATE_CHECK"} {
 		if !strings.Contains(text, flag) {
 			t.Errorf("README.md does not mention %s", flag)
 		}

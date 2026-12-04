@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 )
 
 func init() {

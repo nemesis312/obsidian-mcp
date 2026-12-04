@@ -3,7 +3,7 @@ package index_test
 import (
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // sc normalizes f or fails the test.

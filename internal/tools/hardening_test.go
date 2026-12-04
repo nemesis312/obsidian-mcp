@@ -12,8 +12,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // One note with huge tags must not stop a search from returning results or make
@@ -36,7 +36,7 @@ func TestSearchNotesHugeTagsMakesProgress(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &out); err != nil {
 			t.Fatal(err)
 		}
-		if out.Returned == 0 {
+		if out.Count == 0 {
 			t.Fatalf("page %d returned no results although total is %d: %s", page, out.Total, text[:200])
 		}
 		for _, r := range out.Results {
@@ -170,12 +170,12 @@ func TestErrorsCarryArgumentNotes(t *testing.T) {
 // a hint takes its place.)
 func TestGuardNamesToolAndHint(t *testing.T) {
 	e := newEnv(t)
-	tools.AddToolForTest(e.s, "get_backlinks", func() string { return strings.Repeat("word ", 40000) }) // 200 KB
-	text, isErr := e.call("get_backlinks", map[string]any{})
+	tools.AddToolForTest(e.s, "get_neighbors", func() string { return strings.Repeat("word ", 40000) }) // 200 KB
+	text, isErr := e.call("get_neighbors", map[string]any{})
 	if !isErr {
 		t.Fatal("a 200 KB result must be refused by the guard")
 	}
-	for _, want := range []string{"The response of get_backlinks would be", "has no parameter that limits", "search_notes"} {
+	for _, want := range []string{"The response of get_neighbors would be", "has no parameter that limits", "search_notes"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("%q does not contain %q", text, want)
 		}

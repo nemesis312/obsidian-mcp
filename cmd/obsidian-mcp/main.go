@@ -1,15 +1,19 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"runtime/debug"
 	"strings"
+	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/update"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/server"
 )
@@ -25,12 +29,19 @@ var (
 const (
 	envReadOnlyFolders = "OBSIDIAN_READONLY_FOLDERS"
 	envMemoryRoot      = "OBSIDIAN_MEMORY_ROOT"
+	// envNoUpdateCheck set to 1 stops get_server_version from making its
+	// one request. --check-update ignores it: a person asked.
+	envNoUpdateCheck = "OBSIDIAN_MCP_NO_UPDATE_CHECK"
 )
 
 // config is what the command line and the environment say.
 type config struct {
 	Vault       string
 	ShowVersion bool
+	// CheckUpdate asks for one request to the releases API, then exit.
+	CheckUpdate bool
+	// NoUpdateCheck is OBSIDIAN_MCP_NO_UPDATE_CHECK=1.
+	NoUpdateCheck bool
 	// ReadOnly are the read-only folders as vault.NormalizeReadOnly returns
 	// them (vault-relative, "/" separators, duplicates collapsed).
 	ReadOnly []string
@@ -51,6 +62,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	fs.SetOutput(io.Discard)
 	vaultFlag := fs.String("vault", "", "Path to Obsidian vault")
 	showVersion := fs.Bool("version", false, "Print version information and exit")
+	checkUpdateFlag := fs.Bool("check-update", false, "Print the version, ask GitHub for the latest release once, and exit (the only network request this program makes besides get_server_version check_latest)")
 	roFlag := fs.String("readonly-folders", "", "Comma-separated vault-relative folders no write tool may change (env "+envReadOnlyFolders+")")
 	memFlag := fs.String("memory-root", "", "Vault-relative folder that holds memories (env "+envMemoryRoot+")")
 	if err := fs.Parse(args); err != nil {
@@ -62,9 +74,13 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 
-	cfg := config{Vault: *vaultFlag, ShowVersion: *showVersion}
-	if cfg.ShowVersion {
-		return cfg, nil // --version never depends on the other settings
+	cfg := config{Vault: *vaultFlag, ShowVersion: *showVersion, CheckUpdate: *checkUpdateFlag}
+	switch strings.ToLower(strings.TrimSpace(getenv(envNoUpdateCheck))) {
+	case "1", "true", "yes":
+		cfg.NoUpdateCheck = true
+	}
+	if cfg.ShowVersion || cfg.CheckUpdate {
+		return cfg, nil // these never depend on the other settings
 	}
 	ro := *roFlag
 	if strings.TrimSpace(ro) == "" {
@@ -108,6 +124,39 @@ func startupLines(v *vault.Vault) []string {
 	return append(out, "obsidian-mcp: read-only folders: "+strings.Join(folders, ", "))
 }
 
+// versionLine is the line --version and --check-update print first.
+func versionLine(info update.Info) string {
+	return fmt.Sprintf("obsidian-mcp %s (commit %s, built %s)", info.Version, info.Commit, info.Date)
+}
+
+// checkTimeout bounds --check-update.
+const checkTimeout = 5 * time.Second
+
+// checkUpdate prints the version line and the latest-release line to w. It
+// always succeeds: an unknown latest release is a line, not an error.
+func checkUpdate(ctx context.Context, w io.Writer, info update.Info, check func(context.Context, update.Info) update.Report) {
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	rep := check(ctx, info)
+	fmt.Fprintln(w, versionLine(info))
+	switch {
+	case rep.Latest == "unknown":
+		fmt.Fprintf(w, "latest release: unknown (%s)\n", rep.Reason)
+	case rep.UpdateAvailable == nil:
+		fmt.Fprintf(w, "latest release: %s (%s), see %s\n", rep.Latest, rep.Reason, rep.ReleaseURL)
+	case *rep.UpdateAvailable:
+		fmt.Fprintf(w, "latest release: %s, update available: %s\n", rep.Latest, rep.ReleaseURL)
+	default:
+		fmt.Fprintf(w, "latest release: %s, up to date\n", rep.Latest)
+	}
+}
+
+// newMCPServer is the server with its name and canonical version. Every
+// tool sits behind the recovery and response-size guards of ServerOptions.
+func newMCPServer(info update.Info) *server.MCPServer {
+	return server.NewMCPServer("obsidian-mcp", info.Version, tools.ServerOptions()...)
+}
+
 func main() {
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
@@ -118,9 +167,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	// stdout is reserved for JSON-RPC; this is the only path allowed to print there.
+	info := update.Resolve(version, commit, date, debug.ReadBuildInfo)
+
+	// stdout is reserved for JSON-RPC; these are the only paths allowed to print there.
 	if cfg.ShowVersion {
-		fmt.Printf("obsidian-mcp %s (commit %s, built %s)\n", version, commit, date)
+		fmt.Println(versionLine(info))
+		return
+	}
+	if cfg.CheckUpdate {
+		checker := update.NewChecker()
+		checkUpdate(context.Background(), os.Stdout, info, func(ctx context.Context, cur update.Info) update.Report {
+			return update.Check(ctx, cur, checker)
+		})
 		return
 	}
 
@@ -147,7 +205,10 @@ func main() {
 	// 3. Create MCP server
 	// ServerOptions adds server.WithRecovery(): a panic in a handler is
 	// answered, not fatal. Every tool also sits behind the response-size guard.
-	s := server.NewMCPServer("obsidian-mcp", version, tools.ServerOptions()...)
+	s := newMCPServer(info)
+
+	tools.SetBuildInfo(info)
+	tools.DisableUpdateCheck(cfg.NoUpdateCheck)
 
 	// 4. Register every tool (the set of tools lives in the tools package)
 	tools.RegisterAll(s, v)

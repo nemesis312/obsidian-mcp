@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 const noteHead = "---\nid: my-api-jwt\ntitle: JWT\ntype: decision\nproject: my-api\nstatus: active\n---\n"

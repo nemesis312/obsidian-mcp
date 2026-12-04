@@ -26,7 +26,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // Key returns the matching key for s: NFC-normalized and lowercased.

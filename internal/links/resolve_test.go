@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
 )
 
 func newTestResolver() *links.Resolver {

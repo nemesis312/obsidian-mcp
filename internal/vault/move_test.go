@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
 )
 
 // copyLinkvault copies the index fixture vault into a temp dir, plus the
@@ -1204,5 +1204,33 @@ func TestMoveRewritesRelationLinks(t *testing.T) {
 		if !rels[r] {
 			t.Errorf("no edge with Rel %q after the move: %+v", r, edges)
 		}
+	}
+}
+
+// U+200D is not stripped anywhere but in the refusal checks: a note named
+// with an emoji ZWJ sequence stays creatable, readable and movable.
+func TestEmojiZWJNoteStillWorks(t *testing.T) {
+	v := newTestVault(t)
+	const name = "\U0001F468\u200D\U0001F469\u200D\U0001F467 family.md"
+	const dest = "moved/\U0001F468\u200D\U0001F469 kin.md"
+	if _, err := v.CreateNote(name, "# Family\n", nil); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if got, err := v.ReadNote(name); err != nil || !strings.Contains(got, "Family") {
+		t.Fatalf("ReadNote = %q, %v", got, err)
+	}
+	if got, err := v.AddressNote(name); err != nil || got != name {
+		t.Fatalf("AddressNote = %q, %v", got, err)
+	}
+	snap, err := v.ReadNoteVersioned(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := v.MoveNote(context.Background(), name, dest, snap.Version, false)
+	if err != nil {
+		t.Fatalf("MoveNote: %v", err)
+	}
+	if res.To != dest {
+		t.Errorf("moved to %q, want %q", res.To, dest)
 	}
 }

@@ -6,36 +6,24 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
-// Edges from the same note that differ only by relation are split across pages
-// without losing or repeating one.
-func TestBacklinksChainSplitsEdgesOfOneNote(t *testing.T) {
+// Edges from the same note that differ only by relation are one neighbor, and
+// the pages split a list of neighbors without losing or repeating one.
+func TestNeighborsDepth1ChainSplitsEdgesOfOneNote(t *testing.T) {
 	e := newEnv(t)
 	e.write("T.md", "target\n")
 	e.write("a.md", "[[T]]\n")
 	e.write("rel.md", "---\nrelations:\n  supersedes: \"[[T]]\"\n  extends: \"[[T]]\"\n---\nbody [[T]]\n")
 	e.write("z.md", "[[T]]\n")
-	v := oracleVault(t, e)
-	_, edges, _ := v.NoteBacklinks("T.md")
-	if len(edges) != 5 {
-		t.Fatalf("oracle: %d edges", len(edges))
-	}
-	var want []string
-	for _, ed := range edges {
-		want = append(want, ed.From+"|"+ed.Rel)
-	}
 	for _, limit := range []int{1, 2, 4} {
-		pages := e.chain("get_backlinks", map[string]any{"path": "T", "limit": limit}, 20)
+		items, _, _ := depth1All(t, e, map[string]any{"path": "T", "direction": "in", "limit": limit})
 		var got []string
-		for _, p := range pages {
-			for _, it := range p.items(t, "backlinks") {
-				rel, _ := it["relation"].(string)
-				got = append(got, it["from"].(string)+"|"+rel)
-			}
+		for _, it := range items {
+			got = append(got, it.Path+"|"+strings.Join(it.Relations, ","))
 		}
-		sameList(t, fmt.Sprintf("limit %d", limit), got, want)
+		sameList(t, fmt.Sprintf("limit %d", limit), got, []string{"a.md|links_to", "rel.md|extends,links_to,supersedes", "z.md|links_to"})
 	}
 }
 
@@ -84,10 +72,10 @@ func TestListToolsFitLongPathsWithoutLosingItems(t *testing.T) {
 		}
 		return pages
 	}
-	back := check("get_backlinks", map[string]any{"path": "T", "limit": 500}, "backlinks", "from", 220)
-	sameList(t, "backlinks", collect(t, back, "backlinks", "from"), sources)
-	out := check("get_outgoing_links", map[string]any{"path": "fan", "limit": 500}, "links", "to", 220)
-	sameList(t, "links", collect(t, out, "links", "to"), sources)
+	back := check("get_neighbors", map[string]any{"path": "T", "direction": "in", "limit": 200}, "neighbors", "path", 220)
+	sameList(t, "backlinks", collect(t, back, "neighbors", "path"), sources)
+	out := check("get_neighbors", map[string]any{"path": "fan", "direction": "out", "limit": 200}, "neighbors", "path", 220)
+	sameList(t, "links", collect(t, out, "neighbors", "path"), sources)
 	check("list_unresolved_links", map[string]any{"limit": 100}, "unresolved", "target", 120)
 
 	orph := e.chain("get_orphaned_notes", map[string]any{"limit": 500}, 50)

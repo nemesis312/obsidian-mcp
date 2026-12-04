@@ -7,9 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -49,24 +49,24 @@ type saveMemoryResponse struct {
 
 func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 	newWriteTool("save_memory",
-		"Save a memory as a note under the memory folder: a decision, a bug, a session summary, a lesson, a plain note, or a page of the LLM wiki (source, entity, concept, synthesis). "+
-			"project and title are required; the note's place and name come from them, so send neither a path nor a date. "+
-			"Identity: a memory is found by its id when you send one, otherwise by project and title: a title is unique within a project whatever the type, so saving a different type under an existing title is refused (give the page a distinct title or an id of its own). Saving again with the same identity updates the same note and never makes a copy, even when a second process saves at the same moment. "+
-			"A new note is created with the frontmatter project, type, status (a bug starts open, everything else active), tags, outcome, correction, relations and dates. "+
-			"An update is additive: content is appended as a dated entry under ## Updates, tags and relations are added to the existing ones, and every field you send replaces its old value (status, outcome, correction). Fields you leave out stay as they are. "+
-			"Sending content that repeats the latest entry reports unchanged and writes nothing, so a retry is safe. "+
-			"To remove or rewrite text, send replace_body true with the full new content and expected_version (the version from get_note or an earlier save_memory result); without expected_version it is refused with nothing changed. Changing the type or the project of an existing id is refused. "+
-			"content is at most 65,536 bytes (64 KiB), tags at most 20, and each of related, supersedes and derived_from at most 50 entries. "+
-			"related, supersedes and derived_from take the file name of a note or its vault path (memory/app/decision/old.md or old), not a title. related is written as links in a ## Related section of the body, and derived_from as a Derived from line; a name that matches no note is kept as written (a ghost link) and said in notes. A supersedes name that matches no note, or more than one, is reported in not_superseded. A target that belongs to another project is still marked, and a note in notes names its path and project. "+
-			"supersedes marks each target memory status superseded in the same call; the new note is written first, so repeating the call finishes a marking that was interrupted. "+
-			"Links in content are plain [[name]] links: never put them inside backticks or code fences, where they do not count as links. "+
-			"Returns success, action (created, updated or unchanged), id, path (pass it to get_note), link (the ready-to-paste wikilink to this note, for example [[acme-corp]]: use it, or the file name in path, to link to the note, never its title), version (pass it as expected_version to a later write), superseded (paths marked), not_superseded (each with path and reason) and notes. "+
-			"Unknown or misspelt parameters are refused with nothing changed. "+
-			"Before saving, find existing memories with search_memory; at the start of a task call get_session_context; to turn corrections into a lessons file call materialize_lessons.",
+		"Save a memory as a note under the memory folder: a decision, a bug, a session summary, a lesson, a note, or a wiki page (source, entity, concept, synthesis). "+
+			"project and title are required; they decide the note's place and name, so send no path or date. "+
+			"Identity: a memory is found by its id when you send one, otherwise by project and title (a title is unique within a project whatever the type: a different type under an existing title is refused). Saving again with the same identity updates the same note, never a copy, even under concurrent saves. "+
+			"A new note gets frontmatter with project, type, status (a bug starts open, else active), tags and dates. "+
+			"An update is additive: content is appended as a dated entry under ## Updates, tags and relations are added, every other field you send replaces its old value, and the rest stay. "+
+			"Content that repeats the latest entry writes nothing and reports unchanged, so a retry is safe. "+
+			"To remove or rewrite text, send replace_body true with the full new content and expected_version (from get_note or an earlier save_memory result); without it the call is refused. "+
+			"Limits: content 65,536 bytes (64 KiB), tags 20, related, supersedes and derived_from 50 each. "+
+			"related, supersedes and derived_from take a note's file name or vault path, not a title. related is written as links in a ## Related section, derived_from as a Derived from line; a name that matches no note is kept as written (a ghost link) and said in notes. A supersedes name that matches no note, or more than one, is reported in not_superseded. "+
+			"supersedes marks each target superseded in the same call; repeating the call finishes an interrupted marking. "+
+			linkRuleDesc+
+			"Returns success, action (created, updated or unchanged), id, path (pass it to get_note), link (the ready-to-paste wikilink, for example [[acme-corp]]: link with it or the file name in path, never by title), version (pass it as expected_version to a later write), superseded (paths marked), not_superseded (each with path and reason) and notes. "+
+			"Unknown or misspelt parameters are refused. "+
+			"Before saving, look for existing memories with search_memory; at the start of a task call get_session_context; to turn corrections into lessons call materialize_lessons.",
 		true,
 		reqStrParam("project", "Project the memory belongs to, for example billing-api. Required. Notes of one project share a folder."),
 		reqStrParam("title", "Short title of the memory. Required. With project it identifies the memory, so saving the same title again updates it. A title is unique within a project whatever the type."),
-		strParam("type", "Kind of memory: decision, session, bug, note, lesson, source, entity, concept or synthesis. Any other text is accepted and kept, with a note in the result. Required for a new memory."),
+		strParam("type", "Kind of memory: decision, session, bug, note, lesson, source, entity, concept or synthesis. Any other text is accepted and kept, with a note in the result. Required for a new memory, and also when updating an existing page that has no frontmatter id."),
 		strParam("content", "Text of the memory (Markdown). At most 65,536 bytes. On an update it is added as a dated entry; with replace_body it replaces the whole body.").rawText().maxLen(memory.MaxContentBytes),
 		strParam("id", "Stable identity of the memory, for example a ticket key. Optional: without it the identity is project and title. At most 128 bytes, no / or \\ characters."),
 		strParam("status", "Status of the memory, for example open, active, resolved. Default: open for a bug, active for anything else. Only a status you send changes an existing one."),
@@ -78,7 +78,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 		listParam("derived_from", "Notes this memory was derived from (a raw source, for example): file names or vault paths, not titles.", memory.MaxLinks),
 		boolParam("replace_body", "When true, content replaces the whole body instead of being added as an entry. Needs expected_version.", false),
 		versionParam(versionDesc+"Required with replace_body; optional otherwise, where a different version is refused with nothing changed."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		req := memory.Save{
 			Project: a.Str("project"), Title: a.Str("title"), Type: a.Str("type"), ID: a.Str("id"),
 			Status: a.Str("status"), Outcome: a.Str("outcome"), Correction: a.Str("correction"), Content: a.Str("content"),
@@ -157,12 +157,12 @@ func registerSearchMemory(s *server.MCPServer, v *vault.Vault) {
 			"Superseded and resolved memories are returned too, with their status, so filter by status to leave them out. "+
 			"Leave query and filters empty to list the newest memories. "+
 			"Each result has path (pass it to get_note), title, score, matched_in, snippet, snippet_from, tags, project, type, status and updated. "+
-			"The response has total (all matches), returned, truncated and notes. "+
+			"The response has query (the text searched), terms (the words it was split into), order (relevance, or date when there is no query), total (all matches), count (results in this response), limit, results, truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. A cursor of search_notes does not work here, nor the reverse. At most the first 1,000 matches can be paged to. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To see what matters at the start of a task, use get_session_context. To search all notes, use search_notes; to get the notes around a question and the notes they link to, use query_graph.",
 		searchParams()...,
-	).memoryScope().add(s, searchHandler(v, true))
+	).memoryScope().add(s, v, searchHandler(v, true))
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ func registerGetSessionContext(s *server.MCPServer, v *vault.Vault) {
 		strParam("project", "Project to describe, as used in save_memory. Leave empty to list the projects that have memories."),
 		intParam("max_tokens", "Token budget of the items, estimated as one token per 4 bytes of text.", vault.DefaultContextTokens, 1, vault.MaxContextTokens),
 		boolParam("include_closed", "When true, also list resolved bugs, superseded or resolved decisions and their notes. Default false.", false),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.SessionContext(ctx, vault.ContextRequest{
 			Project: a.Str("project"), MaxTokens: a.Int("max_tokens"), IncludeClosed: a.Bool("include_closed"),
 		})
@@ -285,7 +285,7 @@ func registerMaterializeLessons(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("project", "Project whose lessons to write, as used in save_memory. Required."),
 		intParam("max_lessons", "Most lessons the block lists.", vault.DefaultLessons, 1, index.MaxLessons),
 		boolParam("dry_run", "When true, show the action and the block and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MaterializeLessons(ctx, a.Str("project"), a.Int("max_lessons"), a.Bool("dry_run"))
 		if err != nil {
 			return toolError(v, err)

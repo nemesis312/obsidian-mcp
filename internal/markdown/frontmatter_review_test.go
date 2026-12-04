@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // Review findings for the surgical frontmatter edit, one test each.
@@ -262,7 +262,7 @@ func TestRefusalMessagesHaveTheirOwnCause(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "nothing was written") {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}
-			if strings.Contains(err.Error(), "patch_note") {
+			if strings.Contains(err.Error(), "replace_note") {
 				t.Errorf("the markdown package does not know the tools: %v", err)
 			}
 		})

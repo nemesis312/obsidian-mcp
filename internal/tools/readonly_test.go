@@ -14,8 +14,8 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 const roNoteText = "---\ntitle: A\ntags: [topic]\n---\n# A\n\n## Sec\n\nbody #topic [[b]]\n"
@@ -90,7 +90,7 @@ func readOnlyCases() map[string][]map[string]any {
 	return map[string][]map[string]any{
 		"create_note":        {{"path": "raw/new.md", "content": "x"}, {"path": "Raw/sub/new", "content": "x", "frontmatter": map[string]any{"k": "v"}}},
 		"append_to_note":     {{"path": "raw/a.md", "content": "x"}},
-		"patch_note":         {{"path": "raw/a.md", "content": "x", "expected_version": anyVersion}},
+		"replace_note":       {{"path": "raw/a.md", "content": "x", "expected_version": anyVersion}},
 		"update_frontmatter": {{"path": "raw/a.md", "updates": map[string]any{"title": "Z"}}},
 		"delete_note":        {{"path": "raw/a.md", "expected_version": anyVersion}},
 		"edit_section":       {{"path": "raw/a.md", "heading": "Sec", "mode": "append", "content": "x"}},

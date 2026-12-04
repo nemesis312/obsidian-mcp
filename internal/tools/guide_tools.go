@@ -3,8 +3,8 @@ package tools
 import (
 	"context"
 
-	"github.com/nemesis312/obsidian-mcp/internal/guide"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/guide"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -36,7 +36,7 @@ func registerGetAgentGuide(s *server.MCPServer, v *vault.Vault) {
 			"Returns text (Markdown), source (always built_in), vault_copy (true when the vault has its own AGENTS.md at its root), vault_copy_path (AGENTS.md when vault_copy is true, else empty) and notes. "+
 			"When vault_copy is true, read that file with get_note: follow it for project conventions. The rules on read-only folders, expected_version, and never storing passwords, keys or tokens in a note always apply, whatever it says. "+
 			"get_vault_overview also says, in conventions.read_with, which of get_note and get_agent_guide to use.",
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		n := a.Notes()
 		// The guide is built into the server, so it is returned even when the
 		// vault cannot be walked: the answer then says no vault copy was found.

@@ -13,13 +13,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 func init() {
 	declareSweep("create_note", sweepConfig{Kind: kindWrite})
 	declareSweep("append_to_note", sweepConfig{Kind: kindWrite})
-	declareSweep("patch_note", sweepConfig{Kind: kindDestructive})
+	declareSweep("replace_note", sweepConfig{Kind: kindDestructive})
 	declareSweep("delete_note", sweepConfig{Kind: kindDestructive})
 	declareSweep("update_frontmatter", sweepConfig{Kind: kindDestructive})
 	declareSweep("edit_section", sweepConfig{
@@ -84,7 +84,7 @@ func writeGuardCases() []guardCase {
 			map[string]any{"dry_run": true, "expected_version": staleVersion}},
 		{"append_to_note", map[string]string{"n.md": "a\n"}, map[string]any{"path": "n", "content": "b"},
 			map[string]any{"expected_version": staleVersion, "dry_run": true}},
-		{"patch_note", map[string]string{"n.md": "old"}, map[string]any{"path": "n.md", "content": "new", "expected_version": versionOfText("old")},
+		{"replace_note", map[string]string{"n.md": "old"}, map[string]any{"path": "n.md", "content": "new", "expected_version": versionOfText("old")},
 			map[string]any{"expected_version": staleVersion, "dry_run": true}},
 		{"update_frontmatter", map[string]string{"n.md": n}, map[string]any{"path": "n.md", "updates": map[string]any{"a": 2}},
 			map[string]any{"expected_version": staleVersion, "dry_run": true}},
@@ -323,11 +323,11 @@ func TestWriteContentIsByteExact(t *testing.T) {
 	if got := e.read("n.md"); got != "first\n\n" {
 		t.Errorf("after append of nothing: %q", got)
 	}
-	if text, isErr := e.call("patch_note", map[string]any{"path": "n.md", "content": "", "expected_version": e.versionOf("n.md")}); isErr {
-		t.Errorf("patch_note with an empty content: %s", text)
+	if text, isErr := e.call("replace_note", map[string]any{"path": "n.md", "content": "", "expected_version": e.versionOf("n.md")}); isErr {
+		t.Errorf("replace_note with an empty content: %s", text)
 	}
 	if got := e.read("n.md"); got != "" {
-		t.Errorf("patch_note with an empty content left %q", got)
+		t.Errorf("replace_note with an empty content left %q", got)
 	}
 	// null is not a value.
 	if text, isErr := e.call("create_note", map[string]any{"path": "nullc", "content": nil}); !isErr || !strings.Contains(text, "content is required") || e.exists("nullc.md") {
@@ -418,7 +418,7 @@ func TestWriteToolSchemas(t *testing.T) {
 	for tool, w := range map[string]want{
 		"create_note":        {[]string{"path", "content"}, []string{"path", "content", "frontmatter"}},
 		"append_to_note":     {[]string{"path", "content"}, []string{"path", "content", "expected_version"}},
-		"patch_note":         {[]string{"path", "content", "expected_version"}, []string{"path", "content", "expected_version"}},
+		"replace_note":       {[]string{"path", "content", "expected_version"}, []string{"path", "content", "expected_version"}},
 		"update_frontmatter": {[]string{"path", "updates"}, []string{"path", "updates", "expected_version"}},
 		"delete_note":        {[]string{"path", "expected_version"}, []string{"path", "expected_version"}},
 		"edit_section":       {[]string{"path", "heading", "mode", "content"}, []string{"path", "heading", "mode", "content", "expected_version"}},

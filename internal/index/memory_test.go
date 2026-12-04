@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 func metaOf(t *testing.T, ix *index.Index, p string) index.Meta {

@@ -13,8 +13,8 @@ import (
 
 	"golang.org/x/text/unicode/norm"
 
-	"github.com/nemesis312/obsidian-mcp/internal/memory"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // The adversarial cases of the phase 5 memory tools (plan, Task 13). The cases

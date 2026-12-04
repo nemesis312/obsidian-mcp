@@ -3,7 +3,7 @@ package index
 import (
 	"sort"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
 )
 
 // MaxUnresolvedSources is the most source notes an Unresolved entry lists.

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 func (e *env) sparse(rel, head string, size int64) {
@@ -136,7 +136,7 @@ func TestGetFrontmatterNamesTheLimitThatFailed(t *testing.T) {
 	e := newEnv(t)
 	e.write("lt.md", "---\nq: \""+strings.Repeat("<", 20000)+"\"\n---\n")
 	text, isErr := e.call("get_frontmatter", map[string]any{"path": "lt"})
-	if !isErr || !strings.Contains(text, "20,0") || !strings.Contains(text, "102,144") || strings.Contains(text, "90000") || strings.Contains(text, "102400") {
+	if !isErr || !strings.Contains(text, "20,0") || !strings.Contains(text, "bytes that fit") || strings.Contains(text, "90000") || strings.Contains(text, "102400") {
 		t.Errorf("message: %v %q", isErr, text)
 	}
 	e.write("big.md", "---\npad: "+strings.Repeat("a", 95000)+"\n---\n")
@@ -159,27 +159,14 @@ func TestReadToolTextsAreAccurate(t *testing.T) {
 	if p.Invalid != 1 || !containsNote(p.Notes, "1 byte of this part is not valid UTF-8") {
 		t.Errorf("one invalid byte: %+v", p.Notes)
 	}
-	for _, c := range []struct{ q, want string }{
-		{"C++", "single letter or digit"},
-		{"a", "single letter or digit"},
-		{"é", "single letter or digit"},
-		{"?!.,", "only symbols or punctuation"},
-		{"   ", "query is required"},
-	} {
-		text, isErr := e.call("search_vault", map[string]any{"query": c.q})
-		if !isErr || !strings.Contains(text, c.want) || strings.Contains(text, "so C++ finds nothing") {
-			t.Errorf("query %q: %v %q", c.q, isErr, text)
-		}
-	}
 	// Single CJK characters are words, as the description says.
 	e.write("cjk.md", "日 記")
-	o := e.obj("search_vault", map[string]any{"query": "日"})
-	if jint(t, o, "total") != 1 {
-		t.Errorf("日: %s", o["notes"])
+	if o := e.search(map[string]any{"query": "日", "match": "all"}); o.Total != 1 {
+		t.Errorf("日: %v", o.Notes)
 	}
-	d := e.s.GetTool("search_vault").Tool.Description
+	d := e.s.GetTool("search_notes").Tool.Description
 	if !strings.Contains(d, "Chinese or Japanese character") {
-		t.Errorf("search_vault description: %s", d)
+		t.Errorf("search_notes description: %s", d)
 	}
 	// Item 9: the description does not promise what invalid UTF-8 breaks.
 	g := e.s.GetTool("get_note").Tool.Description
@@ -193,7 +180,7 @@ func TestReadToolTextsAreAccurate(t *testing.T) {
 // Item 12: "more pages" is signalled by next_cursor, and the descriptions say so.
 func TestPagingRuleIsNextCursor(t *testing.T) {
 	e := newEnv(t)
-	for _, tool := range []string{"list_vault_files", "search_vault"} {
+	for _, tool := range []string{"list_vault_files", "search_notes"} {
 		d := e.s.GetTool(tool).Tool.Description
 		if !strings.Contains(d, "when next_cursor is present") || strings.Contains(d, "when truncated is true, call again") {
 			t.Errorf("%s description: %s", tool, d)

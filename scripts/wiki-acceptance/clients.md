@@ -123,9 +123,11 @@ Ensuring no other memory or knowledge tool is enabled:
   `~/.claude`) or use `--setting-sources project,local` as above. A user-level
   file that says "use the memory MCP" would bias the run.
 - To list the tool names the model sees, ask nothing: use `/mcp`. The server
-  registers 35 tools; the memory ones are `save_memory`, `search_memory`,
-  `get_session_context`, `materialize_lessons` and the wiki ones are
-  `get_agent_guide`, `list_stale_notes`, `list_uningested_sources`.
+  registers 32 tools; the memory ones are `save_memory`, `search_memory`,
+  `get_session_context`, `materialize_lessons`, the wiki ones are
+  `get_agent_guide`, `list_stale_notes`, `list_uningested_sources`, and
+  `get_server_version` reports the build. Write the count you see in the result
+  sheet.
 
 Exporting the transcript to `<work>/transcript.txt`:
 

@@ -17,9 +17,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 // FileStat is the stat data the index compares to detect changes.
@@ -57,10 +57,13 @@ const (
 
 // Edge is a resolved link from a note.
 type Edge struct {
-	From      string // note path
-	To        string // path for note/attachment; links.GhostKey(target) for ghost
-	ToKind    NodeKind
-	Kind      links.Kind
+	From   string // note path
+	To     string // path for note/attachment; links.GhostKey(target) for ghost
+	ToKind NodeKind
+	Kind   links.Kind // syntax of the first link of the pair
+	// Kinds holds the syntax of every link that this edge stands for, and
+	// Ambiguous is true when any of them was resolved by tie-break.
+	Kinds     KindSet
 	Ambiguous bool
 	Raw       string // first occurrence's Raw
 	// Rel is the relation name of a typed edge declared under the
@@ -909,7 +912,7 @@ func (ix *Index) resolveRef(from string, ref links.Ref, memo resolveMemo) memoVa
 func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 	out := []Edge{}
 	e.amb = nil
-	seen := map[edgeKey]bool{}
+	seen := map[edgeKey]int{}
 	var typed map[edgeKey]bool
 	for _, r := range e.refs {
 		if r.rel == "" {
@@ -935,12 +938,16 @@ func (ix *Index) resolve(e *entry, memo resolveMemo) []Edge {
 		if r.rel == "" && r.fmOnly && typed[edgeKey{v.toKind, v.to, ""}] {
 			continue
 		}
-		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: r.Kind, Ambiguous: v.ambiguous, Raw: r.Raw, Rel: r.rel}
+		edge := Edge{From: e.Path, To: v.to, ToKind: v.toKind, Kind: r.Kind, Kinds: kindSet(r.Kind), Ambiguous: v.ambiguous, Raw: r.Raw, Rel: r.rel}
 		k := edgeKey{edge.ToKind, edge.To, edge.Rel}
-		if seen[k] {
+		if i, ok := seen[k]; ok {
+			// Another link to the same target: the kept edge also stands for
+			// its syntax and its ambiguity.
+			out[i].Kinds.add(edge.Kind)
+			out[i].Ambiguous = out[i].Ambiguous || edge.Ambiguous
 			continue
 		}
-		seen[k] = true
+		seen[k] = len(out)
 		out = append(out, edge)
 	}
 	return out

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -74,7 +74,7 @@ func TestOverviewHintsMakePathsSafe(t *testing.T) {
 	if strings.ContainsAny(joined, "\n\x1b‮") || len(joined) > 1500 {
 		t.Errorf("unsafe or long hint text: %q", joined)
 	}
-	for _, tool := range []string{"query_graph", "get_neighbors", "list_unresolved_links", "get_orphaned_notes", "search_notes", "get_notes_by_tag"} {
+	for _, tool := range []string{"query_graph", "get_neighbors", "list_unresolved_links", "get_orphaned_notes", "search_notes", "list_vault_files"} {
 		if !strings.Contains(joined, tool) {
 			t.Errorf("with every tool registered the hints must name %s: %v", tool, hints)
 		}

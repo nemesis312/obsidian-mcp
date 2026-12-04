@@ -2,8 +2,8 @@ version: 2
 
 before:
   hooks:
-    - go mod tidy
-    - go test ./...
+    # -diff fails when go.mod or go.sum are not tidy; it never rewrites them.
+    - go mod tidy -diff
 
 builds:
   - id: obsidian-mcp
@@ -11,6 +11,9 @@ builds:
     main: ./cmd/obsidian-mcp
     env:
       - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
     goos:
       - linux
       - darwin
@@ -49,6 +52,8 @@ archives:
     files:
       - README.md
       - LICENSE
+      - src: internal/guide/agents_template.md
+        dst: AGENTS.template.md
 
 checksum:
   name_template: 'checksums.txt'

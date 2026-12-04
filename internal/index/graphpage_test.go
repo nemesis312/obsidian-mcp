@@ -6,7 +6,7 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 )
 
 // allPages follows Next until it is empty and fails if that takes too long.

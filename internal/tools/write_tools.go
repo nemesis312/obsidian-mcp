@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -37,7 +37,7 @@ func RegisterWriteTools(s *server.MCPServer, v *vault.Vault) {
 	registerAppendToNote(s, v)
 	registerEditSection(s, v)
 	registerMoveNote(s, v)
-	registerPatchNote(s, v)
+	registerReplaceNote(s, v)
 	registerUpdateFrontmatter(s, v)
 	registerDeleteNote(s, v)
 }
@@ -123,7 +123,7 @@ func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.C
 // (the declared parameters are read and checked, an error carries the argument
 // notes, a result of a write tool always has notes) and, first, turns object
 // arguments into text. The schema lists each object parameter as an object.
-func (d *toolDef) addCustom(s *server.MCPServer, objects []string, patch func(in *mcp.ToolInputSchema), h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+func (d *toolDef) addCustom(s *server.MCPServer, v *vault.Vault, objects []string, patch func(in *mcp.ToolInputSchema), h func(ctx context.Context, a *args) *mcp.CallToolResult) {
 	tool := d.mcpTool()
 	for _, name := range objects {
 		if p, ok := tool.InputSchema.Properties[name].(map[string]any); ok {
@@ -138,6 +138,7 @@ func (d *toolDef) addCustom(s *server.MCPServer, objects []string, patch func(in
 		if err != nil {
 			return errorResult(withNotes(err.Error(), a)), nil
 		}
+		d.noteIgnoredFragments(v, a)
 		res := h(ctx, a)
 		if res == nil {
 			return nil, nil
@@ -158,9 +159,10 @@ func requireInSchema(names ...string) func(in *mcp.ToolInputSchema) {
 	return func(in *mcp.ToolInputSchema) { in.Required = append(in.Required, names...) }
 }
 
-// writeFailure is the error result of a failed write: "failed to <what>: <why>".
-func writeFailure(v *vault.Vault, what string, err error) *mcp.CallToolResult {
-	return toolError(v, fmt.Errorf("failed to %s: %w", what, err))
+// writeFailure is the error result of a failed write: the vault's message,
+// with no prefix of its own, like every other tool.
+func writeFailure(v *vault.Vault, err error) *mcp.CallToolResult {
+	return toolError(v, err)
 }
 
 // writeResult is the result of a write that leaves a note behind.
@@ -185,13 +187,14 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 			"path is vault-relative, with or without .md; missing folders are created; a leading / means the vault root. "+
 			"content is written exactly as sent (an empty string is allowed; at most 8 MiB). "+
 			"frontmatter is optional: an object of fields written as YAML at the top of the note. When content already has frontmatter, only the fields named here change and its other fields stay as written. "+
+			linkRuleDesc+
 			"Returns success, path (with .md), version (pass it as expected_version to later writes of this note) and notes. "+
 			"Unknown or misspelt parameters are refused with nothing changed.",
 		false,
 		reqStrParam("path", "Path of the new note, for example folder/note.md. .md is added when missing. A leading / means the vault root."),
 		contentParam("content", "Text of the note, written exactly as sent. An empty string is allowed. At most 8 MiB."),
 		objectParam("frontmatter", "Fields to write as frontmatter, for example {\"title\": \"T\", \"tags\": [\"a\"]}. An object, or a JSON string that holds an object (for clients that send nested values as strings).", false),
-	).addCustom(s, []string{"frontmatter"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, []string{"frontmatter"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		fm, err := objectArg(a, "frontmatter")
 		if err != nil {
 			return errorResult(err.Error())
@@ -199,11 +202,19 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 		// Single, exclusive write: fails if the note already exists.
 		snap, err := v.CreateNote(a.Str("path"), a.Str("content"), fm)
 		if err != nil {
-			return writeFailure(v, "create note", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
 }
+
+// linkRuleDesc is the sentence of every tool whose content can carry links.
+const linkRuleDesc = `Write a link as plain [[name]] text: never put one inside backticks or a code fence, where it does not count as a link. `
+
+// fragmentWriteDesc is the sentence of the write tools whose expected_version
+// is optional: the "#" part of a note path is dropped for them only when
+// expected_version is sent.
+const fragmentWriteDesc = `A "#heading" after the path is dropped only when expected_version is sent; without it the call is refused and names the note before the #. `
 
 // append_to_note - Append content to an existing note
 func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
@@ -211,36 +222,39 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 		"Append content to the end of an existing note. A newline is added first when the note does not end with one. "+
 			"content is written exactly as sent: a single newline is allowed, and an empty string changes nothing (not even the newline). "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			fragmentWriteDesc+
 			"A misspelt expected_version is an error, never a skipped check. "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		false,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		contentParam("content", "Text to append, written exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.AppendToNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "append", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
 }
 
-// patch_note - Replace content in a note
-func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
-	newWriteTool("patch_note",
+// replace_note - Replace content in a note
+func registerReplaceNote(s *server.MCPServer, v *vault.Vault) {
+	newWriteTool("replace_note",
 		"Replace the whole content of an existing note. It never creates a note. "+
 			"Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
 			"content is written exactly as sent (an empty string empties the note). "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		contentParam("content", "New content of the note, written exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
-	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.ReplaceNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "patch note", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -253,15 +267,16 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			"updates is an object of field names and values; a null value deletes the field. "+
 			"Only the fields named in updates change: the other fields keep their order, comments and quoting, and an update that changes nothing writes nothing (the version stays). "+
 			"New fields are added after the existing ones, in name order. A comment on the lines of a field that changes (a trailing comment, or one indented inside its value) is replaced with the old value; comments at column 0 stay. "+
-			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with patch_note. "+
+			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with replace_note. "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
+			fragmentWriteDesc+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		objectParam("updates", "Frontmatter fields to set, for example {\"status\": \"done\", \"old\": null}. A null value deletes the field. An object, or a JSON string that holds an object (for clients that send nested values as strings).", true),
 		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
-	).addCustom(s, []string{"updates"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, []string{"updates"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		updates, err := objectArg(a, "updates")
 		if err != nil {
 			return errorResult(err.Error())
@@ -271,7 +286,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 		}
 		snap, err := v.UpdateFrontmatter(a.Str("path"), updates, a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "update frontmatter", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -283,12 +298,12 @@ func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
 		"Delete a note from the vault. Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
 			"Returns success, path and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
-	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		path, err := v.DeleteNote(a.Str("path"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "delete note", err)
+			return writeFailure(v, err)
 		}
 		return jsonResult(struct {
 			Success bool   `json:"success"`
@@ -305,15 +320,17 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 		"Edit one section of a note, the part under a heading, leaving every other byte as it was. A section includes its subsections. "+
 			"Use \"Parent > Child\" to pick between headings with the same text. "+
 			"mode=replace needs expected_version (the version from get_note); append and prepend do not require it. "+
+			fragmentWriteDesc+
 			"content is written exactly as sent. "+
+			linkRuleDesc+
 			"Returns success, path, version (the new version) and notes. A misspelt mode or expected_version is an error, never a different action. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		reqStrParam("heading", "Heading text of the section, for example \"Risks\", or \"Plan > Risks\" when the text is not unique."),
 		enumParam("mode", modeDesc, "append", "replace", "append", "prepend").req().guard(),
 		contentParam("content", "Text to write, exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Required for mode=replace; optional otherwise: when sent and the note changed since, the write is refused with the current version."),
-	).addCustom(s, nil, func(in *mcp.ToolInputSchema) {
+	).addCustom(s, v, nil, func(in *mcp.ToolInputSchema) {
 		if m, ok := in.Properties["mode"].(map[string]any); ok {
 			delete(m, "default")
 			m["description"] = modeDesc + " One of: replace, append, prepend."
@@ -321,7 +338,7 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 	}, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.EditSection(a.Str("path"), a.Str("heading"), vault.SectionMode(a.Enum("mode")), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "edit section", err)
+			return writeFailure(v, err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -498,24 +515,25 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 		"Move or rename a single .md note and keep the vault's links working. "+
 			"Rewrites every link form the move affects, in other notes and in the moved note itself: wikilinks, embeds, markdown links, and links with an alias, a #heading or a ^block fragment keep their alias, fragment and form. "+
 			"A ghost link that starts resolving because of the move (to the moved note, or for the moved note's own ./ links to another note) is reported in warnings, not rewritten. Links in .canvas files are not rewritten. "+
-			"The destination is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). A case-only rename is allowed. "+
+			"new_path is a vault-relative path (.md is optional; missing folders are created; an existing folder keeps its on-disk spelling). "+
 			"The move is refused, with nothing written, when: the destination already exists; the source is a symlink; a folder on the destination path is a symlink; the destination is in a protected folder (.git, .obsidian, .obsidian-mcp); its name contains # | [ ] ^, a control character, or a leading or trailing space; or any note's links (the moved note's included) could not be rewritten safely or its frontmatter would break. "+
 			"A note that fails to write after the move started is listed in failed; the move is not rolled back. "+
-			"Use dry_run=true to preview: it returns the same result, lists every note that could not be rewritten in failed, takes no lock and writes nothing. "+
+			"dry_run=true previews: the same result (failed lists every note that could not be rewritten), no lock, nothing written. "+
 			"expected_version is optional, except when the destination is inside a hidden folder (a folder name starting with '.'), where it is required. "+
+			fragmentWriteDesc+
 			"The result has success, from, to, version, dry_run, and the lists failed, updated (each note whose links were rewritten, with its links as old and new text) and warnings. "+
-			"A note inside a read-only folder is never rewritten and is not an error: the notes there whose links the move would have changed are listed in skipped_read_only (at most 100, exact skipped_read_only_total; both absent when there are none), in a dry run too, and a warning says so when the moved note is linked only from such notes. "+
-			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
-			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
+			"A note inside a read-only folder is never rewritten and is not an error: those whose links the move would have changed are listed in skipped_read_only (at most 100; skipped_read_only_total is exact), in a dry run too. "+
+			"Each list holds at most 100 entries, sorted by path (an updated entry lists at most 20 links); failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut. "+
+			"An unknown or misspelt parameter (for example dry_runn), or dry_run or expected_version sent empty, is refused with nothing moved.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		reqStrParam("new_path", "Vault-relative destination path, for example \"Archive/Old note\" (.md is optional). Must not exist yet."),
 		versionParam(versionDesc+"Optional, but required when new_path is inside a hidden folder: when sent and the note changed since, the move is refused with the current version."),
 		boolParam("dry_run", "When true, preview the move and its link rewrites and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
-	).readOnlyMode(roBoth).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roBoth).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MoveNote(ctx, a.Str("path"), a.Str("new_path"), a.Str("expected_version"), a.Bool("dry_run"))
 		if err != nil {
-			return writeFailure(v, "move", err)
+			return writeFailure(v, err)
 		}
 		n := a.Notes()
 		out := boundMoveResult(res, &n)

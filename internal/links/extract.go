@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // Kind is the syntax a Ref was written with.

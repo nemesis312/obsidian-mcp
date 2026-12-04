@@ -14,9 +14,9 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // Generating a vault of 10,000 notes (or the adversarial one) is the single
@@ -200,7 +200,11 @@ func copyOfVault(t *testing.T, root string) string {
 }
 
 func TestMain(m *testing.M) {
+	// The suite never reaches the network: get_server_version's check is
+	// replaced by one that answers "unknown" (see failingCheck).
+	restore := tools.SetLatestCheckForTest(failingCheck)
 	code := m.Run()
+	restore()
 	for _, d := range []string{shared1500.dir, shared10k.dir, sharedAdv.dir, sharedHostile.dir, sharedHostileSeeded.dir} {
 		if d != "" {
 			os.RemoveAll(d)

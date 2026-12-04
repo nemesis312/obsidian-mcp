@@ -13,8 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/testvault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 func paths(r index.SearchResult) []string {
@@ -618,11 +618,11 @@ func TestTagCountsAndNotesByTag(t *testing.T) {
 	src := newFake(map[string]string{
 		"a/1.md": "---\ntags: [Auth, jwt]\n---\nText #inline and #acción. `#code`\n",
 		"a/2.md": "---\ntags: auth\n---\nText #inline\n```\n#fenced\n```\n",
-		"b/3.md": "Only #inline here, #123 too\n",
+		"b/3.md": "Only #inline here, #123 is not a tag\n",
 	})
 	ix := build(t, src)
 	counts := allTagCounts(ix)
-	want := []index.TagCount{{"123", 1}, {"Auth", 1}, {"acción", 1}, {"auth", 1}, {"inline", 3}, {"jwt", 1}}
+	want := []index.TagCount{{"Auth", 1}, {"acción", 1}, {"auth", 1}, {"inline", 3}, {"jwt", 1}}
 	if !reflect.DeepEqual(counts, want) {
 		t.Errorf("TagCounts = %v, want %v", counts, want)
 	}

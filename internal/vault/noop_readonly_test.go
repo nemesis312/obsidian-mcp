@@ -57,13 +57,13 @@ func TestNoOpWriteInReadOnlyFolderIsRefused(t *testing.T) {
 	}
 }
 
-// The way out a refusal names depends on the caller: patch_note edits a note
+// The way out a refusal names depends on the caller: replace_note edits a note
 // that exists; create_note has no note yet.
 func TestFrontmatterRefusalAdvice(t *testing.T) {
 	v := newTestVault(t)
 	put(t, v, "flow.md", "---\n{a: 1}\n---\nbody\n")
 	_, err := v.UpdateFrontmatter("flow.md", map[string]any{"a": 2}, "")
-	if err == nil || !strings.Contains(err.Error(), "patch_note") || !strings.Contains(err.Error(), "nothing was written") {
+	if err == nil || !strings.Contains(err.Error(), "replace_note") || !strings.Contains(err.Error(), "nothing was written") {
 		t.Errorf("update_frontmatter: %v", err)
 	}
 	_, err = v.CreateNote("new.md", "---\n{a: 1}\n---\nbody\n", map[string]any{"a": 2})
@@ -71,7 +71,7 @@ func TestFrontmatterRefusalAdvice(t *testing.T) {
 		t.Fatal("create_note: want a refusal")
 	}
 	msg := err.Error()
-	if strings.Contains(msg, "patch_note") || !strings.Contains(msg, "Omit the frontmatter") || !strings.Contains(msg, "nothing was written") {
+	if strings.Contains(msg, "replace_note") || !strings.Contains(msg, "Omit the frontmatter") || !strings.Contains(msg, "nothing was written") {
 		t.Errorf("create_note: %v", err)
 	}
 	if _, serr := v.ReadNote("new.md"); serr == nil {
@@ -80,7 +80,7 @@ func TestFrontmatterRefusalAdvice(t *testing.T) {
 	// An error that is not a refusal gets no advice.
 	put(t, v, "bad.md", "---\na: [1\n---\nbody\n")
 	_, err = v.UpdateFrontmatter("bad.md", map[string]any{"a": 2}, "")
-	if err == nil || strings.Contains(err.Error(), "patch_note") {
+	if err == nil || strings.Contains(err.Error(), "replace_note") {
 		t.Errorf("invalid YAML: %v", err)
 	}
 }

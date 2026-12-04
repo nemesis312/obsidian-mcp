@@ -16,7 +16,10 @@ import (
 // by tag characters. Headings ("# a") never match because a space follows '#'.
 // The tag ends where tag characters stop, so punctuation after a tag and
 // consecutive tags both work (nothing after the tag is consumed).
-var tagToken = regexp.MustCompile(`(^|[^\p{L}\p{N}_/#&-])#([\p{L}\p{N}_/-]+)`)
+//
+// A tag needs one character that is not a number (#1984 is not a tag, #y1984,
+// #1984_ and #2024/q1 are): the middle class of the pattern is that character.
+var tagToken = regexp.MustCompile(`(^|[^\p{L}\p{N}_/#&-])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)`)
 
 // listToken splits a scalar frontmatter value ("a, b c") into tag tokens.
 var listToken = regexp.MustCompile(`[^,\s]+`)
@@ -38,6 +41,9 @@ func NormalizeTagName(name string) (string, error) {
 		case !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '/'):
 			return "", fmt.Errorf("tag %q contains invalid character %q", name, r)
 		}
+	}
+	if IsPureNumberTag(name) {
+		return "", fmt.Errorf("tag %q is only digits, which Obsidian does not treat as a tag", name)
 	}
 	return name, nil
 }

@@ -3,24 +3,15 @@ package tools_test
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 )
 
 func init() {
 	// The chains run on seedHostileVault: hub.md has a backlink from every
-	// note, fan.md many links, widget.md is said in running text by every
+	// note (get_neighbors declares its own chain), fan.md many links, widget.md is said in running text by every
 	// note, and orphan notes and missing targets are added by seedGraphHostile.
-	declareSweep("get_backlinks", sweepConfig{
-		Defaults:  map[string]any{"path": "A"},
-		ChainArgs: map[string]any{"path": "hub.md", "limit": 10}, ItemsKey: "backlinks",
-		Seed: seedGraphHostile,
-	})
-	declareSweep("get_outgoing_links", sweepConfig{
-		Defaults:  map[string]any{"path": "A"},
-		ChainArgs: map[string]any{"path": "fan.md", "limit": 10}, ItemsKey: "links",
-		Seed: seedGraphHostile,
-	})
 	declareSweep("get_orphaned_notes", sweepConfig{
 		Echoed: []string{"folder"}, ChainArgs: map[string]any{"limit": 10}, ItemsKey: "orphans",
 		Seed: seedGraphHostile,
@@ -79,75 +70,47 @@ func TestGraphToolsJSON(t *testing.T) {
 		}
 	}
 
-	// get_backlinks
-	text, isErr := e.call("get_backlinks", map[string]any{"path": "SUB/b"})
-	if isErr {
-		t.Fatalf("get_backlinks: %s", text)
+	// get_neighbors, direction in: the backlinks.
+	bl := e.nb(map[string]any{"path": "SUB/b", "direction": "in"})
+	if bl.Path != "sub/B.md" || bl.Count != 1 || len(bl.Neighbors) != 1 || bl.Neighbors[0].Path != "A.md" ||
+		bl.Neighbors[0].Kind != "note" || strings.Join(bl.Neighbors[0].LinkKinds, ",") != "wikilink" || bl.Neighbors[0].Ambiguous ||
+		bl.Neighbors[0].Forward || bl.Neighbors[0].Via != "sub/B.md" || bl.Neighbors[0].Depth != 1 {
+		t.Errorf("backlinks of sub/B.md = %+v", bl)
 	}
-	noBackslash("get_backlinks", text)
-	var bl struct {
-		Path      string `json:"path"`
-		Backlinks []struct {
-			From      string `json:"from"`
-			Kind      string `json:"kind"`
-			Ambiguous *bool  `json:"ambiguous"`
-		} `json:"backlinks"`
-		Count int `json:"count"`
-	}
-	if err := json.Unmarshal([]byte(text), &bl); err != nil {
-		t.Fatalf("unmarshal %s: %v", text, err)
-	}
-	if bl.Path != "sub/B.md" || bl.Count != 1 || len(bl.Backlinks) != 1 ||
-		bl.Backlinks[0].From != "A.md" || bl.Backlinks[0].Kind != "wikilink" ||
-		bl.Backlinks[0].Ambiguous == nil || *bl.Backlinks[0].Ambiguous {
-		t.Errorf("get_backlinks = %s", text)
-	}
-	text, _ = e.call("get_backlinks", map[string]any{"path": "x/Dup.md"})
-	if !strings.Contains(text, `{"from":"Amb.md","kind":"wikilink","ambiguous":true}`) {
-		t.Errorf("get_backlinks(x/Dup.md) = %s, want an ambiguous backlink from Amb.md", text)
+	text, _ := e.call("get_neighbors", map[string]any{"path": "x/Dup.md", "direction": "in"})
+	noBackslash("get_neighbors", text)
+	if dup := e.nb(map[string]any{"path": "x/Dup.md", "direction": "in"}); len(dup.Neighbors) != 1 || dup.Neighbors[0].Path != "Amb.md" || !dup.Neighbors[0].Ambiguous {
+		t.Errorf("backlinks of x/Dup.md = %+v, want an ambiguous one from Amb.md", dup.Neighbors)
 	}
 
-	// get_outgoing_links
-	text, isErr = e.call("get_outgoing_links", map[string]any{"path": "a"})
-	if isErr {
-		t.Fatalf("get_outgoing_links: %s", text)
-	}
-	noBackslash("get_outgoing_links", text)
-	var out struct {
-		Path  string `json:"path"`
-		Links []struct {
-			To        string `json:"to"`
-			ToKind    string `json:"to_kind"`
-			Kind      string `json:"kind"`
-			Ambiguous *bool  `json:"ambiguous"`
-		} `json:"links"`
-		Count int `json:"count"`
-	}
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		t.Fatalf("unmarshal %s: %v", text, err)
-	}
-	if out.Path != "A.md" || out.Count != 3 || len(out.Links) != 3 {
-		t.Fatalf("get_outgoing_links = %s", text)
+	// get_neighbors, direction out: the links of a note, resolved.
+	out := e.nb(map[string]any{"path": "a", "direction": "out"})
+	if out.Path != "A.md" || out.Count != 3 || len(out.Neighbors) != 3 {
+		t.Fatalf("outgoing of A.md = %+v", out)
 	}
 	got := map[string]string{}
-	for _, l := range out.Links {
-		if l.Ambiguous == nil {
-			t.Errorf("link %s has no ambiguous field", l.To)
+	for _, l := range out.Neighbors {
+		if !l.Forward || l.Via != "A.md" {
+			t.Errorf("neighbor %+v: want forward from A.md", l)
 		}
-		got[l.To] = l.ToKind + "/" + l.Kind
+		got[l.Path] = l.Kind + "/" + strings.Join(l.LinkKinds, ",")
 	}
-	if got["sub/B.md"] != "note/wikilink" || got["img.png"] != "attachment/embed" || got["missing"] != "ghost/wikilink" {
-		t.Errorf("get_outgoing_links kinds = %v", got)
+	if got["sub/B.md"] != "note/wikilink" || got["img.png"] != "attachment/embed" || got["missing"] != "unresolved/wikilink" {
+		t.Errorf("outgoing kinds = %v", got)
+	}
+	// Sorted by path, and a note is never its own neighbor.
+	if p := out.paths(); !sort.StringsAreSorted(p) {
+		t.Errorf("outgoing paths %v are not sorted", p)
 	}
 
 	// markdown kind
-	text, _ = e.call("get_outgoing_links", map[string]any{"path": "sub/B.md"})
-	if !strings.Contains(text, `"kind":"markdown"`) || !strings.Contains(text, `"to":"A.md"`) {
-		t.Errorf("markdown link output = %s", text)
+	md := e.nb(map[string]any{"path": "sub/B.md", "direction": "out"})
+	if len(md.Neighbors) != 1 || md.Neighbors[0].Path != "A.md" || strings.Join(md.Neighbors[0].LinkKinds, ",") != "markdown" {
+		t.Errorf("markdown link: %+v", md.Neighbors)
 	}
 
 	// get_orphaned_notes
-	text, isErr = e.call("get_orphaned_notes", map[string]any{})
+	text, isErr := e.call("get_orphaned_notes", map[string]any{})
 	if isErr {
 		t.Fatalf("get_orphaned_notes: %s", text)
 	}
@@ -215,9 +178,10 @@ func TestGraphToolsJSON(t *testing.T) {
 func TestGraphToolsNotFound(t *testing.T) {
 	e := newEnv(t)
 	e.write("A.md", "x")
-	for _, tool := range []string{"get_backlinks", "get_outgoing_links"} {
+	for _, direction := range []string{"in", "out"} {
+		tool := "get_neighbors"
 		for _, arg := range []string{"nope", "../x"} {
-			text, isErr := e.call(tool, map[string]any{"path": arg})
+			text, isErr := e.call(tool, map[string]any{"path": arg, "direction": direction})
 			if !isErr {
 				t.Fatalf("%s(%q): want error, got %s", tool, arg, text)
 			}
@@ -231,55 +195,61 @@ func TestGraphToolsNotFound(t *testing.T) {
 	}
 }
 
-func TestRelationFieldInOutgoingAndBacklinks(t *testing.T) {
+func TestRelationFieldInNeighborsAndGraph(t *testing.T) {
 	e := newEnv(t)
 	e.write("A.md", "---\nrelations:\n  supersedes: \"[[B]]\"\n---\nBody [[B]] and [[C]].\n")
 	e.write("B.md", "")
 	e.write("C.md", "")
 
-	check := func(tool string, args map[string]any, listKey, wantTarget string, wantEdges int) {
-		t.Helper()
-		text, isErr := e.call(tool, args)
-		if isErr {
-			t.Fatalf("%s: %s", tool, text)
+	// A typed and a plain link to the same note are one neighbor with both
+	// relations; a plain link alone has links_to.
+	out := e.nb(map[string]any{"path": "A.md", "direction": "out"})
+	rels := map[string]string{}
+	for _, n := range out.Neighbors {
+		rels[n.Path] = strings.Join(n.Relations, ",")
+	}
+	if len(out.Neighbors) != 2 || rels["B.md"] != "links_to,supersedes" || rels["C.md"] != "links_to" {
+		t.Errorf("outgoing relations = %v", rels)
+	}
+	in := e.nb(map[string]any{"path": "B.md", "direction": "in"})
+	if len(in.Neighbors) != 1 || in.Neighbors[0].Path != "A.md" || strings.Join(in.Neighbors[0].Relations, ",") != "links_to,supersedes" {
+		t.Errorf("incoming relations = %+v", in.Neighbors)
+	}
+	// relation narrows the list to the links with that relation.
+	only := e.nb(map[string]any{"path": "A.md", "direction": "out", "relation": "supersedes"})
+	if len(only.Neighbors) != 1 || only.Neighbors[0].Path != "B.md" || strings.Join(only.Neighbors[0].Relations, ",") != "supersedes" {
+		t.Errorf("relation=supersedes: %+v", only.Neighbors)
+	}
+
+	// get_link_graph still gives one edge per target and relation.
+	text, isErr := e.call("get_link_graph", map[string]any{})
+	if isErr {
+		t.Fatal(text)
+	}
+	var res map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &res); err != nil {
+		t.Fatal(err)
+	}
+	var edges []map[string]any
+	if err := json.Unmarshal(res["edges"], &edges); err != nil {
+		t.Fatal(err)
+	}
+	typed, plain := 0, 0
+	for _, it := range edges {
+		if it["to"] != "B.md" {
+			continue
 		}
-		var res map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(text), &res); err != nil {
-			t.Fatalf("%s: %v: %s", tool, err, text)
-		}
-		var items []map[string]any
-		if err := json.Unmarshal(res[listKey], &items); err != nil {
-			t.Fatalf("%s: %v: %s", tool, err, text)
-		}
-		typed, plain := 0, 0
-		for _, it := range items {
-			if wantTarget != "" && it["to"] != wantTarget && it["from"] != wantTarget {
-				continue
+		if r, ok := it["relation"]; ok {
+			if r != "supersedes" {
+				t.Errorf("relation = %v, want supersedes", r)
 			}
-			if r, ok := it["relation"]; ok {
-				if r != "supersedes" {
-					t.Errorf("%s: relation = %v, want supersedes", tool, r)
-				}
-				typed++
-			} else {
-				plain++
-			}
-		}
-		if typed != 1 || plain != 1 {
-			t.Errorf("%s: %d typed and %d plain edges to %q, want 1 and 1: %s", tool, typed, plain, wantTarget, text)
-		}
-		if len(items) != wantEdges {
-			t.Errorf("%s: %d items, want %d: %s", tool, len(items), wantEdges, text)
+			typed++
+		} else {
+			plain++
 		}
 	}
-	check("get_outgoing_links", map[string]any{"path": "A.md"}, "links", "B.md", 3)
-	check("get_backlinks", map[string]any{"path": "B.md"}, "backlinks", "A.md", 2)
-	check("get_link_graph", map[string]any{}, "edges", "B.md", 3)
-
-	// A plain link has no relation key at all.
-	text, _ := e.call("get_outgoing_links", map[string]any{"path": "A.md"})
-	if !strings.Contains(text, `{"to":"C.md","to_kind":"note","kind":"wikilink","ambiguous":false}`) {
-		t.Errorf("plain edge changed shape: %s", text)
+	if typed != 1 || plain != 1 || len(edges) != 3 {
+		t.Errorf("get_link_graph: %d typed and %d plain edges to B.md, %d edges in all: %s", typed, plain, len(edges), text)
 	}
 }
 

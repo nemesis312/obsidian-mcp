@@ -12,8 +12,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nemesis312/obsidian-mcp/internal/links"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/links"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // LinkEdit is one link a move rewrote: its text before and after.
@@ -133,7 +133,7 @@ func (v *Vault) MoveNote(ctx context.Context, arg, dest, expected string, dryRun
 			return MoveResult{}, err
 		}
 	}
-	src, err := v.addressForWrite(arg)
+	src, err := v.addressForWrite(arg, expected != "")
 	if err != nil {
 		return MoveResult{}, err
 	}

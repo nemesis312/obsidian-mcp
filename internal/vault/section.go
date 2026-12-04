@@ -3,7 +3,7 @@ package vault
 import (
 	"errors"
 
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
 // SectionMode says how EditSection changes a section.
@@ -28,7 +28,7 @@ func (v *Vault) EditSection(arg, heading string, mode SectionMode, content, expe
 	default:
 		return NoteSnapshot{}, errors.New("invalid mode: use replace, append or prepend")
 	}
-	rel, err := v.addressForWrite(arg)
+	rel, err := v.addressForWrite(arg, expected != "" || mode == SectionReplace)
 	if err != nil {
 		return NoteSnapshot{}, err
 	}

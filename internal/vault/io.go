@@ -14,9 +14,9 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 var (
@@ -446,7 +446,7 @@ func errChangedWhileRead(rel string) error {
 
 // errNoteTooBig is the refusal of a note over MaxNoteBytes.
 func errNoteTooBig(rel string, size int64) error {
-	return argErrorf("the note %s is %d bytes, over the %d bytes (%d MiB) this server reads from one note, because every call computes the version over the whole note. Its frontmatter can still be read with get_frontmatter and its links with get_outgoing_links and get_backlinks. To read its text, split it into smaller notes",
+	return argErrorf("the note %s is %d bytes, over the %d bytes (%d MiB) this server reads from one note, because every call computes the version over the whole note. Its frontmatter can still be read with get_frontmatter and its links with get_neighbors. To read its text, split it into smaller notes",
 		filepath.ToSlash(rel), size, int64(MaxNoteBytes), MaxNoteBytes>>20)
 }
 
@@ -781,7 +781,7 @@ type SearchVaultResult struct {
 	PartialDocs    int      `json:"partial_docs,omitempty"`
 }
 
-// SearchVaultPage is the form search_vault keeps (phase 4, Q1): the ranked
+// SearchVaultPage is the paths-only form of the ranked
 // engine with match-all, so a path is returned only when it holds every word
 // of the query as a whole folded word (the nearest to the old phrase search;
 // there is no stemming, "authen" does not find "authentication"). Best first,

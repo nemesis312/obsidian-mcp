@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/tools"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 )
 
 // defaultBudgetBytes is, for each tool, the most its response may weigh on the
@@ -26,15 +26,16 @@ import (
 var defaultBudgetBytes = map[string]int{
 	"search_notes": 8 << 10, "query_graph": 12 << 10, "get_neighbors": 12 << 10, "find_path": 2 << 10,
 	"get_vault_overview": 6 << 10, "list_unresolved_links": 16 << 10, "get_orphaned_notes": 6 << 10,
-	"get_link_graph": 56 << 10, "get_backlinks": 12 << 10, "get_outgoing_links": 12 << 10,
-	"get_linked_mentions": 4 << 10, "search_vault": 4 << 10, "list_vault_files": 10 << 10,
-	"list_all_tags": 10 << 10, "get_notes_by_tag": 6 << 10, "get_note": 70 << 10,
+	"get_link_graph":      56 << 10,
+	"get_linked_mentions": 4 << 10, "list_vault_files": 10 << 10,
+	"list_all_tags": 10 << 10, "get_note": 70 << 10,
 	"get_frontmatter": 2 << 10, "get_note_metadata": 4 << 10, "list_canvases": 2 << 10, "get_canvas": 70 << 10,
 	"list_stale_notes": 24 << 10, "list_uningested_sources": 12 << 10,
 	"search_memory": 8 << 10, "get_session_context": 18 << 10,
 	// The guide is a fixed text of about 12 KB of text; on the wire it is
 	// escaped twice, and it must stay well under half the hard cap.
-	"get_agent_guide": 40 << 10,
+	"get_agent_guide":    40 << 10,
+	"get_server_version": 2 << 10,
 }
 
 // leaks returns what no response may contain: the vault root in any spelling,
@@ -98,13 +99,13 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_unresolved_links", args: map[string]any{}},
 		{tool: "get_orphaned_notes", args: map[string]any{}},
 		{tool: "get_link_graph", args: map[string]any{}},
-		{tool: "get_backlinks", args: map[string]any{"path": hub}},
-		{tool: "get_outgoing_links", args: map[string]any{"path": hub}},
+		{tool: "get_neighbors", args: map[string]any{"path": hub, "direction": "in"}},
+		{tool: "get_neighbors", args: map[string]any{"path": hub, "direction": "out"}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": hub}},
-		{tool: "search_vault", args: map[string]any{"query": "the"}},
+		{tool: "search_notes", args: map[string]any{"query": "the", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
 		{tool: "list_all_tags", args: map[string]any{}},
-		{tool: "get_notes_by_tag", args: map[string]any{"tag": tag}},
+		{tool: "list_vault_files", args: map[string]any{"tags": []any{tag}}},
 		{tool: "get_note", args: map[string]any{"path": hub}},
 		{tool: "get_frontmatter", args: map[string]any{"path": hub}},
 		{tool: "get_note_metadata", args: map[string]any{"path": hub}},
@@ -113,6 +114,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
 		{tool: "get_agent_guide", args: map[string]any{}},
+		{tool: "get_server_version", args: map[string]any{"check_latest": true}},
 	}
 	calls10k = append(calls10k, capMemoryCalls...)
 	callsAdv := []capCall{
@@ -128,13 +130,13 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_unresolved_links", args: map[string]any{}},
 		{tool: "get_orphaned_notes", args: map[string]any{}},
 		{tool: "get_link_graph", args: map[string]any{}},
-		{tool: "get_backlinks", args: map[string]any{"path": "adv-hub/hubnote.md"}},
-		{tool: "get_outgoing_links", args: map[string]any{"path": "adv-links/links.md"}},
+		{tool: "get_neighbors", args: map[string]any{"path": "adv-hub/hubnote.md", "direction": "in"}},
+		{tool: "get_neighbors", args: map[string]any{"path": "adv-links/links.md", "direction": "out"}},
 		{tool: "get_linked_mentions", args: map[string]any{"path": "adv-hub/hubnote.md"}},
-		{tool: "search_vault", args: map[string]any{"query": "spoke"}},
+		{tool: "search_notes", args: map[string]any{"query": "spoke", "match": "all"}},
 		{tool: "list_vault_files", args: map[string]any{}},
 		{tool: "list_all_tags", args: map[string]any{}},
-		{tool: "get_notes_by_tag", args: map[string]any{"tag": "tg1"}},
+		{tool: "list_vault_files", args: map[string]any{"tags": []any{"tg1"}}},
 		{tool: "get_note", args: map[string]any{"path": "adv-bigdistinct/bigdistinct.md"}},
 		{tool: "get_frontmatter", args: map[string]any{"path": "adv-fmtags/fmtags.md"}, errOK: true},
 		{tool: "get_note_metadata", args: map[string]any{"path": "adv-links/links.md"}},
@@ -143,6 +145,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		{tool: "list_stale_notes", args: map[string]any{"before": "2999-01-01"}},
 		{tool: "list_uningested_sources", args: map[string]any{}},
 		{tool: "get_agent_guide", args: map[string]any{}},
+		{tool: "get_server_version", args: map[string]any{}},
 	}
 	callsAdv = append(callsAdv, capMemoryAdvCalls...)
 
@@ -222,7 +225,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		check(ew, "append_to_note", map[string]any{"path": scratch, "content": "more\n"})
 		check(ew, "edit_section", map[string]any{"path": scratch, "heading": "Sec", "mode": "append", "content": "added\n"})
 		check(ew, "update_frontmatter", map[string]any{"path": scratch, "updates": map[string]any{"status": "y"}})
-		check(ew, "patch_note", map[string]any{"path": scratch, "content": "# S\n\nbody\n", "expected_version": ew.versionOf(scratch)})
+		check(ew, "replace_note", map[string]any{"path": scratch, "content": "# S\n\nbody\n", "expected_version": ew.versionOf(scratch)})
 		check(e10, "move_note", map[string]any{"path": hub, "new_path": "zz-cap/hub-moved.md", "dry_run": true})
 		// The tag held by the fewest notes above the 100 that each list of the
 		// report holds: the report is cut, and the rewrite does not dominate the
@@ -241,8 +244,8 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		capMemoryWrites(ew, check)
 	})
 
-	if f := toolsRegistered(e10); len(f) != 35 {
-		t.Errorf("%d tools registered, want 35: %v", len(f), f)
+	if f := toolsRegistered(e10); len(f) != wantTools {
+		t.Errorf("%d tools registered, want %d: %v", len(f), wantTools, f)
 	}
 	for _, n := range toolsRegistered(e10) {
 		if !covered[n] {
@@ -287,7 +290,7 @@ func TestHostileArgumentsStayBounded(t *testing.T) {
 		{tool: "query_graph", args: map[string]any{"seeds": seeds}, errOK: true},
 		{tool: "query_graph", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
 		{tool: "search_notes", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
-		{tool: "search_vault", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200)}},
+		{tool: "search_notes", args: map[string]any{"query": strings.Repeat("spoke hubnote ", 200), "match": "all"}},
 	} {
 		text, wire, isErr := e.callWire(c.tool, c.args)
 		if wire > tools.HardCapBytes || isErr && !c.errOK {

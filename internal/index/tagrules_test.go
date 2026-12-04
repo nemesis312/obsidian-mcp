@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/markdown"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
 )
 
-var tagUniverse = []string{"a", "b", "a/b", "c", "B", "x", "y", "a/b/c", "t-1", "añ"}
+var tagUniverse = []string{"a", "b", "a/b", "c", "B", "x", "y", "a/b/c", "t-1", "añ", "y1984", "1984_", "2024/q1", "1984", "2024"}
 
 func randomTagNote(r *rand.Rand) string {
 	tag := func() string { return tagUniverse[r.Intn(len(tagUniverse))] }
@@ -105,11 +105,30 @@ func TestTagListingMatchesRenamer(t *testing.T) {
 	}
 	// Filter.Tags and NotesByTag follow the same rule.
 	for _, tag := range tagUniverse {
+		if markdown.IsPureNumberTag(tag) {
+			continue // refused by the filter, see TestTagFilterRefusesPureNumber
+		}
 		scope := sc(t, index.Filter{Tags: []string{tag}})
 		got, total := ix.ListNotes(scope, false, 0, 10_000)
 		want := ix.NotesByTag(tag)
 		if fmt.Sprint(got) != fmt.Sprint(want) || total != len(want) {
 			t.Errorf("Filter.Tags %q lists %d notes, NotesByTag %d", tag, total, len(want))
+		}
+	}
+}
+
+// A tags filter value that is only digits can never match (it is not a tag),
+// so it is refused with a message, not turned into an empty answer.
+func TestTagFilterRefusesPureNumber(t *testing.T) {
+	for _, tag := range []string{"1984", "#2024", "12/", "\u0661\u0662"} {
+		_, err := index.Filter{Tags: []string{"a", tag}}.Normalize()
+		if err == nil || strings.Contains(err.Error(), tag) || !strings.Contains(err.Error(), "digit") {
+			t.Errorf("tag %q: error %v", tag, err)
+		}
+	}
+	for _, tag := range []string{"y1984", "1984_", "2024/q1", "a1"} {
+		if _, err := (index.Filter{Tags: []string{tag}}).Normalize(); err != nil {
+			t.Errorf("tag %q: %v", tag, err)
 		}
 	}
 }

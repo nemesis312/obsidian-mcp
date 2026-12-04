@@ -6,8 +6,8 @@ import (
 	"sort"
 	"testing"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
 // brute recomputes an Overview of the whole vault with plain loops over the

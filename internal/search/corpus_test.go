@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/search"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/search"
 )
 
 func newCorpus(docs map[string]search.Fields) *search.Corpus {

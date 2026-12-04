@@ -23,6 +23,8 @@ Go to the [releases page](https://github.com/nemesis312/obsidian-mcp/releases) a
 
 > The macOS arch suffix `all` is inferred from GoReleaser's universal binary behavior; check the asset names on the releases page if yours differs.
 
+Each archive also holds `README.md`, `LICENSE` and `AGENTS.template.md` (see [Install the AGENTS.md template](README.md#install-the-agentsmd-template)). `checksums.txt` on the release page has the SHA-256 of every archive: compare it with `shasum -a 256 <file>` (macOS, Linux) or `Get-FileHash <file>` (Windows PowerShell).
+
 Extract and move the binary to somewhere on your `$PATH`:
 
 ```bash
@@ -38,10 +40,10 @@ obsidian-mcp --version
 ### Option B: Build from source (requires Go 1.26.1+)
 
 ```bash
-go install github.com/nemesis312/obsidian-mcp/cmd/obsidian-mcp@latest
+go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest
 ```
 
-The binary lands in `$(go env GOPATH)/bin/obsidian-mcp`. Make sure that directory is on your `$PATH`.
+The binary lands in `$(go env GOPATH)/bin/obsidian-mcp`. Make sure that directory is on your `$PATH`. The `/v2` is part of the module path: `@latest` on the path without it stays on v1.0.0 for good.
 
 ### Option C: Build locally
 
@@ -51,6 +53,17 @@ cd obsidian-mcp
 make build
 # binary is at ./obsidian-mcp
 ```
+
+---
+
+## Upgrading from v1
+
+- The binary name and every flag are unchanged. Your client configuration needs no edit.
+- Four tools are gone and one is renamed, and there are no aliases: a call to an old name fails with `unknown tool`. The README has the [migration table](README.md#migrating-from-v1) with the old and new call side by side.
+- Update every prompt, instruction file or `AGENTS.md` that names an old tool. If you copied the v1 or an earlier v2 template into a vault, replace it with the one from this release (see [Install the AGENTS.md template](README.md#install-the-agentsmd-template)).
+- Install v2 with the `/v2` path shown above, or from the release archive. `go install` with the module path that has no `/v2` still installs v1.0.0.
+- Some results changed shape, `get_note` returns JSON, and `replace_note` and `delete_note` need the `expected_version` that `get_note` returns. The [release notes](docs/releases/v2.0.0.md) list every breaking change.
+- Restart the client after you replace the binary: a client caches the tool list for the life of the session.
 
 ---
 
@@ -190,7 +203,7 @@ Create the file if it does not exist.
 1. Quit Claude Desktop completely (`Cmd+Q` / `Alt+F4`)
 2. Reopen it
 3. Look for the hammer icon (🔨) in the chat input — click it to see available tools
-4. You should see tools like `get_note`, `search_vault`, `list_vault_files`, etc.
+4. You should see tools like `get_note`, `search_notes`, `list_vault_files`, etc.
 
 ---
 
@@ -260,11 +273,14 @@ This reads the vault path from the `OBSIDIAN_VAULT_PATH` environment variable so
 | Flag | Default | Description |
 |---|---|---|
 | `--vault` | auto-detect | Absolute path to the Obsidian vault |
-| `--version` | off | Print the version and exit |
+| `--version` | off | Print the version (`obsidian-mcp v2.0.0 (commit ..., built ...)`) and exit |
+| `--check-update` | off | Print the version, make one HTTPS request to the GitHub Releases API, print whether a newer release exists, and exit. Exit code 0 whether you are up to date, behind or offline. It never installs anything |
 | `--readonly-folders` | none | Comma-separated vault-relative folders that no write tool may change (up to 20). Environment variable: `OBSIDIAN_READONLY_FOLDERS` |
 | `--memory-root` | `memory` | Vault-relative folder where `save_memory` files notes. Environment variable: `OBSIDIAN_MEMORY_ROOT` |
 
 The server speaks MCP over stdio only.
+
+`OBSIDIAN_MCP_NO_UPDATE_CHECK=1` (`true` and `yes`, in any case, also work) has no flag. It stops the `get_server_version` tool from making its request when the model asks for `check_latest=true`; the tool then answers `latest: "unknown"` and says the check is disabled. `--check-update` ignores it. `OBSIDIAN_VAULT_PATH` is the other environment variable (see [Vault Auto-Detection](#vault-auto-detection)).
 
 A flag wins over its environment variable. An empty flag counts as not given, so a launcher that always passes `--readonly-folders=` cannot switch off a protection set in the environment. The server refuses to start when a read-only folder is invalid (absolute, containing `..`, the vault root, `.git`, `.obsidian` or `.obsidian-mcp`), when more than 20 are given, or when a read-only folder contains the memory root or lies inside it. At startup it prints the folders to stderr, with a warning for each one that does not exist yet.
 
@@ -292,6 +308,36 @@ The same settings in any MCP client configuration that takes `args` and `env`:
 ```
 
 See [Read-only folders](README.md#read-only-folders) and [Memory](README.md#memory) in the README.
+
+---
+
+## Other MCP clients
+
+Any client that starts a stdio MCP server can run `obsidian-mcp`. The generic form is a command, its arguments and optional environment variables:
+
+```json
+{
+  "mcpServers": {
+    "obsidian": {
+      "command": "/absolute/path/to/obsidian-mcp",
+      "args": ["--vault", "/path/to/your/vault"],
+      "env": {}
+    }
+  }
+}
+```
+
+Codex CLI reads `~/.codex/config.toml`. This block was checked with codex-cli 0.172.0 (`codex mcp add obsidian -- <command> <args...>` writes the same keys):
+
+```toml
+[mcp_servers.obsidian]
+command = "/absolute/path/to/obsidian-mcp"
+args = ["--vault", "/path/to/your/vault"]
+```
+
+Add `default_tools_approval_mode = "approve"` only for non-interactive runs (`codex exec`), where no one can approve a tool call; without it the write tools fail with "MCP tool call requires approval". Keep it out of a config you use by hand.
+
+The server sends no client-specific text. [scripts/wiki-acceptance/clients.md](scripts/wiki-acceptance/clients.md) records how both Claude Code and Codex CLI were run through the same wiki workflow.
 
 ---
 
@@ -338,3 +384,5 @@ The server only reads and writes files inside the vault root. Paths that escape 
 - Folders set with `--readonly-folders` are refused by every write tool (see [SECURITY.md](SECURITY.md) for the limits)
 - The server does not execute any code from note contents
 - The server communicates over stdio only (no network listener)
+- The server makes one outbound HTTPS request, to `api.github.com`, and only when you ask: `obsidian-mcp --check-update`, or a model calling `get_server_version` with `check_latest=true`. It sends no vault data, path, user or machine name. Set `OBSIDIAN_MCP_NO_UPDATE_CHECK=1` to stop the tool from making it. The server never updates itself. See [Version and updates](README.md#version-and-updates)
+- Release binaries are built with `-trimpath` and come with a `checksums.txt`

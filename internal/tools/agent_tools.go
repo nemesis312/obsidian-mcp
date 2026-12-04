@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nemesis312/obsidian-mcp/internal/index"
-	"github.com/nemesis312/obsidian-mcp/internal/vault"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -57,7 +57,7 @@ type searchResponse struct {
 	Terms      []string    `json:"terms"`
 	Order      string      `json:"order"`
 	Total      int         `json:"total"`
-	Returned   int         `json:"returned"`
+	Count      int         `json:"count"`
 	Limit      int         `json:"limit"`
 	Results    []searchHit `json:"results"`
 	Truncated  bool        `json:"truncated"`
@@ -90,16 +90,18 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 		"Search notes by keywords and return the best matches first, each with a short snippet. "+
 			"Returns at most 10 results by default and 50 at most (limit). "+
 			"Words are matched whole, ignoring case and accents (apagon finds apagón), and there is no stemming, so try other word forms or fewer words when nothing is found. "+
+			"A word is a run of letters or digits of at least 2 characters; punctuation, symbols and one-letter words are ignored, so C++ is not searchable. Each Chinese or Japanese character (Han, Hiragana, Katakana) counts as a word by itself. "+
+			"By default a note needs at least one of the words; with match=all a note must contain every word. "+
 			"A match in the title or aliases counts most, then tags, headings and text. "+
 			"Filters, all optional and combined with AND: folder, project, type, status, tags, since, until. "+
 			"Leave query empty and give a filter to list the filtered notes, newest first. "+
 			"Each result has path (pass it to get_note), title, score, matched_in (the fields where the words were found), snippet (matches are wrapped in ** **), snippet_from (body, or summary when the words matched only metadata), tags, project, type, status and updated. "+
-			"The response has total (all matches), returned, truncated and notes. "+
+			"The response has query (the text searched), terms (the words it was split into), order (relevance, or date when there is no query), total (all matches), count (results in this response), limit, results, truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more results exist, and at most the first 1,000 matches can be paged to; narrow the query or the filters beyond that. "+
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
 		searchParams()...,
-	).add(s, searchHandler(v, false))
+	).add(s, v, searchHandler(v, false))
 }
 
 // searchHandler is the handler of search_notes (memory false) and of
@@ -206,7 +208,7 @@ func searchHandler(v *vault.Vault, memory bool) func(ctx context.Context, a *arg
 		}
 		return jsonResult(searchResponse{
 			Query: cleanText(query, maxEchoQueryBytes), Terms: terms, Order: page.Order,
-			Total: page.Total, Returned: len(hits), Limit: page.Limit, Results: hits,
+			Total: page.Total, Count: len(hits), Limit: page.Limit, Results: hits,
 			Truncated: hasMore || page.PagingLimited, NextCursor: next0, Notes: n,
 		})
 	}
@@ -306,8 +308,8 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 		intParam("top", "How many entries each list (hubs, top_tags, relations, projects, types) holds.", overviewDefaultTop, 1, overviewMaxTop))
 
 	newReadTool("get_vault_overview",
-		"Summarize the vault in one small response (under 60 KB whatever the vault holds, usually 2 to 6 KB): counts of notes, attachments, links, typed links (frontmatter relations), unresolved link targets (names that are linked but have no note) and orphans (notes with no links in or out), "+
-			"plus lists of hubs (the notes with the most distinct neighbors), top tags, relations, projects and types. "+
+		"Summarize the vault in one small response (under 60 KB whatever the vault holds, usually 2 to 6 KB): counts in note_count, attachment_count, link_count, typed_link_count (frontmatter relations), attachment_link_count, unresolved_link_count and unresolved_target_count (names that are linked but have no note), orphan_count (notes with no links in or out) and partial_note_count (notes too large to read whole), "+
+			"plus the lists hubs (the notes with the most distinct neighbors), top_tags, relations, projects and types. "+
 			"Each list holds 10 entries by default and 25 at most (top). "+
 			"folder and project limit the note counts and the lists to those notes; hub degrees are always measured on the whole vault. "+
 			"read_only_folders lists the folders the write tools refuse to change (empty when none are set). "+
@@ -317,7 +319,7 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
 			"It reads no note files.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		f := a.Filter()
 		ov, extras, err := v.OverviewWithExtras(f, a.Int("top"))
 		if err != nil {
@@ -444,7 +446,7 @@ func overviewHints(ov index.Overview, hubPath string, has func(tool string) bool
 		add("list_unresolved_links", fmt.Sprintf("%d link targets have no note. Call list_unresolved_links to see which names are linked but missing.", ov.UnresolvedTargets))
 	}
 	if len(ov.TopTags) > 0 {
-		add("get_notes_by_tag", "Call get_notes_by_tag with a tag from top_tags to list its notes.")
+		add("list_vault_files", "Call list_vault_files with tags set to a tag from top_tags to list its notes.")
 	}
 	if h == nil {
 		h = []string{}
