@@ -1,0 +1,126 @@
+name: Verify release
+
+# Runs after a release is published and checks what users actually get:
+# `go install` at the tag, `@latest`, and the downloaded archive.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            archive_suffix: Linux_x86_64.tar.gz
+          - os: macos-latest
+            archive_suffix: Darwin_all.tar.gz
+          - os: windows-latest
+            archive_suffix: Windows_x86_64.zip
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      PRERELEASE: ${{ github.event.release.prerelease }}
+      MODULE: github.com/nemesis312/obsidian-mcp/v2
+      GOFLAGS: -modcacherw
+    steps:
+      # No checkout: the check must not depend on the repository's files.
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Use a fresh GOPATH
+        run: |
+          echo "GOPATH=${RUNNER_TEMP}/verify-gopath" >> "$GITHUB_ENV"
+          echo "GOBIN=${RUNNER_TEMP}/verify-gopath/bin" >> "$GITHUB_ENV"
+
+      # The module proxy can lag behind a new tag, so retry for 10 minutes.
+      - name: go install at the tag
+        run: |
+          deadline=$((SECONDS + 600))
+          until go install "${MODULE}/cmd/obsidian-mcp@${TAG}"; do
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "go install ${TAG} still failing after 10 minutes" >&2
+              exit 1
+            fi
+            echo "not available yet; retrying in 30s"
+            sleep 30
+          done
+
+      - name: Installed binary reports the tag
+        run: |
+          out="$("${GOBIN}/obsidian-mcp" --version)"
+          echo "$out"
+          case "$out" in
+            "obsidian-mcp ${TAG} "*) ;;
+            *) echo "--version does not report ${TAG}" >&2; exit 1 ;;
+          esac
+
+      - name: Installed binary --check-update exits 0
+        run: |
+          "${GOBIN}/obsidian-mcp" --check-update
+
+      - name: "@latest resolves to the tag"
+        if: env.PRERELEASE != 'true'
+        run: |
+          deadline=$((SECONDS + 600))
+          while true; do
+            got="$(go list -m -f '{{.Version}}' "${MODULE}@latest" || true)"
+            echo "@latest: ${got:-<none>}"
+            if [ "$got" = "$TAG" ]; then
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "@latest is '${got}', expected ${TAG}" >&2
+              exit 1
+            fi
+            sleep 30
+          done
+
+      - name: Release archive matches checksums.txt and runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_SUFFIX: ${{ matrix.archive_suffix }}
+        run: |
+          set -euo pipefail
+          archive="obsidian-mcp_${TAG#v}_${ARCHIVE_SUFFIX}"
+          mkdir -p "${RUNNER_TEMP}/dl"
+          cd "${RUNNER_TEMP}/dl"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern checksums.txt --pattern "$archive"
+
+          want="$(awk -v f="$archive" '$2 == f { print $1 }' checksums.txt)"
+          test -n "$want" || { echo "$archive is not listed in checksums.txt" >&2; exit 1; }
+          if command -v sha256sum >/dev/null 2>&1; then
+            got="$(sha256sum "$archive" | cut -d' ' -f1)"
+          else
+            got="$(shasum -a 256 "$archive" | cut -d' ' -f1)"
+          fi
+          if [ "$got" != "$want" ]; then
+            echo "checksum mismatch for $archive: got $got, want $want" >&2
+            exit 1
+          fi
+          echo "checksum ok: $archive"
+
+          mkdir extract
+          case "$archive" in
+            *.zip) 7z x -y "$archive" -oextract >/dev/null ;;
+            *)     tar -xzf "$archive" -C extract ;;
+          esac
+          test -f extract/AGENTS.template.md
+          out="$(./extract/obsidian-mcp --version)"
+          echo "$out"
+          case "$out" in
+            "obsidian-mcp ${TAG} "*) ;;
+            *) echo "archived binary does not report ${TAG}" >&2; exit 1 ;;
+          esac

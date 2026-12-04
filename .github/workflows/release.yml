@@ -20,10 +20,32 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # docs/releases/<tag>.md, else docs/releases/<base version>.md
+      # (v2.0.0-rc.1 uses v2.0.0.md), else goreleaser's own changelog.
+      - name: Choose release notes
+        id: notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          base="${TAG%%-*}"
+          base="${base%%+*}"
+          flag=""
+          for candidate in "$TAG" "$base"; do
+            if [ -f "docs/releases/${candidate}.md" ]; then
+              flag=" --release-notes docs/releases/${candidate}.md"
+              echo "release notes: docs/releases/${candidate}.md"
+              break
+            fi
+          done
+          if [ -z "$flag" ]; then
+            echo "no release notes file for ${TAG}; using the generated changelog"
+          fi
+          echo "flag=${flag}" >> "$GITHUB_OUTPUT"
+
       - uses: goreleaser/goreleaser-action@v7
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: release --clean
+          args: release --clean${{ steps.notes.outputs.flag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

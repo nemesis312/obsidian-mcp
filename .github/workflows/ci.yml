@@ -80,3 +80,28 @@ jobs:
           distribution: goreleaser
           version: "~> v2"
           args: check
+
+  # Builds the release binary the way goreleaser does (-trimpath, ldflags) and
+  # checks it runs. Nothing is published.
+  goreleaser-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean --single-target --skip=before
+      - name: Run the snapshot binary
+        run: |
+          set -euo pipefail
+          bin="$(find dist -type f -name obsidian-mcp -perm -u+x | head -n 1)"
+          test -n "$bin"
+          "$bin" --version | tee version.txt
+          grep -q '^obsidian-mcp v' version.txt
