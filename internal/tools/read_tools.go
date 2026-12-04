@@ -131,7 +131,13 @@ func tagListText(tags []string) string {
 }
 
 func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
-	params := append(filterParams("folder", "tags"), limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
+	filters := filterParams("folder", "tags")
+	for i := range filters {
+		if filters[i].name == "tags" {
+			filters[i] = filters[i].strictItems()
+		}
+	}
+	params := append(filters, limitParam(listFilesDefaultLimit, listFilesMaxLimit), cursorParam())
 	newReadTool("list_vault_files",
 		"List the markdown notes of the vault as vault-relative paths, sorted by path. This is also how to list the notes that hold a tag (tags). "+
 			"Returns at most 200 paths by default and 1,000 at most (limit). "+
@@ -151,6 +157,10 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 			return errorResult(err.Error())
 		}
 		f := a.Filter()
+		if a.Given("tags") && len(f.Tags) == 0 {
+			// A filter that names no tag would list the whole vault.
+			return errorResult("tags was sent but names no tag (empty or blank items). Send tag names without the # sign, for example [\"project\"], or leave tags out to list every note.")
+		}
 		if len(f.Tags) > 0 {
 			// A tag filter is checked with the rules of rename_tag, so an invalid
 			// name is refused instead of matching nothing.

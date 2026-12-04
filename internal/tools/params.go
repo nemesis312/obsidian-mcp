@@ -129,7 +129,7 @@ func (d *toolDef) parse(req mcp.CallToolRequest) (*args, error) {
 		if p.kind == kList {
 			var items []string
 			var long []int
-			items, long, note, err = coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong)
+			items, long, note, err = coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong, p.strictBytes)
 			val = items
 			if len(long) > 0 {
 				a.long[p.name] = long
@@ -397,7 +397,7 @@ func (p param) coerce(v any) (val any, note string, err error) {
 		}
 		return nil, "", fmt.Errorf("%s must be one of: %s", p.name, strings.Join(p.allowed, ", "))
 	case kList:
-		items, _, note, err := coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong)
+		items, _, note, err := coerceList(p.name, v, p.maxItems, p.itemLimit(), p.truncate, p.dropLong, p.strictBytes)
 		if err != nil {
 			return nil, "", err
 		}
@@ -558,7 +558,7 @@ func coerceBool(v any) (bool, error) {
 // (trimmed, not empty, not repeated), long ones included, counted before the
 // list is cut to maxItems. A long item beyond the first maxItems is only
 // counted in the cut note. Dropping keeps no copy of the item.
-func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bool) (items []string, long []int, note string, err error) {
+func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong, strictBytes bool) (items []string, long []int, note string, err error) {
 	form := fmt.Errorf("%s must be an array of strings, or one comma-separated string", name)
 	var raw []string
 	switch x := v.(type) {
@@ -583,7 +583,7 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bo
 		if strings.HasPrefix(t, "[") {
 			var arr []any
 			if json.Unmarshal([]byte(t), &arr) == nil {
-				return coerceList(name, arr, maxItems, itemMax, truncate, dropLong)
+				return coerceList(name, arr, maxItems, itemMax, truncate, dropLong, strictBytes)
 			}
 		}
 		raw = strings.Split(x, ",")
@@ -615,6 +615,9 @@ func coerceList(name string, v any, maxItems, itemMax int, truncate, dropLong bo
 		}
 		// Clean first, so two items that differ only in invalid bytes are one.
 		if clean := cleanItem(s); len(clean) != len(s) {
+			if strictBytes {
+				return nil, nil, "", fmt.Errorf("an item of %s has a NUL or invalid UTF-8 byte; send plain text items", name)
+			}
 			removed += len(s) - len(clean)
 			s = strings.TrimSpace(clean)
 			if s == "" {

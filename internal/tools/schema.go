@@ -78,15 +78,16 @@ type param struct {
 	allowed       []string
 	defEnum       string
 
-	raw      bool // kString: keep leading and trailing spaces
-	maxBytes int  // kString: longest accepted text; 0 means maxStringBytes, -1 no check
-	maxItems int  // kList
-	itemCap  int  // kList: longest item in bytes; 0 means maxListItemBytes
-	truncate bool // kList: keep the first maxItems and say so, instead of refusing
-	dropLong bool // kList: leave out an item over itemCap and report its position, instead of refusing
-	endOfDay bool // kDate: a date-only value means the end of that day
-	noFp     bool // left out of the cursor fingerprint
-	isGuard  bool // protects a write: sent empty or null is an error
+	raw         bool // kString: keep leading and trailing spaces
+	maxBytes    int  // kString: longest accepted text; 0 means maxStringBytes, -1 no check
+	maxItems    int  // kList
+	itemCap     int  // kList: longest item in bytes; 0 means maxListItemBytes
+	truncate    bool // kList: keep the first maxItems and say so, instead of refusing
+	strictBytes bool // kList: refuse an item with a NUL or invalid UTF-8 byte instead of cleaning it
+	dropLong    bool // kList: leave out an item over itemCap and report its position, instead of refusing
+	endOfDay    bool // kDate: a date-only value means the end of that day
+	noFp        bool // left out of the cursor fingerprint
+	isGuard     bool // protects a write: sent empty or null is an error
 }
 
 // strParam is an optional text parameter. Leading and trailing spaces are
@@ -186,6 +187,11 @@ func (p param) itemMax(n int) param { p.itemCap = n; return p }
 // too_long seed problems and runs the other seeds). Use it only on a read tool
 // whose items are independent.
 func (p param) droppingLong() param { p.dropLong = true; return p }
+
+// strictItems makes a list refuse an item with a NUL or invalid UTF-8 byte
+// instead of cleaning it, for items that name something: cleaning "pro\x00ject"
+// would silently name another tag.
+func (p param) strictItems() param { p.strictBytes = true; return p }
 
 // itemLimit is the longest item of the list parameter p, in bytes.
 func (p param) itemLimit() int {

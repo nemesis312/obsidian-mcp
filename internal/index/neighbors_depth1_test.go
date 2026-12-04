@@ -70,10 +70,9 @@ func TestNeighborsDepth1EqualsBreadthFirst(t *testing.T) {
 func TestNeighborsDepth1LinkKindsAndAmbiguity(t *testing.T) {
 	ix := graphOf(t, map[string]string{
 		"a/Dup.md": "", "b/Dup.md": "", "t.md": "",
-		// One edge per target and relation keeps the kind of its first link, so
-		// two kinds to one note need two relations: a typed wikilink and a
-		// plain markdown link.
-		"s.md": "---\nrelations:\n  supersedes: \"[[t]]\"\n---\n[md](t.md) [[Dup]]",
+		// Every syntax that links s to t counts, whether or not a relation
+		// declares it: a typed wikilink, a plain embed and a markdown link.
+		"s.md": "---\nrelations:\n  supersedes: \"[[t]]\"\n---\n![[t]] then [[t]] and [md](t.md) [[Dup]]",
 	})
 	r := ix.NeighborsDepth1("s.md", index.Depth1Options{Direction: index.DirOut, Limit: 10})
 	if r.Total != 2 || len(r.Items) != 2 {
@@ -87,11 +86,51 @@ func TestNeighborsDepth1LinkKindsAndAmbiguity(t *testing.T) {
 			dup = n
 		}
 	}
-	if tt.LinkKinds.Len() != 2 || tt.Ambiguous || len(tt.Relations) != 2 {
-		t.Errorf("t.md: %+v, want two kinds, two relations, not ambiguous", tt)
+	if tt.LinkKinds.Len() != 3 || tt.Ambiguous || len(tt.Relations) != 2 {
+		t.Errorf("t.md: %+v, want three kinds, two relations, not ambiguous", tt)
 	}
 	if !dup.Ambiguous || dup.LinkKinds.Len() != 1 {
 		t.Errorf("Dup: %+v, want ambiguous with one kind", dup)
+	}
+}
+
+// Links of one note to one target in different syntaxes merge into one edge
+// that reports every syntax, and is ambiguous when any of them was resolved by
+// tie-break, whatever their order.
+func TestNeighborsDepth1MergesLinksOfOnePair(t *testing.T) {
+	for name, body := range map[string]string{
+		"embed first":     "![[b]] then [[b]] and [m](b.md)",
+		"markdown first":  "[m](b.md) ![[b]] [[b]]",
+		"ambiguous first": "[[Dup]] [[a/Dup]]",
+		"exact first":     "[[a/Dup]] [[Dup]]",
+	} {
+		ix := graphOf(t, map[string]string{"a/Dup.md": "", "b/Dup.md": "", "b.md": "", "x.md": body})
+		for _, dir := range []index.Direction{index.DirOut, index.DirIn} {
+			start := "x.md"
+			if dir == index.DirIn {
+				start = "b.md"
+				if name[0] == 'a' || name[0] == 'e' && name != "embed first" {
+					start = "a/Dup.md"
+				}
+			}
+			r := ix.NeighborsDepth1(start, index.Depth1Options{Direction: dir, Limit: 10})
+			var n index.Neighbor
+			for _, it := range r.Items {
+				if it.Path == "x.md" || it.Path == "b.md" || it.Path == "a/Dup.md" {
+					n = it
+				}
+			}
+			switch name {
+			case "embed first", "markdown first":
+				if n.LinkKinds.Len() != 3 {
+					t.Errorf("%s dir %d: %d link kinds, want 3 (%+v)", name, dir, n.LinkKinds.Len(), n)
+				}
+			default:
+				if !n.Ambiguous {
+					t.Errorf("%s dir %d: not ambiguous (%+v)", name, dir, n)
+				}
+			}
+		}
 	}
 }
 

@@ -20,6 +20,11 @@ import (
 // pin that it returns what the two tools it replaced returned (the golden file
 // was generated once from those tools, before they were removed), that a hub of
 // any size pages to the end, and that its cursors resist tampering.
+//
+// One difference from the old tools is intended: a pair of notes linked in
+// several syntaxes lists all of them in link_kinds (the old tools showed the
+// first link's). The digest of the 10k sample was regenerated for that; ten of
+// its 6,993 rows grew a kind and nothing else changed.
 
 // copyFixtureInto copies testdata of the index package (a fixture vault) into dir.
 func copyFixtureInto(t testing.TB, name, dir string) {

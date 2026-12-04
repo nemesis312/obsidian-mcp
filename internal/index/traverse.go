@@ -301,7 +301,7 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					if n.Via == p { // another edge to the same node from the same parent
 						n.Relations = appendUnique(n.Relations, name)
 						n.Forward = n.Forward || forward
-						n.LinkKinds.add(ed.Kind)
+						n.LinkKinds |= ed.Kinds
 						n.Ambiguous = n.Ambiguous || ed.Ambiguous
 					}
 					return true
@@ -311,7 +311,7 @@ func (ix *Index) Neighbors(path string, o NeighborOptions) NeighborResult {
 					return true
 				}
 				n := &Neighbor{Path: other, Kind: kind, Depth: d, Via: p, Relations: []string{name}, Forward: forward,
-					LinkKinds: kindSet(ed.Kind), Ambiguous: ed.Ambiguous}
+					LinkKinds: ed.Kinds, Ambiguous: ed.Ambiguous}
 				level[k] = n
 				order = append(order, n)
 				return true
@@ -481,7 +481,7 @@ func (ix *Index) NeighborsDepth1(path string, o Depth1Options) Depth1Result {
 				return
 			}
 			n.Relations = appendUnique(n.Relations, relName(ed.Rel))
-			n.LinkKinds.add(ed.Kind)
+			n.LinkKinds |= ed.Kinds
 			n.Ambiguous = n.Ambiguous || ed.Ambiguous
 			n.Forward = n.Forward || forward
 		}

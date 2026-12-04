@@ -197,3 +197,46 @@ func TestListVaultFilesDescribesTags(t *testing.T) {
 		}
 	}
 }
+
+// A tag item with a NUL or invalid UTF-8 byte is refused, not cleaned into
+// another tag: "pro\u0000ject" must not list the notes that hold #project.
+func TestListVaultFilesTagsRefuseInvalidBytes(t *testing.T) {
+	e := newEnv(t)
+	e.write("a.md", "#project\n")
+	for name, tags := range map[string]any{
+		"nul":               []any{"pro\u0000ject"},
+		"invalid utf-8":     []any{"pro\xffject"},
+		"comma text":        "pro\u0000ject,db",
+		"one good, one bad": []any{"db", "pro\u0000ject"},
+	} {
+		text, isErr := e.call("list_vault_files", map[string]any{"tags": tags})
+		if !isErr || !strings.Contains(text, "tags") || strings.Contains(text, "a.md") {
+			t.Errorf("%s: error %v: %.200s", name, isErr, text)
+		}
+	}
+}
+
+// A tags filter that was sent but names no tag is refused: it would otherwise
+// list the whole vault, which is the opposite of a filter.
+func TestListVaultFilesTagsSentEmptyIsRefused(t *testing.T) {
+	e := newEnv(t)
+	e.write("a.md", "#project\n")
+	for name, tags := range map[string]any{
+		"empty item":   []any{""},
+		"blank item":   []any{" "},
+		"only commas":  ",,",
+		"empty array":  []any{},
+		"blank + dupe": []any{" ", ""},
+	} {
+		text, isErr := e.call("list_vault_files", map[string]any{"tags": tags})
+		if !isErr || !strings.Contains(text, "tags") || strings.Contains(text, "a.md") {
+			t.Errorf("%s: error %v: %.200s", name, isErr, text)
+		}
+	}
+	// Left out, or null, it still lists everything.
+	for _, args := range []map[string]any{{}, {"tags": nil}} {
+		if text, isErr := e.call("list_vault_files", args); isErr || !strings.Contains(text, "a.md") {
+			t.Errorf("%v: error %v: %.200s", args, isErr, text)
+		}
+	}
+}
