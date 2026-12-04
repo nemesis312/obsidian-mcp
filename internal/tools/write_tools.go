@@ -37,7 +37,7 @@ func RegisterWriteTools(s *server.MCPServer, v *vault.Vault) {
 	registerAppendToNote(s, v)
 	registerEditSection(s, v)
 	registerMoveNote(s, v)
-	registerPatchNote(s, v)
+	registerReplaceNote(s, v)
 	registerUpdateFrontmatter(s, v)
 	registerDeleteNote(s, v)
 }
@@ -226,9 +226,9 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 	})
 }
 
-// patch_note - Replace content in a note
-func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
-	newWriteTool("patch_note",
+// replace_note - Replace content in a note
+func registerReplaceNote(s *server.MCPServer, v *vault.Vault) {
+	newWriteTool("replace_note",
 		"Replace the whole content of an existing note. It never creates a note. "+
 			"Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
 			"content is written exactly as sent (an empty string empties the note). "+
@@ -240,7 +240,7 @@ func registerPatchNote(s *server.MCPServer, v *vault.Vault) {
 	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.ReplaceNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
-			return writeFailure(v, "patch note", err)
+			return writeFailure(v, "replace note", err)
 		}
 		return writeResult(snap, a.Notes())
 	})
@@ -253,7 +253,7 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			"updates is an object of field names and values; a null value deletes the field. "+
 			"Only the fields named in updates change: the other fields keep their order, comments and quoting, and an update that changes nothing writes nothing (the version stays). "+
 			"New fields are added after the existing ones, in name order. A comment on the lines of a field that changes (a trailing comment, or one indented inside its value) is replaced with the old value; comments at column 0 stay. "+
-			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with patch_note. "+
+			"A frontmatter written as a flow mapping or a list, with more than one YAML document (a line that is just ...), with explicit ? keys, or whose changed field is an alias or the target of one, is refused with nothing written: edit it with replace_note. "+
 			"expected_version is optional: when sent and the note changed since, the write is refused and the current version is returned. "+
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",

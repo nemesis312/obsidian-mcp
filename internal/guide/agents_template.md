@@ -85,7 +85,7 @@ save_memory(project="billing-api", type="decision", title="Use idempotency keys"
 
 ## 5. Editing notes safely
 
-- `expected_version` is the version string of a note as you last read it. Without it, `patch_note` (whole note), `delete_note`, `edit_section` with `mode` replace, and `save_memory` with `replace_body` are refused. `append_to_note`, `edit_section` with `mode` append or prepend, and `update_frontmatter` accept it as an optional check: send it when another writer may have touched the note.
+- `expected_version` is the version string of a note as you last read it. Without it, `replace_note` (whole note), `delete_note`, `edit_section` with `mode` replace, and `save_memory` with `replace_body` are refused. `append_to_note`, `edit_section` with `mode` append or prepend, and `update_frontmatter` accept it as an optional check: send it when another writer may have touched the note.
 - If a write is refused because the note changed, the answer holds the current version. Read the note again, redo your change on the new text, then retry.
 - Prefer small edits: `append_to_note` to add text, `edit_section` for one section, `update_frontmatter` for fields. `update_frontmatter` changes only the keys it names and keeps the rest of the frontmatter as written.
 - `create_note` never overwrites: it fails when the note exists.

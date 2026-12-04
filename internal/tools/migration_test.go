@@ -16,8 +16,8 @@ import (
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 )
 
-// wantTools is the exact number of tools the server registers. It changes only
-// when a tool is added or removed on purpose.
+// wantTools is the exact number of tools the server registers: 32 (22 read, 10
+// write). It changes only when a tool is added or removed on purpose.
 const wantTools = 32
 
 // migrationHeading is the README section that lists the removed names; it is the
@@ -72,7 +72,6 @@ func TestMigrationTableIsWellFormed(t *testing.T) {
 }
 
 func TestRemovedToolsNotRegistered(t *testing.T) {
-	t.Skip("enabled by Task 10")
 	e := newEnv(t)
 	for _, name := range tools.RemovedNames() {
 		if e.s.GetTool(name) != nil {
@@ -82,7 +81,6 @@ func TestRemovedToolsNotRegistered(t *testing.T) {
 }
 
 func TestMigrationTargetsRegistered(t *testing.T) {
-	t.Skip("enabled by Task 10")
 	e := newEnv(t)
 	for _, m := range tools.Migrations {
 		if e.s.GetTool(m.New) == nil {
@@ -92,7 +90,6 @@ func TestMigrationTargetsRegistered(t *testing.T) {
 }
 
 func TestToolCountExact(t *testing.T) {
-	t.Skip("enabled by Task 10")
 	e := newEnv(t)
 	if got := len(registeredToolNames(e)); got != wantTools {
 		t.Errorf("%d tools registered, want exactly %d", got, wantTools)
@@ -136,7 +133,6 @@ func walkFiles(t *testing.T, dir string, keep func(rel string) bool, f func(rel,
 // (error messages, cap hints), not in the template, the docs or the acceptance
 // notes. Only the migration table and the README migration section name them.
 func TestNoRemovedNameReferenced(t *testing.T) {
-	t.Skip("enabled by Task 10")
 	re := removedRE()
 
 	e := newEnv(t)
@@ -201,7 +197,6 @@ func TestNoRemovedNameReferenced(t *testing.T) {
 // Every row of the table is in the README migration section, and the section
 // accounts for every registered tool: as the successor of a row or as kept.
 func TestReadmeMigrationTableMatches(t *testing.T) {
-	t.Skip("enabled by Task 10")
 	section, _ := splitMigration(readReadme(t))
 	if section == "" {
 		t.Fatalf("the README has no %q section", migrationHeading)

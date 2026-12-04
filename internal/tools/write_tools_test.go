@@ -157,23 +157,23 @@ func (e *env) versionOf(rel string) string {
 	return r.Version
 }
 
-func TestPatchNote(t *testing.T) {
+func TestReplaceNote(t *testing.T) {
 	e := newEnv(t)
 	e.write("n.md", "old")
 
-	if out, isErr := e.call("patch_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")}); isErr {
+	if out, isErr := e.call("replace_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")}); isErr {
 		t.Fatalf("unexpected error: %s", out)
 	}
 	if got := e.read("n.md"); got != "new" {
 		t.Errorf("content = %q", got)
 	}
-	if _, isErr := e.call("patch_note", map[string]any{"path": "script.sh", "content": "x", "expected_version": "sha256:0123456789abcdef"}); !isErr {
+	if _, isErr := e.call("replace_note", map[string]any{"path": "script.sh", "content": "x", "expected_version": "sha256:0123456789abcdef"}); !isErr {
 		t.Error("non-md must fail")
 	}
 	if e.exists("script.sh") {
 		t.Error("script.sh must not be created")
 	}
-	if _, isErr := e.call("patch_note", map[string]any{"path": "n.md"}); !isErr {
+	if _, isErr := e.call("replace_note", map[string]any{"path": "n.md"}); !isErr {
 		t.Error("missing content must fail")
 	}
 }

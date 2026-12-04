@@ -44,11 +44,11 @@ func TestGetNoteVersioned(t *testing.T) {
 	}
 }
 
-func TestPatchNoteWithoutVersionRefused(t *testing.T) {
+func TestReplaceNoteWithoutVersionRefused(t *testing.T) {
 	e := newEnv(t)
 	e.write("n.md", "old")
 
-	out, isErr := e.call("patch_note", map[string]any{"path": "n.md", "content": "new"})
+	out, isErr := e.call("replace_note", map[string]any{"path": "n.md", "content": "new"})
 	if !isErr || !strings.Contains(out, "expected_version is required") {
 		t.Fatalf("no version: isErr=%v out=%q", isErr, out)
 	}
@@ -56,7 +56,7 @@ func TestPatchNoteWithoutVersionRefused(t *testing.T) {
 		t.Error("file changed")
 	}
 
-	out, isErr = e.call("patch_note", map[string]any{"path": "n.md", "content": "new", "expected_version": "sha256:0123456789abcdef"})
+	out, isErr = e.call("replace_note", map[string]any{"path": "n.md", "content": "new", "expected_version": "sha256:0123456789abcdef"})
 	if !isErr || !strings.Contains(out, "version conflict:") || !strings.Contains(out, "current version: sha256:") {
 		t.Fatalf("stale: isErr=%v out=%q", isErr, out)
 	}
@@ -64,7 +64,7 @@ func TestPatchNoteWithoutVersionRefused(t *testing.T) {
 		t.Error("file changed")
 	}
 
-	out, isErr = e.call("patch_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")})
+	out, isErr = e.call("replace_note", map[string]any{"path": "n.md", "content": "new", "expected_version": e.versionOf("n.md")})
 	if isErr {
 		t.Fatal(out)
 	}
@@ -201,7 +201,7 @@ func TestAbsoluteArgsRefused(t *testing.T) {
 
 func TestDescriptionsMentionVersion(t *testing.T) {
 	e := newEnv(t)
-	for _, name := range []string{"patch_note", "delete_note"} {
+	for _, name := range []string{"replace_note", "delete_note"} {
 		tool := e.s.GetTool(name).Tool
 		if !strings.Contains(tool.Description, "expected_version") {
 			t.Errorf("%s description lacks expected_version: %q", name, tool.Description)

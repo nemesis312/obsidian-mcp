@@ -101,7 +101,7 @@ Every note has a `version`: `sha256:` plus 16 hex characters of the hash of its 
 
 | Tool | `expected_version` | Result |
 | --- | --- | --- |
-| `patch_note`, `delete_note` | Required. Without it the call is refused (`expected_version is required ...`). If the note changed, the call is refused with `version conflict: ... current version: sha256:...`. | `patch_note`: `{"success":true,"path":"n.md","version":"sha256:..."}`. `delete_note`: `{"success":true,"path":"n.md"}`. |
+| `replace_note`, `delete_note` | Required. Without it the call is refused (`expected_version is required ...`). If the note changed, the call is refused with `version conflict: ... current version: sha256:...`. | `replace_note`: `{"success":true,"path":"n.md","version":"sha256:..."}`. `delete_note`: `{"success":true,"path":"n.md"}`. |
 | `edit_section` | Required for `mode=replace`, optional for `append` and `prepend`. Checked the same way. | `{"success":true,"path":"n.md","version":"sha256:..."}` |
 | `move_note` | Optional: a move does not change the note's content. Required when `new_path` is inside a hidden folder (a folder name starting with `.`). Checked the same way when given. | See [Moving and renaming notes](#moving-and-renaming-notes). |
 | `append_to_note`, `update_frontmatter` | Optional. When given, it is checked the same way. | `{"success":true,"path":"n.md","version":"sha256:..."}` |
@@ -109,7 +109,7 @@ Every note has a `version`: `sha256:` plus 16 hex characters of the hash of its 
 
 `get_note` returns `{"path":"n.md","version":"sha256:...","content":"..."}`. `get_note_metadata` returns its usual object plus `version`, with `path` canonical. `get_frontmatter` still returns the bare frontmatter map.
 
-Error messages that changed: `append_to_note`, `patch_note`, `update_frontmatter` and `delete_note` on a path that is not a `.md` note now say `note not found`. `create_note` still refuses another extension with `only .md notes are supported (got ".png" extension)`. `get_linked_mentions` with an unknown name now says `note not found` too. `get_canvas` reads `.canvas` files only and refuses anything else with `not a canvas file`.
+Error messages that changed: `append_to_note`, `replace_note`, `update_frontmatter` and `delete_note` on a path that is not a `.md` note now say `note not found`. `create_note` still refuses another extension with `only .md notes are supported (got ".png" extension)`. `get_linked_mentions` with an unknown name now says `note not found` too. `get_canvas` reads `.canvas` files only and refuses anything else with `not a canvas file`.
 
 ### Read Tools (4)
 
@@ -122,7 +122,7 @@ Error messages that changed: `append_to_note`, `patch_note`, `update_frontmatter
 
 5. **create_note** - Create new note with optional frontmatter
 6. **append_to_note** - Append content to existing note
-7. **patch_note** - Replace note content
+7. **replace_note** - Replace note content
 8. **update_frontmatter** - Update frontmatter fields (preserves body)
 9. **delete_note** - Delete a note
 10. **edit_section** - Replace, append to or prepend to one section of a note
@@ -245,7 +245,7 @@ Every tool has a default limit and a hard cap, and no response passes 100 KB (10
 | `list_stale_notes`, `list_uningested_sources` | `limit` 50 / 100 | `cursor`, `folder` (`list_stale_notes` also takes `project` and `type`) |
 | `get_agent_guide` | no parameters; about 10 KB of text | none |
 | `get_server_version` | `check_latest` default `false` (no request); the result is small | none |
-| `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
+| `create_note`, `append_to_note`, `replace_note`, `update_frontmatter`, `delete_note`, `edit_section` | the result is `{success, path, version}` | none |
 
 Paging is the same everywhere: when `next_cursor` is present, call again with the same arguments and `cursor` set to it, unchanged; when it is absent, you have everything. A cursor works only for the request it was issued for, and a changed argument or a malformed cursor is an error that says to start again from the first page. Lists sorted by a key (orphans, links, files, tags, graph pages, unresolved targets) page by that key, so a note added or removed between pages never shifts a page; ranked results page by offset, and the response says when the vault changed in between.
 
@@ -379,7 +379,7 @@ Read-only folders keep raw sources out of reach of every write tool. The setting
 
 - **Setting.** `--readonly-folders` or `OBSIDIAN_READONLY_FOLDERS`, comma separated, vault-relative, up to 20 (see [Memory and read-only folders](#memory-and-read-only-folders)). A subfolder of a read-only folder is read-only too. An absolute path, `..`, the vault root, a protected folder (`.git`, `.obsidian`, `.obsidian-mcp`) or an entry with `:` or a trailing dot or space makes the server refuse to start. A folder that does not exist yet is accepted, with a warning on stderr, and is protected once it exists.
 - **Matching.** A path is inside a read-only folder when the file system says so: each existing ancestor directory of the path is compared by identity with the folder, so case and Unicode folding, 8.3 short names and symlinks or junctions to the folder do not get around it. For a folder that does not exist yet, the names are compared after case and Unicode folding, which can match too much on a case-sensitive file system. That is the safe side.
-- **Refused.** Every write tool, with nothing changed: `create_note`, `append_to_note`, `patch_note`, `update_frontmatter`, `delete_note`, `edit_section`, `move_note` (the source and the destination), `save_memory` and `materialize_lessons`. The refusal has the code `path_read_only`, names the vault-relative path and the folder, and is given even for a write that would change nothing. The memory root cannot be, contain or lie inside a read-only folder: the server refuses to start with that setting.
+- **Refused.** Every write tool, with nothing changed: `create_note`, `append_to_note`, `replace_note`, `update_frontmatter`, `delete_note`, `edit_section`, `move_note` (the source and the destination), `save_memory` and `materialize_lessons`. The refusal has the code `path_read_only`, names the vault-relative path and the folder, and is given even for a write that would change nothing. The memory root cannot be, contain or lie inside a read-only folder: the server refuses to start with that setting.
 - **Reported, not refused.** `move_note` leaves a read-only note that links to the moved note unchanged and lists it in `skipped_read_only` (at most 100, with an exact `skipped_read_only_total`), in a dry run too. `rename_tag` skips read-only notes that hold the tag and lists them the same way. A `supersedes` target inside a read-only folder is listed in `not_superseded`.
 - **Still allowed.** Reading. Notes in a read-only folder are indexed, searchable and can be linked to. `get_vault_overview` lists the folders in `read_only_folders`.
 
@@ -391,14 +391,30 @@ The setting protects notes from this server, not from other programs; see [SECUR
 
 - **Kept.** Every other key keeps its position, comments, quoting and block or flow style, so a diff shows only the touched keys. A `null` value deletes a key. New keys go after the last existing key, in name order.
 - **No change, no write.** An update whose result is the same bytes (values already there, `null` for a key that is not there) writes nothing: the modification time, the version and the index stay as they were. The same holds for any other edit that produces the same text.
-- **Refused, with nothing written.** A frontmatter that is a flow mapping at the root (`{a: 1}`), a list or a plain value; more than one YAML document; a key that is an alias, a key that other keys refer to by alias, and deleting a key that comes from a merge key (`<<`); a key written as an explicit `? key`; a value with a line that is just `---`; and a frontmatter with line-break characters the editor cannot follow (NEL, U+2028, U+2029, a lone CR). For an existing note the message names `patch_note` as the way out. The phase 2 parser limits still apply.
+- **Refused, with nothing written.** A frontmatter that is a flow mapping at the root (`{a: 1}`), a list or a plain value; more than one YAML document; a key that is an alias, a key that other keys refer to by alias, and deleting a key that comes from a merge key (`<<`); a key written as an explicit `? key`; a value with a line that is just `---`; and a frontmatter with line-break characters the editor cannot follow (NEL, U+2028, U+2029, a lone CR). For an existing note the message names `replace_note` as the way out. The phase 2 parser limits still apply.
+
+## Migrating from v1
+
+v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name fails with `unknown tool`. Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+
+| Old tool | New tool | Call | Result changes |
+| --- | --- | --- | --- |
+| `search_vault` | `search_notes` | `search_vault(query, limit, cursor)  ->  search_notes(query, match="all", limit, cursor)` | matches: [path] becomes results: [{path, title, score, snippet, ...}]. The limit default and cap change from 50 / 200 to 10 / 50. For paths only, read results[].path. |
+| `get_backlinks` | `get_neighbors` | `get_backlinks(path, relation, limit, cursor)  ->  get_neighbors(path, direction="in", depth=1, relation, limit, cursor)` | Rows {from, kind, ambiguous, relation} become {path, kind (note, attachment or unresolved), depth, via, relations, forward, link_kinds, ambiguous}. Sorted by path. |
+| `get_outgoing_links` | `get_neighbors` | `get_outgoing_links(path, relation, limit, cursor)  ->  get_neighbors(path, direction="out", depth=1, relation, limit, cursor)` | to becomes path. to_kind: ghost becomes kind: unresolved (with example). Sorted by path, not source order. |
+| `get_notes_by_tag` | `list_vault_files` | `get_notes_by_tag(tag, limit, cursor)  ->  list_vault_files(tags=[tag], limit, cursor), optionally with folder` | notes (paths) becomes files, and messages becomes notes. The limit default and cap change from 100 / 500 to 200 / 1,000. |
+| `patch_note` | `replace_note` | `patch_note(path, content, expected_version)  ->  replace_note(path, content, expected_version)` | Unchanged. |
+
+Self-links are not neighbors: `get_neighbors` never lists the note itself, where the old outgoing-links tool could.
+
+Every other tool keeps its name: `append_to_note`, `create_note`, `delete_note`, `edit_section`, `find_path`, `get_agent_guide`, `get_canvas`, `get_frontmatter`, `get_link_graph`, `get_linked_mentions`, `get_note`, `get_note_metadata`, `get_orphaned_notes`, `get_session_context`, `get_vault_overview`, `list_all_tags`, `list_canvases`, `list_stale_notes`, `list_uningested_sources`, `list_unresolved_links`, `materialize_lessons`, `move_note`, `query_graph`, `rename_tag`, `save_memory`, `search_memory` and `update_frontmatter`. `get_server_version` is new.
 
 ## Breaking changes in phase 5
 
 Tool names that already existed do not change.
 
 1. `update_frontmatter` and `create_note` with `frontmatter` no longer re-encode the whole frontmatter. Before, the keys were sorted and comments dropped on every call; now untouched keys are left as written and new keys go after the existing ones, in name order. A frontmatter that is a flow mapping or a list is refused (it was rewritten before), and so are the other cases under [Frontmatter edits](#frontmatter-edits).
-2. A write that changes nothing no longer rewrites the file. `update_frontmatter` with values already there, `append_to_note` with empty `content`, and a `patch_note` or `edit_section` that gives the same text leave the modification time and the version unchanged and are not an index event. The result is still `success` with the current `version`.
+2. A write that changes nothing no longer rewrites the file. `update_frontmatter` with values already there, `append_to_note` with empty `content`, and a `replace_note` or `edit_section` that gives the same text leave the modification time and the version unchanged and are not an index event. The result is still `success` with the current `version`.
 3. Frontmatter that ends in a block scalar (`key: |` or `key: >` as the last key) is now read with its final newline: `"a\nb\n"`, not `"a\nb"`. This matches what the editor reads.
 4. When read-only folders are set, every write tool is refused inside them with `path_read_only`, and `move_note` and `rename_tag` reports gain `skipped_read_only` and `skipped_read_only_total`. With no folder set (the default) nothing changes.
 5. `get_vault_overview` gains `read_only_folders`, `memory` (`notes` and `projects`) and `conventions` (additive).
@@ -591,7 +607,7 @@ Several obsidian-mcp processes can serve the same vault at once, for example one
 - **One writer at a time per vault.** Every write takes the vault's write lock first: an in-process lock plus an OS advisory lock (`flock` on Unix, `LockFileEx` on Windows) on `.obsidian-mcp/write.lock`. `rename_tag` takes it once per note it changes; if the lock stays busy, it stops waiting after the first timeout and reports the remaining notes that have the tag as failed.
 - **Fresh reads under the lock.** While holding the lock, a write reads the note from disk, applies its change and writes the result atomically (temporary file, then rename). It never writes back a copy read earlier, so two processes appending to the same note keep both lines.
 - **Memory saves are one step.** `save_memory` looks the memory up and writes it under the same hold of the lock, so two processes saving the same memory make one note and one `created`, and the marking of `supersedes` targets happens in the same hold.
-- **Versions guard destructive edits.** `patch_note` and `delete_note` need the `expected_version` from `get_note`. If another process changed the note in between, the call is refused with the current version; read the note again and retry. Additive writes (`create_note`, `append_to_note`, `update_frontmatter`) need no version and apply only their own change.
+- **Versions guard destructive edits.** `replace_note` and `delete_note` need the `expected_version` from `get_note`. If another process changed the note in between, the call is refused with the current version; read the note again and retry. Additive writes (`create_note`, `append_to_note`, `update_frontmatter`) need no version and apply only their own change.
 - **Exclusive create.** When two processes create the same path, one succeeds and the other gets `already exists`.
 - **Bounded wait.** A write waits up to 5 seconds for the lock, then fails with `vault is busy: another obsidian-mcp process is writing; retry`.
 - **No stale locks.** The OS releases the lock when the process that holds it exits or crashes, so there is nothing to clean up. The lock file itself is never deleted.
@@ -599,7 +615,7 @@ Several obsidian-mcp processes can serve the same vault at once, for example one
 
 Limits:
 
-- Other programs (the Obsidian app, sync clients, editors) do not take this lock. A version token still catches their changes before a `patch_note` or `delete_note`, but a write from such a program at the same instant as an obsidian-mcp write can overwrite it.
+- Other programs (the Obsidian app, sync clients, editors) do not take this lock. A version token still catches their changes before a `replace_note` or `delete_note`, but a write from such a program at the same instant as an obsidian-mcp write can overwrite it.
 - Advisory locks are not reliable on network filesystems (NFS, SMB). Keep a vault that several processes write to on a local disk.
 - On platforms without an OS file lock (aix, solaris), writes are refused rather than left unguarded.
 
@@ -610,7 +626,7 @@ Limits:
 - **Lock directory**: the server creates `.obsidian-mcp/write.lock` in the vault on the first write (see [Concurrency](#concurrency)). It is created through the vault root, so a symlink or junction at `.obsidian-mcp` cannot redirect it outside the vault; if `.obsidian-mcp` is not a real directory, or `write.lock` is not a regular file (a symlink included), writes are refused. The folder is created with mode `0700` and the lock file with `0600`, so other users on the machine cannot open the lock and block writes; a folder created by an earlier version keeps its mode. The lock file is never listed as a note. Add `.obsidian-mcp/` to `.gitignore` if the vault is a git repository.
 - **Lock behavior**: the lock is advisory and serializes obsidian-mcp writers only; a write waits at most 5 seconds for it. It does not protect against other programs, and it is not reliable on NFS or SMB shares.
 - **Read-only folders**: when set, one check that every write passes refuses paths inside them, by file system identity and not by name only. Writes go through the parent folder opened as an `os.Root` and are checked again after the write. See [Read-only folders](#read-only-folders) and [SECURITY.md](SECURITY.md) for the limits.
-- **Markdown-only writes**: `create_note`, `append_to_note`, `edit_section`, `patch_note`, `update_frontmatter`, `move_note` and `delete_note` only operate on `.md` files.
+- **Markdown-only writes**: `create_note`, `append_to_note`, `edit_section`, `replace_note`, `update_frontmatter`, `move_note` and `delete_note` only operate on `.md` files.
 - **Writes go through `os.Root`**: every write, including each file `move_note` rewrites, is done through a Go `os.Root` opened on the vault, so a path or symlink cannot make a write land outside it.
 - **Move destinations**: `move_note` validates the destination before any write and again under the write lock, never overwrites a file, and refuses a symlinked source and a destination whose folders include a symlink. Known residual: a local process that replaces a vault folder with a relative symlink into `.obsidian` between that last check and the write can still redirect the moved note there; the write stays inside the vault.
 - **Symlinked notes**: a note that is a symlink is written through to its target, which must be a `.md` file inside the vault. `delete_note` on such a note deletes the target file and leaves the link in place, now dangling.

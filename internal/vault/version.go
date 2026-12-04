@@ -202,7 +202,7 @@ func (v *Vault) CreateNote(path, content string, frontmatter map[string]any) (No
 	if len(frontmatter) > 0 {
 		content, err = markdown.UpdateFrontmatter(content, frontmatter)
 		if err != nil {
-			// The note does not exist yet, so patch_note is no way out.
+			// The note does not exist yet, so replace_note is no way out.
 			err = withAdvice(err, "Omit the frontmatter parameter, or fix the frontmatter at the top of content")
 			return NoteSnapshot{}, fmt.Errorf("failed to add frontmatter: %w", err)
 		}
@@ -339,7 +339,7 @@ func (v *Vault) UpdateFrontmatter(arg string, updates map[string]any, expected s
 	}
 	return v.modifyNote(arg, rel, expected, func(current string) (string, error) {
 		out, err := markdown.UpdateFrontmatter(current, updates)
-		return out, withAdvice(err, "Edit the frontmatter with patch_note")
+		return out, withAdvice(err, "Edit the frontmatter with replace_note")
 	})
 }
 

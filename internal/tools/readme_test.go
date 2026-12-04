@@ -179,12 +179,12 @@ func TestReadmeExamplesParseAgainstSchemas(t *testing.T) {
 // toolVerbs are the first words of every tool name. A name in code or bold type
 // that starts with one of them is a tool name, so it must be registered.
 var toolVerbs = []string{
-	"get", "list", "search", "save", "create", "append", "patch", "update", "delete", "edit",
+	"get", "list", "search", "save", "create", "append", "replace", "update", "delete", "edit",
 	"move", "rename", "find", "query", "materialize",
 }
 
 // notTools are names that start with a tool verb but are values of a result.
-var notTools = map[string]bool{"search_limit_reached": true}
+var notTools = map[string]bool{"search_limit_reached": true, "replace_body": true}
 
 var (
 	codeName = regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`")

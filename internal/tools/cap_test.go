@@ -225,7 +225,7 @@ func TestEveryToolUnderCap10k(t *testing.T) {
 		check(ew, "append_to_note", map[string]any{"path": scratch, "content": "more\n"})
 		check(ew, "edit_section", map[string]any{"path": scratch, "heading": "Sec", "mode": "append", "content": "added\n"})
 		check(ew, "update_frontmatter", map[string]any{"path": scratch, "updates": map[string]any{"status": "y"}})
-		check(ew, "patch_note", map[string]any{"path": scratch, "content": "# S\n\nbody\n", "expected_version": ew.versionOf(scratch)})
+		check(ew, "replace_note", map[string]any{"path": scratch, "content": "# S\n\nbody\n", "expected_version": ew.versionOf(scratch)})
 		check(e10, "move_note", map[string]any{"path": hub, "new_path": "zz-cap/hub-moved.md", "dry_run": true})
 		// The tag held by the fewest notes above the 100 that each list of the
 		// report holds: the report is cut, and the rewrite does not dominate the

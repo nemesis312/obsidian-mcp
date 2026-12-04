@@ -56,6 +56,6 @@ var knownToolNames = []string{
 	"append_to_note", "create_note", "delete_note", "edit_section", "find_path", "get_canvas",
 	"get_frontmatter", "get_link_graph", "get_linked_mentions", "get_neighbors", "get_note", "get_note_metadata",
 	"get_orphaned_notes", "get_vault_overview", "list_all_tags",
-	"list_canvases", "list_unresolved_links", "list_vault_files", "move_note", "patch_note", "query_graph",
+	"list_canvases", "list_unresolved_links", "list_vault_files", "move_note", "replace_note", "query_graph",
 	"rename_tag", "search_notes", "update_frontmatter",
 }
