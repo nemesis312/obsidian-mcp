@@ -193,7 +193,9 @@ var (
 
 func TestReadmeToolNamesAreRegistered(t *testing.T) {
 	e := newEnv(t)
-	text := readReadme(t)
+	// The migration section names removed tools on purpose; the table test
+	// checks it against the migration table.
+	_, text := splitMigration(readReadme(t))
 	registered := map[string]bool{}
 	for _, n := range registeredToolNames(e) {
 		registered[n] = true
@@ -234,7 +236,7 @@ func TestReadmeToolNamesAreRegistered(t *testing.T) {
 
 	// The tool count in the README is the number of registered tools.
 	want := fmt.Sprintf("**%d MCP Tools**", len(registered))
-	if !strings.Contains(text, want) {
+	if !strings.Contains(readReadme(t), want) {
 		t.Errorf("the README does not say %q", want)
 	}
 }

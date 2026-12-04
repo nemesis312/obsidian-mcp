@@ -79,9 +79,7 @@ func init() {
 	// and write_sweep_test.go.
 }
 
-// minSweptTools is the least number of tools the sweep must cover; it only
-// goes up, so deleting declarations cannot make the sweep shrink unnoticed.
-const minSweptTools = 36
+
 
 // declaredSweepTools returns the declared tool names, sorted.
 func declaredSweepTools() []string {
@@ -168,8 +166,8 @@ func TestNoToolOutputContainsAbsolutePath(t *testing.T) {
 		}
 		t.Fatalf("tool set changed. Registered but not in the sweep (add declareSweep in your test file): %v. In the sweep but not registered: %v.", missing, extra)
 	}
-	if len(got) < minSweptTools {
-		t.Fatalf("the sweep covers %d tools, want at least %d", len(got), minSweptTools)
+	if len(got) != wantTools {
+		t.Fatalf("the sweep covers %d tools, want exactly %d", len(got), wantTools)
 	}
 
 	calls := map[string]int{}
