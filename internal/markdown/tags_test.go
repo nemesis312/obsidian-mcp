@@ -11,17 +11,17 @@ import (
 	"testing"
 )
 
-func TestParseInlineTags(t *testing.T) {
+func TestInlineTags(t *testing.T) {
 	content := `
 Some text with #tag1 and #tag2/nested.
 Also #another-tag here.
 `
 
-	tags := ParseInlineTags(content)
+	tags, _ := NoteTags(content, nil)
 
 	expected := []string{"tag1", "tag2/nested", "another-tag"}
 	if !reflect.DeepEqual(tags, expected) {
-		t.Errorf("ParseInlineTags() = %v, want %v", tags, expected)
+		t.Errorf("NoteTags() = %v, want %v", tags, expected)
 	}
 }
 
@@ -44,7 +44,7 @@ Another line with #oldtag here.`
 
 	result := RenameTag(content, "oldtag", "newtag")
 
-	tags := ParseInlineTags(result)
+	tags, _ := NoteTags(result, nil)
 
 	hasNewTag := false
 	hasOldTag := false
@@ -77,7 +77,7 @@ func TestNoteTags(t *testing.T) {
 		{"inline", "text #a and #b/c.\n", nil, []string{"a", "b/c"}},
 		{"code span and fence ignored", "x `#no` y #yes\n```\n#fenced\n```\n~~~\n#tilde\n~~~\n", nil, []string{"yes"}},
 		{"unicode", "una #acción y #año\n", nil, []string{"acción", "año"}},
-		{"numeric kept", "see #123 and #a1\n", nil, []string{"123", "a1"}},
+		{"pure number is not a tag", "see #123 and #a1 and #2024/q1 and #1984_\n", nil, []string{"a1", "2024/q1", "1984_"}},
 		{"url fragment and heading ignored", "# Title\nhttp://x.y/page#frag a#b\n", nil, nil},
 		{"consecutive", "#a #b #a\n", nil, []string{"a", "b"}},
 		{"frontmatter list", "", map[string]any{"tags": []any{"x", "#y", 3, "z w"}}, []string{"x", "y", "z", "w"}},
@@ -204,5 +204,97 @@ func TestScanInlineTagsMatchesTagToken(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("text %q: scanner %q, regexp %q", text, got, want)
 		}
+	}
+}
+
+// A tag needs a character that is not a number, as in Obsidian: #1984 is not a
+// tag, #y1984, #1984_ and #2024/q1 are. Unicode digits count as numbers.
+func TestPureNumberIsNotATag(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		fm      map[string]any
+		want    []string
+	}{
+		{"inline", "#1984 #y1984 #1984_ #2024/q1 #12 #\u0661\u0662\u0663 #\u00b2\n", nil, []string{"y1984", "1984_", "2024/q1"}},
+		{"nested", "#a/1984 #1984/a #1984/1985\n", nil, []string{"a/1984", "1984/a", "1984/1985"}},
+		{"frontmatter list", "", map[string]any{"tags": []any{"2024", "#2024", "q1", "2024/q1"}}, []string{"q1", "2024/q1"}},
+		{"frontmatter string", "", map[string]any{"tags": "2024, #1984 z9"}, []string{"z9"}},
+		{"number then tag", "#123#abc #123 #abc\n", nil, []string{"abc"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, _ := NoteTags(tt.content, tt.fm)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("NoteTags = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// NoteTags and the renamer read the same tags, on random text full of digits
+// and the characters around tags.
+func TestNoteTagsAndRenamerAgree(t *testing.T) {
+	alphabet := []string{"#", "#", "1", "9", "a", "Z", "_", "-", "/", " ", "\n", ".", ",", "\u0663", "\u00b2", "\u00e9", "2024", "y1", "#1984", " #q", "`"}
+	r := rand.New(rand.NewSource(11))
+	checked := 0
+	for n := 0; n < 5000; n++ {
+		var b strings.Builder
+		for i, m := 0, 1+r.Intn(16); i < m; i++ {
+			b.WriteString(alphabet[r.Intn(len(alphabet))])
+		}
+		text := b.String()
+		tags, _ := NoteTags(text, nil)
+		listed := map[string]bool{}
+		for _, tag := range tags {
+			listed[tag] = true
+			if !hasNonNumber(tag) {
+				t.Fatalf("%q: NoteTags lists the number %q", text, tag)
+			}
+			if !renamesTag(t, text, tag) {
+				t.Fatalf("%q: NoteTags lists %q, RenameNote does not rename it", text, tag)
+			}
+			checked++
+		}
+		// The renamer changes nothing for a tag (or parent) the list does not hold.
+		for _, probe := range []string{"1984", "2024", "12", "123", "9", "1"} {
+			covered := listed[probe]
+			for tag := range listed {
+				covered = covered || strings.HasPrefix(tag, probe+"/")
+			}
+			if !covered && renamesTag(t, text, probe) {
+				t.Fatalf("%q: RenameNote renames %q, NoteTags does not list it", text, probe)
+			}
+		}
+	}
+	if checked < 500 {
+		t.Errorf("only %d tags checked", checked)
+	}
+}
+
+// A pure-number name is refused by rename_tag's name rules, on either side.
+func TestRenameTagSkipsPureNumber(t *testing.T) {
+	for _, name := range []string{"123", "#2024", "1984", "\u0661\u0662"} {
+		if _, err := NormalizeTagName(name); err == nil {
+			t.Errorf("NormalizeTagName(%q) accepted a number", name)
+		}
+		if !IsPureNumberTag(strings.TrimPrefix(name, "#")) {
+			t.Errorf("IsPureNumberTag(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"y1984", "1984_", "2024/q1", "#a", "a1"} {
+		if _, err := NormalizeTagName(name); err != nil {
+			t.Errorf("NormalizeTagName(%q): %v", name, err)
+		}
+	}
+	// Renaming a number finds no tag, and renaming a tag to a number is the
+	// caller's refusal: the renamer never rewrites a pure-number token.
+	got := NewTagRenamer("123", "x").RenameInline("#123 #a\n")
+	if got != "#123 #a\n" {
+		t.Errorf("rename 123: %q", got)
+	}
+	out, changed, err := NewTagRenamer("2024", "x").RenameNote("---\ntags: [2024, q]\n---\n#2024 #q\n")
+	if err != nil || changed {
+		t.Errorf("rename 2024 in a note: %q %v %v", out, changed, err)
 	}
 }

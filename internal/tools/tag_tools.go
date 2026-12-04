@@ -114,7 +114,7 @@ func registerListAllTags(s *server.MCPServer, v *vault.Vault) {
 	newReadTool("list_all_tags",
 		"List the distinct tags of the vault, sorted by name, each with the number of notes that hold it. "+
 			"Returns at most 200 tags by default and 1,000 at most (limit). "+
-			"Tags come from the frontmatter tags and tag fields and from inline #tags in the text; tags inside code blocks and code spans are ignored, and letters of any language are allowed (#acción). "+
+			"Tags come from the frontmatter tags and tag fields and from inline #tags in the text; tags inside code blocks and code spans are ignored, letters of any language are allowed (#acción), and a name of only digits (#2024) is not a tag, as in Obsidian, so it is not listed (#y2024 and #2024/q1 are). "+
 			"Case matters: #Project and #project are two different tags, and a nested tag such as a/b is listed on its own; its count covers only the notes that hold a/b itself. "+
 			"The response has tags (each with tag and count), count (tags returned), total (distinct tags in the vault), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more tags exist. "+
@@ -205,7 +205,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 		"Rename a tag in every note of the vault: inline #tags in the text and the frontmatter tags and tag fields. "+
 			"A tag also covers its children: renaming a to b also renames a/x to b/x. "+
 			"Case matters: #Project and #project are different tags. Tags inside code blocks and code spans are not changed, and #ab is not a. "+
-			"Both names are checked first and nothing is changed when one is invalid (spaces, symbols, empty, or old_tag equal to new_tag). "+
+			"Both names are checked first and nothing is changed when one is invalid (spaces, symbols, empty, only digits, or old_tag equal to new_tag). "+
 			"There is no dry run: to preview, call list_vault_files with tags set to old_tag, which lists the notes this tool changes (a note with more than 128 distinct tags may be missing from that list, because the index keeps at most 128 per note). "+
 			"Every note is processed. A note that cannot be written is listed in failed_files and the others still change; there is no rollback. "+
 			"A note whose frontmatter cannot be read is listed in failed_files with the error starting 'frontmatter skipped', while the tags in its text are renamed. "+
@@ -214,7 +214,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 			"The counts are exact even when a list is cut. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
 		reqStrParam("old_tag", "Current tag name without the # sign. Case matters. A leading # is dropped.").maxLen(tagArgMaxBytes),
-		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only. A leading # is dropped.").maxLen(tagArgMaxBytes),
+		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only, and at least one character that is not a digit. A leading # is dropped.").maxLen(tagArgMaxBytes),
 	).readOnlyMode(roSkip).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {

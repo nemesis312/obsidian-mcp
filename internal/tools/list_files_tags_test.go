@@ -240,3 +240,30 @@ func TestListVaultFilesTagsSentEmptyIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A name of only digits is not a tag: the filter and rename_tag refuse it,
+// and list_all_tags does not list it.
+func TestPureNumberTagsAtTheTools(t *testing.T) {
+	e := newEnv(t)
+	e.write("a.md", "#2024 #y2024 #2024/q1\n")
+	for _, tool := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"list_vault_files", map[string]any{"tags": []any{"2024"}}},
+		{"rename_tag", map[string]any{"old_tag": "2024", "new_tag": "x"}},
+		{"rename_tag", map[string]any{"old_tag": "y2024", "new_tag": "2025"}},
+	} {
+		text, isErr := e.call(tool.name, tool.args)
+		if !isErr || !strings.Contains(text, "digit") {
+			t.Errorf("%s %v: error %v: %.200s", tool.name, tool.args, isErr, text)
+		}
+	}
+	text := e.mustCall("list_all_tags", map[string]any{})
+	if strings.Contains(text, `"tag":"2024"`) || !strings.Contains(text, `"tag":"y2024"`) || !strings.Contains(text, `"tag":"2024/q1"`) {
+		t.Errorf("list_all_tags: %s", text)
+	}
+	if text := e.mustCall("list_vault_files", map[string]any{"tags": []any{"2024/q1"}}); !strings.Contains(text, "a.md") {
+		t.Errorf("2024/q1 filter: %s", text)
+	}
+}

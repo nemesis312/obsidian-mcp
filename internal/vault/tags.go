@@ -71,6 +71,9 @@ func (v *Vault) checkTagArg(tag string) (string, error) {
 	}
 	norm, err := markdown.NormalizeTagName(tag)
 	if err != nil {
+		if markdown.IsPureNumberTag(strings.TrimPrefix(tag, "#")) {
+			return "", argErrorf("tag is only digits, which is not a tag (as in Obsidian): a tag needs a character that is not a digit, for example y2024 or 2024/q1")
+		}
 		return "", argErrorf("tag is not a valid tag name: it may hold letters, digits, _, - and /, with no spaces and no # except one leading #")
 	}
 	if strings.HasSuffix(norm, "/") || strings.Contains(norm, "//") {

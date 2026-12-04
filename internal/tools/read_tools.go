@@ -132,7 +132,7 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 			"Returns at most 200 paths by default and 1,000 at most (limit). "+
 			"folder limits the list to one folder and its subfolders. "+
 			"tags limits the list to the notes that hold every one of the tags, given without the # sign: a tag also covers its children (a lists the notes that hold a or a/b), "+
-			"case matters (#Project and #project are different tags), tags inside code blocks and code spans are ignored, and letters of any language are allowed. "+
+			"case matters (#Project and #project are different tags), tags inside code blocks and code spans are ignored, letters of any language are allowed, and a name of only digits (#2024) is not a tag, as in Obsidian (#y2024 and #2024/q1 are). "+
 			"These are the notes rename_tag changes for the same tag, except that the index keeps at most 128 distinct tags per note: a tag beyond them is not listed here, though rename_tag still renames it. "+
 			"An invalid tag name (spaces, symbols) is refused. To see which tags exist, call list_all_tags. "+
 			"The response has files, count (paths in this response), total (all paths that match) and truncated. "+
