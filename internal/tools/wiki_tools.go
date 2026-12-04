@@ -81,7 +81,7 @@ func registerListStaleNotes(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. "+
 			"The other lint lists are get_orphaned_notes and list_unresolved_links (both take a folder), and list_uningested_sources for raw sources no note links to.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err == nil {
 			err = cur.keyed()
@@ -174,7 +174,7 @@ func registerListUningestedSources(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. "+
 			"The other lint lists are get_orphaned_notes and list_unresolved_links (both take a folder), and list_stale_notes for old notes.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err == nil {
 			err = cur.keyed()

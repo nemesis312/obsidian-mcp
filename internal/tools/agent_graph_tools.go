@@ -98,7 +98,7 @@ func registerQueryGraph(s *server.MCPServer, v *vault.Vault) {
 			"For ranked keyword results use search_notes. To list the links of one note use get_neighbors. For the route between two notes use find_path.",
 		params...,
 	)
-	def.add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	def.add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		query, seeds, tooLong := a.Str("query"), a.List("seeds"), a.LongItems("seeds")
 		if strings.TrimSpace(query) == "" && len(seeds) == 0 && len(tooLong) == 0 {
 			return errorResult("Give query (words to search for) or seeds (note paths or names) to start from.")
@@ -357,13 +357,13 @@ func registerGetNeighbors(s *server.MCPServer, v *vault.Vault) {
 			"truncated is true when the list is not complete for any reason: more pages exist, or visit_capped or scan_capped is true. A neighbor cut by a walk limit cannot be reached by paging: narrow the walk with relation, direction or a lower depth. "+
 			"notes says in plain words anything that was cut, incomplete or may have changed between pages. "+
 			"For a connected answer to a question use query_graph. For the route between two notes use find_path.",
-		reqStrParam("path", "The note to start from: a vault-relative path or a note name."),
+		reqStrParam("path", "The note to start from: a vault-relative path or a note name.").notePathArg(),
 		enumParam("direction", "out follows links the note makes, in follows links to the note, both follows both.", "both", "out", "in", "both"),
 		intParam("depth", "How many link hops to follow. 1 is the note's direct links.", neighborsDefaultDepth, 1, neighborsMaxDepth),
 		strParam("relation", relationDesc),
 		limitParam(neighborsDefaultLimit, neighborsMaxLimit),
 		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -579,12 +579,12 @@ func registerFindPath(s *server.MCPServer, v *vault.Vault) {
 			"When found is false, reason is no_path_within_depth, disconnected or search_limit_reached, and notes says what it means and what to try next. "+
 			"An endpoint that is unknown, ambiguous, an unresolved link target or an attachment is an error that says whether from or to is wrong. "+
 			"To list all the links around one note use get_neighbors. For a connected answer to a question use query_graph.",
-		reqStrParam("from", "The note to start from: a vault-relative path or a note name."),
-		reqStrParam("to", "The note to reach: a vault-relative path or a note name."),
+		reqStrParam("from", "The note to start from: a vault-relative path or a note name.").notePathArg(),
+		reqStrParam("to", "The note to reach: a vault-relative path or a note name.").notePathArg(),
 		enumParam("direction", "any follows links both ways; out follows only links from from, forwards.", "any", "any", "out"),
 		strParam("relation", relationDesc),
 		intParam("max_depth", "Most hops to try.", pathDefaultDepth, 1, pathMaxDepth),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		rel, err := index.ParseRelation(a.Str("relation"))
 		if err != nil {
 			return errorResult(err.Error())

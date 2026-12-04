@@ -101,7 +101,7 @@ func registerSearchNotes(s *server.MCPServer, v *vault.Vault) {
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To list files by folder, use list_vault_files. To get the notes around a question, the matches and the notes they link to, in one answer that fits a token budget, use query_graph.",
 		searchParams()...,
-	).add(s, searchHandler(v, false))
+	).add(s, v, searchHandler(v, false))
 }
 
 // searchHandler is the handler of search_notes (memory false) and of
@@ -319,7 +319,7 @@ func registerVaultOverview(s *server.MCPServer, v *vault.Vault) {
 			"The response has hints that name the next tool to call, and notes with anything to know about the numbers. "+
 			"It reads no note files.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		f := a.Filter()
 		ov, extras, err := v.OverviewWithExtras(f, a.Int("top"))
 		if err != nil {

@@ -123,7 +123,7 @@ func objectArgsAsText(d *toolDef, req mcp.CallToolRequest, names []string) mcp.C
 // (the declared parameters are read and checked, an error carries the argument
 // notes, a result of a write tool always has notes) and, first, turns object
 // arguments into text. The schema lists each object parameter as an object.
-func (d *toolDef) addCustom(s *server.MCPServer, objects []string, patch func(in *mcp.ToolInputSchema), h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+func (d *toolDef) addCustom(s *server.MCPServer, v *vault.Vault, objects []string, patch func(in *mcp.ToolInputSchema), h func(ctx context.Context, a *args) *mcp.CallToolResult) {
 	tool := d.mcpTool()
 	for _, name := range objects {
 		if p, ok := tool.InputSchema.Properties[name].(map[string]any); ok {
@@ -138,6 +138,7 @@ func (d *toolDef) addCustom(s *server.MCPServer, objects []string, patch func(in
 		if err != nil {
 			return errorResult(withNotes(err.Error(), a)), nil
 		}
+		d.noteIgnoredFragments(v, a)
 		res := h(ctx, a)
 		if res == nil {
 			return nil, nil
@@ -191,7 +192,7 @@ func registerCreateNote(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("path", "Path of the new note, for example folder/note.md. .md is added when missing. A leading / means the vault root."),
 		contentParam("content", "Text of the note, written exactly as sent. An empty string is allowed. At most 8 MiB."),
 		objectParam("frontmatter", "Fields to write as frontmatter, for example {\"title\": \"T\", \"tags\": [\"a\"]}. An object, or a JSON string that holds an object (for clients that send nested values as strings).", false),
-	).addCustom(s, []string{"frontmatter"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, []string{"frontmatter"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		fm, err := objectArg(a, "frontmatter")
 		if err != nil {
 			return errorResult(err.Error())
@@ -214,10 +215,10 @@ func registerAppendToNote(s *server.MCPServer, v *vault.Vault) {
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		false,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		contentParam("content", "Text to append, written exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.AppendToNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
 			return writeFailure(v, "append", err)
@@ -234,10 +235,10 @@ func registerReplaceNote(s *server.MCPServer, v *vault.Vault) {
 			"content is written exactly as sent (an empty string empties the note). "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		contentParam("content", "New content of the note, written exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
-	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		snap, err := v.ReplaceNote(a.Str("path"), a.Str("content"), a.Str("expected_version"))
 		if err != nil {
 			return writeFailure(v, "replace note", err)
@@ -258,10 +259,10 @@ func registerUpdateFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			"A misspelt expected_version is an error, never a skipped check. "+
 			"Returns success, path, version (the new version) and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		objectParam("updates", "Frontmatter fields to set, for example {\"status\": \"done\", \"old\": null}. A null value deletes the field. An object, or a JSON string that holds an object (for clients that send nested values as strings).", true),
 		versionParam(versionDesc+"Optional: when sent and the note changed since, the write is refused with the current version."),
-	).addCustom(s, []string{"updates"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, []string{"updates"}, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		updates, err := objectArg(a, "updates")
 		if err != nil {
 			return errorResult(err.Error())
@@ -283,9 +284,9 @@ func registerDeleteNote(s *server.MCPServer, v *vault.Vault) {
 		"Delete a note from the vault. Requires expected_version (the version from get_note); the call is refused, with nothing changed, and the current version is returned when the note changed. "+
 			"Returns success, path and notes. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		versionParam(versionDesc+"Required: the call is refused with the current version if the note changed."),
-	).addCustom(s, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).addCustom(s, v, nil, requireInSchema("expected_version"), func(ctx context.Context, a *args) *mcp.CallToolResult {
 		path, err := v.DeleteNote(a.Str("path"), a.Str("expected_version"))
 		if err != nil {
 			return writeFailure(v, "delete note", err)
@@ -308,12 +309,12 @@ func registerEditSection(s *server.MCPServer, v *vault.Vault) {
 			"content is written exactly as sent. "+
 			"Returns success, path, version (the new version) and notes. A misspelt mode or expected_version is an error, never a different action. Unknown or misspelt parameters are refused with nothing changed.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		reqStrParam("heading", "Heading text of the section, for example \"Risks\", or \"Plan > Risks\" when the text is not unique."),
 		enumParam("mode", modeDesc, "append", "replace", "append", "prepend").req().guard(),
 		contentParam("content", "Text to write, exactly as sent. At most 8 MiB."),
 		versionParam(versionDesc+"Required for mode=replace; optional otherwise: when sent and the note changed since, the write is refused with the current version."),
-	).addCustom(s, nil, func(in *mcp.ToolInputSchema) {
+	).addCustom(s, v, nil, func(in *mcp.ToolInputSchema) {
 		if m, ok := in.Properties["mode"].(map[string]any); ok {
 			delete(m, "default")
 			m["description"] = modeDesc + " One of: replace, append, prepend."
@@ -508,11 +509,11 @@ func registerMoveNote(s *server.MCPServer, v *vault.Vault) {
 			"Each list holds at most 100 entries, sorted by path, and an updated entry lists at most 20 links; failed_total, updated_total, warnings_total and links_total are exact, truncated says a list was cut, and notes says how much. "+
 			"An unknown or misspelt parameter name (for example dry_runn) is refused with nothing moved, never ignored; dry_run or expected_version sent empty is refused too.",
 		true,
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		reqStrParam("new_path", "Vault-relative destination path, for example \"Archive/Old note\" (.md is optional). Must not exist yet."),
 		versionParam(versionDesc+"Optional, but required when new_path is inside a hidden folder: when sent and the note changed since, the move is refused with the current version."),
 		boolParam("dry_run", "When true, preview the move and its link rewrites and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
-	).readOnlyMode(roBoth).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roBoth).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MoveNote(ctx, a.Str("path"), a.Str("new_path"), a.Str("expected_version"), a.Bool("dry_run"))
 		if err != nil {
 			return writeFailure(v, "move", err)

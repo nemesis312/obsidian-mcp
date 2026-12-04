@@ -276,3 +276,96 @@ func TestOnDiskNameStillCanonicalizes(t *testing.T) {
 		}
 	}
 }
+
+func TestAddressFragmentStripped(t *testing.T) {
+	v := addressVault(t)
+	for _, in := range []string{
+		"Deep Note#Heading", "deep note#^abc123", "Deep Note#", "sub/Deep Note#Intro",
+		"sub/Deep Note.md#Intro", "/sub/Deep Note#H", `sub\Deep Note#H`, "Deep Note#a#b",
+	} {
+		got, err := v.AddressNote(in)
+		if err != nil || got != "sub/Deep Note.md" {
+			t.Errorf("AddressNote(%q) = %q, %v; want sub/Deep Note.md", in, got, err)
+		}
+		if frag := v.IgnoredFragment(in); !strings.HasPrefix(frag, "#") || !strings.HasSuffix(in, frag) {
+			t.Errorf("IgnoredFragment(%q) = %q", in, frag)
+		}
+	}
+	for _, in := range []string{"Nope#H", "#Heading", "#", "Dup#H"} {
+		_, err := v.AddressNote(in)
+		if err == nil {
+			t.Errorf("AddressNote(%q): want an error", in)
+		}
+		if frag := v.IgnoredFragment(in); frag != "" {
+			t.Errorf("IgnoredFragment(%q) = %q, want none", in, frag)
+		}
+	}
+	// The not-found text names what the caller sent, fragment included.
+	if _, err := v.AddressNote("Nope#H"); err == nil || err.Error() != "note not found: Nope#H" {
+		t.Errorf("AddressNote(Nope#H) err = %v", err)
+	}
+	// A stripped name that is ambiguous stays ambiguous.
+	var amb *AmbiguousNoteError
+	if _, err := v.AddressNote("Dup#H"); !errors.As(err, &amb) {
+		t.Errorf("AddressNote(Dup#H) = %v; want *AmbiguousNoteError", err)
+	}
+}
+
+func TestAddressFragmentExactWins(t *testing.T) {
+	v := addressVault(t)
+	writeRaw(t, v, "Hash#1.md", "exact")
+	writeRaw(t, v, "Hash.md", "base")
+	writeRaw(t, v, "dir/C#.md", "csharp")
+	for _, c := range []struct{ in, want string }{
+		{"Hash#1", "Hash#1.md"},
+		{"Hash#1.md", "Hash#1.md"},
+		{"hash#1", "Hash#1.md"},
+		{"dir/C#", "dir/C#.md"},
+		{"C#", "dir/C#.md"},
+		{"Hash#2", "Hash.md"}, // no such exact note: the name before the # wins
+	} {
+		got, err := v.AddressNote(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("AddressNote(%q) = %q, %v; want %q", c.in, got, err, c.want)
+		}
+	}
+	for _, in := range []string{"Hash#1", "Hash#1.md", "dir/C#"} {
+		if frag := v.IgnoredFragment(in); frag != "" {
+			t.Errorf("IgnoredFragment(%q) = %q; the note was found as written", in, frag)
+		}
+	}
+}
+
+// The fragment never widens what is reachable: the name before it goes
+// through the same validation as any argument.
+func TestAddressFragmentNoBypass(t *testing.T) {
+	v := addressVault(t)
+	writeRaw(t, v, "x.md", "x")
+	for _, in := range []string{".obsidian/x#y", ".git/config#y", "sub/../.git/x#y", ".OBSIDIAN/x#y"} {
+		_, err := v.AddressNote(in)
+		if violationCode(err) != CodePathProtected {
+			t.Errorf("AddressNote(%q) err = %v; want a protected-folder PathViolation", in, err)
+		}
+		if frag := v.IgnoredFragment(in); frag != "" {
+			t.Errorf("IgnoredFragment(%q) = %q", in, frag)
+		}
+	}
+	// A fragment in the middle of a folder name: the part before it is
+	// looked up like any name and finds no note.
+	for _, in := range []string{"sub/.obsidian#y/z", ".obsidian#y", "sub/../.git#y"} {
+		if got, err := v.AddressNote(in); err == nil {
+			t.Errorf("AddressNote(%q) = %q; want an error", in, got)
+		}
+	}
+	abs := filepath.Join(v.Root(), "x.md")
+	for _, in := range []string{"../x#y", "../../etc/passwd#y", abs + "#y", "/../x#y", "sub/../../x#y"} {
+		got, err := v.AddressNote(in)
+		if err == nil {
+			t.Errorf("AddressNote(%q) = %q; want an error", in, got)
+			continue
+		}
+		if strings.Contains(err.Error(), v.Root()) {
+			t.Errorf("AddressNote(%q) leaks the root: %v", in, err)
+		}
+	}
+}

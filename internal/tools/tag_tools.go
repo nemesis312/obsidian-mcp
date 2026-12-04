@@ -122,7 +122,7 @@ func registerListAllTags(s *server.MCPServer, v *vault.Vault) {
 			"The vault index keeps at most 20,000 distinct tags; notes beyond that are flagged in notes. "+
 			"To list the notes of one tag, call list_vault_files with tags.",
 		limitParam(tagsDefaultLimit, tagsMaxLimit), cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -215,7 +215,7 @@ func registerRenameTag(s *server.MCPServer, v *vault.Vault) {
 		true,
 		reqStrParam("old_tag", "Current tag name without the # sign. Case matters. A leading # is dropped.").maxLen(tagArgMaxBytes),
 		reqStrParam("new_tag", "New tag name without the # sign. Letters, digits, _, - and / only, and at least one character that is not a digit. A leading # is dropped.").maxLen(tagArgMaxBytes),
-	).readOnlyMode(roSkip).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).readOnlyMode(roSkip).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.RenameTagContext(ctx, a.Str("old_tag"), a.Str("new_tag"))
 		if err != nil {
 			return errorResult(scrubRoot("failed to rename tag: "+err.Error(), v.Root()))
@@ -319,7 +319,7 @@ func registerListCanvases(s *server.MCPServer, v *vault.Vault) {
 			"The response has canvases (vault-relative paths; pass one to get_canvas), count (paths returned), total (all canvas files), truncated and notes. "+
 			"Paging: when next_cursor is present, call again with the same arguments and cursor set to next_cursor, unchanged. next_cursor is present only when more canvases exist.",
 		limitParam(canvasesDefaultLimit, canvasesMaxLimit), cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -448,7 +448,7 @@ func registerGetCanvas(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("path", "Vault-relative path of the .canvas file, from list_canvases."),
 		intParam("limit", "Most nodes to return in this call.", canvasNodesDefault, 1, canvasNodesMax),
 		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor() // checked first: a cursor for other arguments is refused before anything is read
 		if err != nil {
 			return errorResult(err.Error())

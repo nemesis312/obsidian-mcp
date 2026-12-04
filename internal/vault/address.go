@@ -98,6 +98,56 @@ func (v *Vault) AddressNote(arg string) (string, error) { return v.addressNote(a
 // addressNote is AddressNote. With refresh false it trusts the index as it is
 // (the caller refreshed it for this call) and never stat-walks.
 func (v *Vault) addressNote(arg string, refresh bool) (string, error) {
+	rel, _, err := v.addressNoteFragment(arg, refresh)
+	return rel, err
+}
+
+// IgnoredFragment returns the part of arg from its first "#" on when
+// addressing arg drops it: a link-style "Note#Heading" or "Note#^block" whose
+// exact path and exact name match no note, but whose name before the "#"
+// does. It is "" when arg names a note as written (a note whose real name
+// contains "#" wins), when arg has no "#" and when arg addresses no note.
+func (v *Vault) IgnoredFragment(arg string) string {
+	if !strings.Contains(arg, "#") {
+		return ""
+	}
+	if _, frag, err := v.addressNoteFragment(arg, true); err == nil {
+		return frag
+	}
+	return ""
+}
+
+// addressNoteFragment is addressNote that also returns the fragment it
+// dropped. Only after the exact path and the exact name both found no note,
+// and only when arg has a "#", the part from the first "#" is dropped and
+// the rest goes through the same lookup: relArg, ValidatePath, the protected
+// and outside checks and the name resolution. So the fragment can only make
+// a call succeed on a note the name before it addresses, never reach a
+// folder or path the name alone would not.
+func (v *Vault) addressNoteFragment(arg string, refresh bool) (rel, frag string, err error) {
+	rel, err = v.addressNoteExact(arg, refresh)
+	var nf *notFoundError
+	i := strings.IndexByte(arg, '#')
+	if err == nil || i < 0 || !errors.As(err, &nf) {
+		return rel, "", err
+	}
+	base := arg[:i]
+	if strings.TrimSpace(base) == "" {
+		return "", "", err
+	}
+	rel2, err2 := v.addressNoteExact(base, refresh)
+	switch {
+	case err2 == nil:
+		return rel2, arg[i:], nil
+	case errors.As(err2, &nf):
+		return "", "", err // the message names what the caller sent
+	}
+	return "", "", err2
+}
+
+// addressNoteExact is the lookup by path and by name, with no fragment
+// handling.
+func (v *Vault) addressNoteExact(arg string, refresh bool) (string, error) {
 	rel, err := v.relArg(arg)
 	if err != nil {
 		return "", err

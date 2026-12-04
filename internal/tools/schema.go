@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
+	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/mark3labs/mcp-go/server"
@@ -19,10 +20,10 @@ import (
 //
 //	func registerFoo(s *server.MCPServer, v *vault.Vault) {
 //		newReadTool("foo", "What it does, returns, limits, paging, when to prefer another tool.",
-//			reqStrParam("path", notePathDesc),
+//			reqStrParam("path", notePathDesc).notePathArg(),
 //			limitParam(50, 200),
 //			cursorParam(),
-//		).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+//		).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 //			cur, err := a.Cursor()
 //			if err != nil {
 //				return errorResult(err.Error())
@@ -88,6 +89,7 @@ type param struct {
 	endOfDay    bool // kDate: a date-only value means the end of that day
 	noFp        bool // left out of the cursor fingerprint
 	isGuard     bool // protects a write: sent empty or null is an error
+	notePath    bool // kString: names an existing note, so "Note#Heading" is addressed by "Note" (noteIgnoredFragments)
 }
 
 // strParam is an optional text parameter. Leading and trailing spaces are
@@ -210,6 +212,9 @@ func (p param) truncating() param { p.truncate = true; return p }
 // mode): a call that sends it null or empty is refused instead of falling back
 // to the default, which would let the action go ahead unprotected.
 func (p param) guard() param { p.isGuard = true; return p }
+
+// notePathArg marks p as the address of an existing note (a path or a name).
+func (p param) notePathArg() param { p.notePath = true; return p }
 
 // notInCursor leaves p out of the cursor fingerprint: a cursor stays valid
 // when p changes between pages. limit and cursor are always left out.
@@ -401,12 +406,13 @@ func (d *toolDef) mcpTool() mcp.Tool {
 //     fails because of it;
 //   - a successful result of a write tool always has a "notes" member: the
 //     handler's own, or the argument notes if it left it out.
-func (d *toolDef) add(s *server.MCPServer, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
+func (d *toolDef) add(s *server.MCPServer, v *vault.Vault, h func(ctx context.Context, a *args) *mcp.CallToolResult) {
 	addToolWithHint(s, d.mcpTool(), capHint{Text: d.hintText, Needs: d.hintNeeds}, func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		a, err := d.parse(req)
 		if err != nil {
 			return errorResult(withNotes(err.Error(), a)), nil
 		}
+		d.noteIgnoredFragments(v, a)
 		res := h(ctx, a)
 		if res == nil {
 			return nil, nil
@@ -419,6 +425,26 @@ func (d *toolDef) add(s *server.MCPServer, h func(ctx context.Context, a *args) 
 		}
 		return res, nil
 	})
+}
+
+// noteIgnoredFragments adds a note for each note-path argument of the call
+// whose "#heading" or "#^block" part addressing drops (vault.IgnoredFragment).
+// It runs before the handler, so the note travels with the others. A tool
+// without a vault (a test probe) has none.
+func (d *toolDef) noteIgnoredFragments(v *vault.Vault, a *args) {
+	if v == nil {
+		return
+	}
+	for _, p := range d.params {
+		if !p.notePath {
+			continue
+		}
+		if arg, _ := a.vals[p.name].(string); strings.Contains(arg, "#") {
+			if frag := v.IgnoredFragment(arg); frag != "" {
+				a.notes.Addf("The part of %s from # on was ignored: a heading or block reference is not part of a note name, so the note was found by the name before it.", p.name)
+			}
+		}
+	}
 }
 
 // withNotes appends the argument notes to an error message.

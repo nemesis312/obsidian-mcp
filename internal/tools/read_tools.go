@@ -140,7 +140,7 @@ func registerListVaultFiles(s *server.MCPServer, v *vault.Vault) {
 			"A path may be passed to get_note. "+
 			"To find notes by words, use search_notes. For counts and a map of the vault, use get_vault_overview.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -324,11 +324,11 @@ func registerGetNote(s *server.MCPServer, v *vault.Vault) {
 			"Pass the version of the first part as expected_version on the next parts to get an error when that happens. "+
 			"Pass version as expected_version when you replace or delete the note. "+
 			"To find a passage in a long note without reading it all, use search_notes. To read only the frontmatter, use get_frontmatter.",
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		intParam("offset", "Byte offset where this part starts. Use 0 for the start of the note, or the next_offset of the previous response. Bytes, not characters.", 0, 0, getNoteMaxOffset),
 		intParam("max_bytes", "Most bytes of note text to return in this call. The response can hold fewer when the text is costly to escape.", getNoteDefaultBytes, getNoteMinBytes, getNoteMaxBytes),
 		strParam("expected_version", "Optional. The version returned with the first part. When the note no longer has it, the call fails instead of returning a part of a changed note."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		offset := a.Int("offset")
 		snap, size, _, err := v.ReadNoteRange(ctx, a.Str("path"), offset, a.Int("max_bytes"))
 		if err != nil {
@@ -450,8 +450,8 @@ func registerGetFrontmatter(s *server.MCPServer, v *vault.Vault) {
 			"Only the start of the note is read, however long the note is. "+
 			"The frontmatter is returned when it is at most 90,000 bytes as JSON and fits in the response (about 100 KB once quotes, line breaks and < > & characters are escaped); otherwise the call is an error that says which limit was exceeded, and the note can still be read with get_note. "+
 			"To read the whole note, use get_note. For links and tags as well, use get_note_metadata.",
-		reqStrParam("path", notePathDesc),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		reqStrParam("path", notePathDesc).notePathArg(),
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		rel, err := v.AddressNote(a.Str("path"))
 		if err != nil {
 			return toolError(v, err)
@@ -537,8 +537,8 @@ func registerGetNoteMetadata(s *server.MCPServer, v *vault.Vault) {
 			"A larger frontmatter is left out and frontmatter_too_large is true: read it with get_frontmatter, which returns it when it fits a response (up to 90,000 bytes as JSON, about 100 KB after escaping), and only if that also refuses, with get_note. "+
 			fmt.Sprintf("A note over %s bytes (64 MiB) is refused, because the version is computed over the whole note; use get_frontmatter and get_neighbors for it. ", commaInt(vault.MaxNoteBytes))+
 			"It does not return the note text: use get_note for that.",
-		reqStrParam("path", notePathDesc),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+		reqStrParam("path", notePathDesc).notePathArg(),
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		// One stat walk addresses the note and reads both edge lists.
 		rel, outEdges, backEdges, err := v.NoteLinkEdges(a.Str("path"))
 		if err != nil {

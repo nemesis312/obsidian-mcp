@@ -241,7 +241,7 @@ func registerGetOrphanedNotes(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
 			"For the number of orphans without the list, use get_vault_overview. To see the links of one note, use get_neighbors.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -345,10 +345,10 @@ func registerGetLinkedMentions(s *server.MCPServer, v *vault.Vault) {
 			"A note found under two names (its file name and an alias) can be listed twice across pages. "+
 			"Each page costs one walk of the vault and reads up to 400 notes, so a full export is one walk per page. "+
 			"To see the notes that already link here, use get_neighbors with direction in. To find notes by keywords, use search_notes.",
-		reqStrParam("path", notePathDesc),
+		reqStrParam("path", notePathDesc).notePathArg(),
 		intParam("limit", "Most mentions to return in this call.", mentionsDefault, 1, mentionsMax),
 		cursorParam(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -512,7 +512,7 @@ func registerGetLinkGraph(s *server.MCPServer, v *vault.Vault) {
 			"To rebuild the whole graph, join the edges of every page and merge the nodes by kind and id (a ghost can appear on several pages). "+
 			"For one note use get_neighbors; for counts and hubs use get_vault_overview.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())
@@ -695,7 +695,7 @@ func registerListUnresolvedLinks(s *server.MCPServer, v *vault.Vault) {
 			"Paging: when next_cursor is present, call again with the same folder and cursor set to next_cursor, unchanged. "+
 			"For the number of missing targets without the list, use get_vault_overview. To see every link of one note, use get_neighbors with direction out.",
 		params...,
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		cur, err := a.Cursor()
 		if err != nil {
 			return errorResult(err.Error())

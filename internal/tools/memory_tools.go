@@ -78,7 +78,7 @@ func registerSaveMemory(s *server.MCPServer, v *vault.Vault) {
 		listParam("derived_from", "Notes this memory was derived from (a raw source, for example): file names or vault paths, not titles.", memory.MaxLinks),
 		boolParam("replace_body", "When true, content replaces the whole body instead of being added as an entry. Needs expected_version.", false),
 		versionParam(versionDesc+"Required with replace_body; optional otherwise, where a different version is refused with nothing changed."),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		req := memory.Save{
 			Project: a.Str("project"), Title: a.Str("title"), Type: a.Str("type"), ID: a.Str("id"),
 			Status: a.Str("status"), Outcome: a.Str("outcome"), Correction: a.Str("correction"), Content: a.Str("content"),
@@ -162,7 +162,7 @@ func registerSearchMemory(s *server.MCPServer, v *vault.Vault) {
 			"notes lists in plain words anything that was cut, ignored or may be out of date. "+
 			"To see what matters at the start of a task, use get_session_context. To search all notes, use search_notes; to get the notes around a question and the notes they link to, use query_graph.",
 		searchParams()...,
-	).memoryScope().add(s, searchHandler(v, true))
+	).memoryScope().add(s, v, searchHandler(v, true))
 }
 
 // ---------------------------------------------------------------------------
@@ -194,7 +194,7 @@ func registerGetSessionContext(s *server.MCPServer, v *vault.Vault) {
 		strParam("project", "Project to describe, as used in save_memory. Leave empty to list the projects that have memories."),
 		intParam("max_tokens", "Token budget of the items, estimated as one token per 4 bytes of text.", vault.DefaultContextTokens, 1, vault.MaxContextTokens),
 		boolParam("include_closed", "When true, also list resolved bugs, superseded or resolved decisions and their notes. Default false.", false),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.SessionContext(ctx, vault.ContextRequest{
 			Project: a.Str("project"), MaxTokens: a.Int("max_tokens"), IncludeClosed: a.Bool("include_closed"),
 		})
@@ -285,7 +285,7 @@ func registerMaterializeLessons(s *server.MCPServer, v *vault.Vault) {
 		reqStrParam("project", "Project whose lessons to write, as used in save_memory. Required."),
 		intParam("max_lessons", "Most lessons the block lists.", vault.DefaultLessons, 1, index.MaxLessons),
 		boolParam("dry_run", "When true, show the action and the block and write nothing. Sent empty or null it is refused, never read as false.", false).guard(),
-	).add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).add(s, v, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		res, err := v.MaterializeLessons(ctx, a.Str("project"), a.Int("max_lessons"), a.Bool("dry_run"))
 		if err != nil {
 			return toolError(v, err)

@@ -80,7 +80,7 @@ func registerGetServerVersion(s *server.MCPServer, _ *vault.Vault) {
 			"The server never updates itself: when update_available is true, tell the user, who installs the new release (how_to_update says how). "+
 			"Returns name, version, commit, date, go_version, latest_checked, how_to_update and notes; with a check also latest, update_available (left out when it cannot be told) and release_url.",
 		boolParam("check_latest", "true to make one request to the GitHub Releases API and compare the latest release with this version. Default false: no request.", false),
-	).openWorld().add(s, func(ctx context.Context, a *args) *mcp.CallToolResult {
+	).openWorld().add(s, nil, func(ctx context.Context, a *args) *mcp.CallToolResult {
 		serverState.RLock()
 		info, disabled, check := serverState.info, serverState.disabled, serverState.check
 		serverState.RUnlock()

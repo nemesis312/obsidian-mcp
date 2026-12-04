@@ -40,7 +40,7 @@ func AddProbeWriteTool(s *server.MCPServer, acted *atomic.Int64) {
 		strParam("expected_version", "Version the note must have.").guard(),
 		enumParam("mode", "How to write.", "append", "append", "replace").guard(),
 		strParam("content", "Text to write, kept exactly.").rawText(),
-	).add(s, func(_ context.Context, a *args) *mcp.CallToolResult {
+	).add(s, nil, func(_ context.Context, a *args) *mcp.CallToolResult {
 		if a.Bool("dry_run") {
 			return jsonResult(map[string]any{"dry_run": true, "would_write": a.Str("path")})
 		}
