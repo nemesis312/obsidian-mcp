@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -118,5 +121,24 @@ func TestStartupReport(t *testing.T) {
 	}
 	if got := startupLines(plain); len(got) != 0 {
 		t.Errorf("no read-only folder, no lines; got %q", got)
+	}
+}
+
+func TestShutdownError(t *testing.T) {
+	boom := errors.New("boom")
+	for _, tc := range []struct {
+		name string
+		in   error
+		want error
+	}{
+		{"nil", nil, nil},
+		{"canceled", context.Canceled, nil},
+		{"wrapped canceled", fmt.Errorf("listen: %w", context.Canceled), nil},
+		{"other", boom, boom},
+		{"deadline", context.DeadlineExceeded, context.DeadlineExceeded},
+	} {
+		if got := shutdownError(tc.in); !errors.Is(got, tc.want) && got != tc.want {
+			t.Errorf("%s: shutdownError(%v) = %v, want %v", tc.name, tc.in, got, tc.want)
+		}
 	}
 }

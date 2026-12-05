@@ -220,3 +220,13 @@ func TestReadmeMigrationTableMatches(t *testing.T) {
 		t.Errorf("the README migration section does not list these tools as kept, renamed or new: %v", missing)
 	}
 }
+
+// The upgrade checklist in the README gives a grep command for the removed
+// names; it must list exactly the names of the table.
+func TestReadmeGrepLineMatchesTable(t *testing.T) {
+	section, _ := splitMigration(readReadme(t))
+	want := "grep -rnwE '" + strings.Join(tools.RemovedNames(), "|") + "' ."
+	if !strings.Contains(section, want) {
+		t.Errorf("the README migration section lacks the grep line %q", want)
+	}
+}
