@@ -420,7 +420,7 @@ The setting protects notes from this server, not from other programs; see [SECUR
 
 ## Migrating from v1
 
-v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name is not run, and the server answers with an error that names the replacement. Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name is not run, and, since v2.0.1, the server answers with an error that names the replacement (on v2.0.0 the call fails with the generic `tool '<name>' not found` error). Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
 
 ### Upgrade checklist
 
@@ -433,7 +433,7 @@ v2 removes four tools whose job another tool does better, and renames one. There
    ```
 
    Replace each one using the table below.
-4. **If an agent still calls an old name,** the call is not run. The server answers with an error that names the tool to use and how the call changes, for example `get_backlinks was removed in v2; use get_neighbors: ...`. The old names are not in the tool list.
+4. **If an agent still calls an old name,** the call is not run. Since v2.0.1 the server answers with an error that names the tool to use and how the call changes, for example `get_backlinks was removed in v2; use get_neighbors: ...`. The old names are not in the tool list.
 5. **Behavior changes to know about.**
    - A name of only digits (`#1984`) is not a tag, as in Obsidian. `#y1984` and `#1984/q1` still are.
    - Read-only folders are off until you set `--readonly-folders` or `OBSIDIAN_READONLY_FOLDERS`.
