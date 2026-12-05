@@ -157,6 +157,35 @@ func newMCPServer(info update.Info) *server.MCPServer {
 	return server.NewMCPServer("obsidian-mcp", info.Version, tools.ServerOptions()...)
 }
 
+// serveStdio is server.ServeStdio with its answers sent through
+// tools.HintRemovedTools, so a call to a removed v1 tool name is answered with
+// its replacement. ServeStdio writes to os.Stdout and offers no way to wrap it,
+// so os.Stdout is a pipe while it runs and a goroutine copies the pipe to the
+// real stdout. ServeStdio keeps its own signal handling (SIGINT and SIGTERM end
+// a request cleanly), which this package may not rewrite: the import check
+// allows syscall only in internal/vault.
+func serveStdio(s *server.MCPServer) error {
+	real := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := io.Copy(tools.HintRemovedTools(real), r); err != nil {
+			io.Copy(io.Discard, r) // stdout is gone: keep ServeStdio from blocking on a full pipe
+		}
+	}()
+	os.Stdout = w
+	err = server.ServeStdio(s)
+	os.Stdout = real
+	w.Close()
+	<-done
+	r.Close()
+	return err
+}
+
 func main() {
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
@@ -214,7 +243,7 @@ func main() {
 	tools.RegisterAll(s, v)
 
 	// 5. Serve via stdio
-	if err := server.ServeStdio(s); err != nil {
+	if err := serveStdio(s); err != nil {
 		fmt.Fprintf(os.Stderr, "obsidian-mcp: server error: %v\n", err)
 		os.Exit(1)
 	}
