@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
@@ -157,33 +159,17 @@ func newMCPServer(info update.Info) *server.MCPServer {
 	return server.NewMCPServer("obsidian-mcp", info.Version, tools.ServerOptions()...)
 }
 
-// serveStdio is server.ServeStdio with its answers sent through
+// serveStdio is server.ServeStdio with its answers written through
 // tools.HintRemovedTools, so a call to a removed v1 tool name is answered with
 // its replacement. ServeStdio writes to os.Stdout and offers no way to wrap it,
-// so os.Stdout is a pipe while it runs and a goroutine copies the pipe to the
-// real stdout. ServeStdio keeps its own signal handling (SIGINT and SIGTERM end
-// a request cleanly), which this package may not rewrite: the import check
-// allows syscall only in internal/vault.
+// so this builds the same StdioServer (default options, error logger on stderr)
+// and calls Listen with the wrapped writer. As in ServeStdio, SIGINT and
+// SIGTERM cancel the context and end Listen cleanly. Nothing else writes to
+// stdout while serving: it carries only JSON-RPC.
 func serveStdio(s *server.MCPServer) error {
-	real := os.Stdout
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		if _, err := io.Copy(tools.HintRemovedTools(real), r); err != nil {
-			io.Copy(io.Discard, r) // stdout is gone: keep ServeStdio from blocking on a full pipe
-		}
-	}()
-	os.Stdout = w
-	err = server.ServeStdio(s)
-	os.Stdout = real
-	w.Close()
-	<-done
-	r.Close()
-	return err
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout))
 }
 
 func main() {
