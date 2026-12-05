@@ -420,7 +420,25 @@ The setting protects notes from this server, not from other programs; see [SECUR
 
 ## Migrating from v1
 
-v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name fails with `unknown tool`. Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name is not run, and the server answers with an error that names the replacement. Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+
+### Upgrade checklist
+
+1. **Your vault needs no conversion.** v1 stored nothing besides your notes, so the same `.md` files work in v2. On its first write v2 creates a `.obsidian-mcp/` folder in the vault, with the write lock inside. Add it to `.gitignore` if the vault is a git repository.
+2. **Install the v2 binary.** Run `go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest` (note the `/v2`; the path without it stays on v1), or download a release archive. Point your MCP client configuration at the new binary and restart the client.
+3. **Find the old tool names** in your prompts, `AGENTS.md`, skills and scripts:
+
+   ```bash
+   grep -rnwE 'search_vault|get_backlinks|get_outgoing_links|get_notes_by_tag|patch_note' .
+   ```
+
+   Replace each one using the table below.
+4. **If an agent still calls an old name,** the call is not run. The server answers with an error that names the tool to use and how the call changes, for example `get_backlinks was removed in v2; use get_neighbors: ...`. The old names are not in the tool list.
+5. **Behavior changes to know about.**
+   - A name of only digits (`#1984`) is not a tag, as in Obsidian. `#y1984` and `#1984/q1` still are.
+   - Read-only folders are off until you set `--readonly-folders` or `OBSIDIAN_READONLY_FOLDERS`.
+   - Replacing or deleting a note needs the `expected_version` you got from `get_note`.
+   - Results changed shape for several tools: see the last column below and [Breaking changes](#breaking-changes).
 
 | Old tool | New tool | Call | Result changes |
 | --- | --- | --- | --- |
