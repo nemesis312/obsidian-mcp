@@ -163,13 +163,23 @@ func newMCPServer(info update.Info) *server.MCPServer {
 // tools.HintRemovedTools, so a call to a removed v1 tool name is answered with
 // its replacement. ServeStdio writes to os.Stdout and offers no way to wrap it,
 // so this builds the same StdioServer (default options, error logger on stderr)
-// and calls Listen with the wrapped writer. As in ServeStdio, SIGINT and
-// SIGTERM cancel the context and end Listen cleanly. Nothing else writes to
-// stdout while serving: it carries only JSON-RPC.
+// and calls Listen with the wrapped writer. SIGINT and SIGTERM cancel the
+// context, Listen then returns context.Canceled, and shutdownError treats that
+// as a clean exit. Stdin EOF makes Listen return nil. stdout carries only
+// JSON-RPC.
 func serveStdio(s *server.MCPServer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout))
+	return shutdownError(server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout)))
+}
+
+// shutdownError maps what Listen returns to what main reports: a cancelled
+// context is a signal-driven shutdown, not a failure.
+func shutdownError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
 }
 
 func main() {
