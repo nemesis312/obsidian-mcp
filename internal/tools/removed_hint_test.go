@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -216,5 +217,41 @@ func TestHintWriterPassThrough(t *testing.T) {
 	want, _ := tools.RemovedToolMessage(old)
 	if r.Error.Code != mcp.INVALID_PARAMS || r.Error.Message != want {
 		t.Errorf("rewritten error = %+v, want code %d and message %q", r.Error, mcp.INVALID_PARAMS, want)
+	}
+}
+
+type failWriter struct{}
+
+func (failWriter) Write([]byte) (int, error) { return 0, errors.New("boom") }
+
+// When the underlying write fails, the wrapper has still consumed all of p
+// (it is buffered), so it reports len(p) with the error.
+func TestHintWriterFailingWriterReportsConsumed(t *testing.T) {
+	w := tools.HintRemovedTools(failWriter{})
+	p := []byte(`{"jsonrpc":"2.0","id":1,"result":{}}` + "\n")
+	n, err := w.Write(p)
+	if err == nil {
+		t.Fatal("want an error from the failing writer")
+	}
+	if n != len(p) {
+		t.Errorf("n = %d, want %d", n, len(p))
+	}
+}
+
+// The rewritten message keeps "->" literally (no >) and the line is still
+// exactly one line ending in a single newline.
+func TestHintWriterDoesNotEscapeArrow(t *testing.T) {
+	old := tools.Migrations[0].Old
+	in := fmt.Sprintf(`{"jsonrpc":"2.0","id":7,"error":{"code":-32602,"message":"tool '%s' not found: tool not found"}}`, old) + "\n"
+	var buf bytes.Buffer
+	if _, err := tools.HintRemovedTools(&buf).Write([]byte(in)); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "->") || strings.Contains(out, "\\u003e") {
+		t.Errorf("output escapes the arrow: %s", out)
+	}
+	if !strings.HasSuffix(out, "}\n") || strings.Count(out, "\n") != 1 {
+		t.Errorf("output is not one newline-terminated line: %q", out)
 	}
 }

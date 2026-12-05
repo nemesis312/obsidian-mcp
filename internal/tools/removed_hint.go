@@ -74,11 +74,16 @@ func hintRemovedLine(line []byte) []byte {
 		return line
 	}
 	msg.Error.Message = hint
-	out, err := json.Marshal(msg)
-	if err != nil {
+	// The hint contains "->"; json.Marshal would write it as "\u003e". Encode
+	// without HTML escaping and drop the newline Encode adds: the caller frames
+	// the line.
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(msg); err != nil {
 		return line
 	}
-	return out
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 }
 
 // HintRemovedTools wraps the writer an MCP stdio server answers on. It passes
@@ -108,7 +113,9 @@ func (h *hintWriter) Write(p []byte) (int, error) {
 		out := append(hintRemovedLine(line), '\n')
 		h.buf = h.buf[i+1:]
 		if _, err := h.w.Write(out); err != nil {
-			return 0, err
+			// p is fully buffered, so all of it is consumed even though
+			// the write failed.
+			return len(p), err
 		}
 	}
 }
