@@ -59,7 +59,7 @@ make build
 ## Upgrading from v1
 
 - The binary name and every flag are unchanged. Your client configuration needs no edit.
-- Four tools are gone and one is renamed, and there are no aliases: a call to an old name fails with `unknown tool`. The README has the [migration table](README.md#migrating-from-v1) with the old and new call side by side.
+- Four tools are gone and one is renamed, and there are no aliases: a call to an old name fails. Since v2.0.1 the error names the replacement; on v2.0.0 it is the generic `tool not found`. The README has the [migration table](README.md#migrating-from-v1) with the old and new call side by side.
 - Update every prompt, instruction file or `AGENTS.md` that names an old tool. If you copied the v1 or an earlier v2 template into a vault, replace it with the one from this release (see [Install the AGENTS.md template](README.md#install-the-agentsmd-template)).
 - Install v2 with the `/v2` path shown above, or from the release archive. `go install` with the module path that has no `/v2` still installs v1.0.0.
 - Some results changed shape, `get_note` returns JSON, and `replace_note` and `delete_note` need the `expected_version` that `get_note` returns. The [release notes](docs/releases/v2.0.0.md) list every breaking change.
