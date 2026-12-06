@@ -15,7 +15,6 @@ import (
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/index"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
-	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 const (
@@ -356,7 +355,6 @@ func TestMaterializedFileIsNotAMemory(t *testing.T) {
 }
 
 func TestMaterializeRace(t *testing.T) {
-	testvault.SkipIfShort(t, "subprocesses racing on materialize_lessons")
 	root := t.TempDir()
 	v, err := New(root)
 	if err != nil {

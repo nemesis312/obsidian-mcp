@@ -697,7 +697,6 @@ func (e *env) canvas(args map[string]any) (canvasOut, int) {
 // every limit, its edges refer only to nodes of the page, and the pages
 // concatenate to every node once.
 func TestGetCanvasBounded(t *testing.T) {
-	testvault.SkipIfShort(t, "canvas size limits with large files")
 	e := newEnv(t)
 	e.write("huge.canvas", bigCanvas(1000, 3000, 2))
 	for _, limit := range []int{0, 37, 300, 5000} {

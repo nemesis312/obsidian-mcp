@@ -291,9 +291,6 @@ func BenchmarkUpdate10k(b *testing.B) {
 // at all, every note is an orphan, which was the worst case of the old code.
 func TestOrphans5kLinkless(t *testing.T) {
 	testvault.SkipIfShort(t, "wall-clock gate over a 5k-note vault")
-	if testing.Short() {
-		t.Skip("generates 5,000 notes")
-	}
 	ix, _, _, _ := benchIndex(t, benchNotes, benchFolders, false)
 	// Warm the stat walk so the timing measures Orphans, not a cold walk.
 	if err := ix.Refresh(); err != nil {
