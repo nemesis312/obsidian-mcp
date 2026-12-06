@@ -16,6 +16,8 @@ jobs:
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # go test -timeout is per package; this caps the whole job.
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
