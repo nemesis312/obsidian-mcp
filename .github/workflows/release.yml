@@ -55,7 +55,7 @@ jobs:
   test:
     needs: tag
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -70,8 +70,9 @@ jobs:
 
       # Same command as ci.yml on Linux: the timing budgets in the tests are
       # tuned for -race (testvault.Factor) and are too tight for shared runners
-      # without it.
-      - run: go test -race -timeout 60m ./...
+      # without it. The heavy suite never runs here: run `make test-heavy`
+      # locally before tagging (see CONTRIBUTING.md).
+      - run: go test -short -race -timeout 20m ./...
 
   release:
     needs: [tag, test]

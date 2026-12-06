@@ -1,4 +1,4 @@
-.PHONY: build test bench coverage lint deps clean install release release-notes snapshot help
+.PHONY: build test test-heavy bench coverage lint deps clean install release release-notes snapshot help
 
 # Binary name
 BINARY=obsidian-mcp
@@ -16,17 +16,23 @@ build: ## Build the binary
 	@echo "Building $(BINARY) version $(VERSION)..."
 	@go build -trimpath $(LDFLAGS) -o $(BINARY) ./cmd/obsidian-mcp
 
-test: ## Run tests
-	@echo "Running tests..."
-	@go test -v -race -timeout 30m ./...
+test: ## Run the fast tests with -race (what CI runs)
+	@echo "Running fast tests..."
+	@go test -short -race -timeout 20m ./...
+
+# -p 1 runs one package at a time so the load/adversarial vaults of different
+# packages are not held in memory together.
+test-heavy: ## Run the full suite with -race, including load/adversarial tests (local only; slow, needs several GB RAM)
+	@echo "Running the full suite (slow)..."
+	@go test -race -timeout 90m -p 1 ./...
 
 bench: ## Run benchmarks
 	@echo "Running benchmarks..."
 	@go test -run '^$$' -bench . -benchmem ./internal/...
 
-coverage: ## Run tests with coverage
+coverage: ## Run fast tests with coverage
 	@echo "Running tests with coverage..."
-	@go test -v -race -timeout 30m -coverprofile=coverage.out ./...
+	@go test -short -race -timeout 20m -coverprofile=coverage.out ./...
 	@go tool cover -html=coverage.out -o coverage.html
 	@echo "Coverage report written to coverage.html"
 

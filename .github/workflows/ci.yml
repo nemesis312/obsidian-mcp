@@ -47,15 +47,18 @@ jobs:
             exit 1
           fi
 
-      # -race requires cgo. Linux and macOS runners have a C toolchain;
-      # Windows runners lack a guaranteed gcc, so run without -race there.
-      - name: go test (race)
-        if: runner.os != 'Windows'
-        run: go test -race -timeout 60m ./...
+      # CI runs the fast suite only (-short). The heavy load/adversarial tests
+      # skip themselves under -short and run locally with `make test-heavy`.
+      # -race only on Linux: it needs cgo (Windows runners lack a guaranteed
+      # gcc) and is several times slower on macOS and Windows runners, while
+      # Linux already covers the same code paths under the race detector.
+      - name: go test (short, race)
+        if: runner.os == 'Linux'
+        run: go test -short -race -timeout 20m ./...
 
-      - name: go test (no race)
-        if: runner.os == 'Windows'
-        run: go test -timeout 60m ./...
+      - name: go test (short)
+        if: runner.os != 'Linux'
+        run: go test -short -timeout 20m ./...
 
   build:
     runs-on: ubuntu-latest
