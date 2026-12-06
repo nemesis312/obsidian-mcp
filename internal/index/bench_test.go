@@ -290,6 +290,7 @@ func BenchmarkUpdate10k(b *testing.B) {
 // TestOrphans5kLinkless guards against a regression to O(N^2): with no links
 // at all, every note is an orphan, which was the worst case of the old code.
 func TestOrphans5kLinkless(t *testing.T) {
+	testvault.SkipIfShort(t, "wall-clock gate over a 5k-note vault")
 	if testing.Short() {
 		t.Skip("generates 5,000 notes")
 	}

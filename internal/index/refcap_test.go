@@ -47,6 +47,7 @@ func TestDistinctLinksPerNoteAreCapped(t *testing.T) {
 // cost of creating a note next to them (it re-resolves every note's links).
 // Before the cap: about 230 MB per flood note and 3.7 s per create.
 func TestFloodNotesStayCheap(t *testing.T) {
+	testvault.SkipIfShort(t, "wall-clock gate over a flood of notes")
 	size := 8 << 20
 	if testvaultRace() {
 		size = 2 << 20

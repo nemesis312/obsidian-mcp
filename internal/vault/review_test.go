@@ -225,6 +225,7 @@ func TestQueryGraphBudgetHintsAreAccurate(t *testing.T) {
 // TestErrorTextIsBoundedAndClean: a huge or hostile argument never makes a
 // long or raw-control-character error, whichever method reports it.
 func TestErrorTextIsBoundedAndClean(t *testing.T) {
+	testvault.SkipIfShort(t, "hostile-size error sweep over every vault operation")
 	v := queryFixture(t)
 	writeRaw(t, v, "x/Dup.md", "# Dup\n")
 	writeRaw(t, v, "y/Dup.md", "# Dup\n")

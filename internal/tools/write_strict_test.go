@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
@@ -609,6 +610,7 @@ func TestRenameTagReportBounded(t *testing.T) {
 
 // A tag held by thousands of notes: a bounded report, and every note renamed.
 func TestRenameTagOnThousandsOfNotes(t *testing.T) {
+	testvault.SkipIfShort(t, "rename_tag over thousands of notes")
 	const n = 2000
 	e := newEnv(t)
 	for i := 0; i < n; i++ {

@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 // sparseNote writes prefix at the start of rel and extends the file to size
@@ -105,6 +107,7 @@ func TestReplaceAndCreateRefuseAnOversizeResult(t *testing.T) {
 }
 
 func TestRenameTagBoundsReadsAndWrites(t *testing.T) {
+	testvault.SkipIfShort(t, "renames tags across 64 MiB sparse notes")
 	v := newTestVault(t)
 	put(t, v, "ok.md", "#old\n")
 	// Over the limit: never read whole.

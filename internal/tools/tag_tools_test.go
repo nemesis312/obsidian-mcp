@@ -468,6 +468,7 @@ func TestListVaultFilesByTagPaginates(t *testing.T) {
 // For every tag of a generated vault, list_vault_files with tags lists exactly the notes
 // rename_tag changes when it renames that tag (run on a copy of the vault).
 func TestTagToolsAgreeWithRenameTag(t *testing.T) {
+	testvault.SkipIfShort(t, "tag tools against RenameTag on a large vault")
 	src := t.TempDir()
 	testvault.Generate(t, src, testvault.Options{Notes: 450, Folders: 10, Seed: 7, Linked: true})
 	e := newEnv(t)
@@ -696,6 +697,7 @@ func (e *env) canvas(args map[string]any) (canvasOut, int) {
 // every limit, its edges refer only to nodes of the page, and the pages
 // concatenate to every node once.
 func TestGetCanvasBounded(t *testing.T) {
+	testvault.SkipIfShort(t, "canvas size limits with large files")
 	e := newEnv(t)
 	e.write("huge.canvas", bigCanvas(1000, 3000, 2))
 	for _, limit := range []int{0, 37, 300, 5000} {

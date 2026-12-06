@@ -17,6 +17,7 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
@@ -340,6 +341,7 @@ func seedDeleteNotes(t *testing.T, e *env, n int) []string {
 // that the cross-process write guard keeps creates, appends and deletes
 // consistent: no lost update, no double success.
 func TestTwoProcessRace(t *testing.T) {
+	testvault.SkipIfShort(t, "two real server processes racing on one vault")
 	t.Run("create", func(t *testing.T) {
 		const n = 100
 		dir := t.TempDir()

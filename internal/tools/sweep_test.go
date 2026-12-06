@@ -333,6 +333,21 @@ func rawSpelling(root string) string {
 
 func hostileValues(t *testing.T) []func(root string) string {
 	t.Helper()
+	all := allHostileValues()
+	if !testing.Short() {
+		return all
+	}
+	// -short keeps one value of every kind (absolute path, raw spelling,
+	// escape, symlink, NUL, lock file) so the sweep stays a cheap check on
+	// every tool; the full list runs in the heavy suite.
+	var out []func(root string) string
+	for _, i := range []int{0, 2, 3, 6, 10, 12, 13} {
+		out = append(out, all[i])
+	}
+	return out
+}
+
+func allHostileValues() []func(root string) string {
 	return []func(string) string{
 		func(r string) string { return filepath.Join(r, "A.md") },
 		func(r string) string { return filepath.Join(r, "missing.md") },

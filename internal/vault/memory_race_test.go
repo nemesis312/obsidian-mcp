@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nemesis312/obsidian-mcp/v2/internal/testvault"
 )
 
 const (
@@ -227,6 +229,7 @@ func (v *Vault) raw2(t *testing.T, rel string) string {
 }
 
 func TestTwoProcessesSaveSameMemoryOneNote(t *testing.T) {
+	testvault.SkipIfShort(t, "two real processes saving into one vault")
 	root := t.TempDir()
 	outs := runHelpers(t, root, helperSpec{"save", "a"}, helperSpec{"save", "b"})
 	if n := sumCreated(t, outs); n != 1 {

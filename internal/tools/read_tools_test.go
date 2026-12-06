@@ -465,6 +465,7 @@ func TestGetNoteExpectedVersion(t *testing.T) {
 // Every response is under the cap on the wire, and the parts rebuild the note,
 // whatever characters the note holds. This is the test of the wire budget.
 func TestGetNoteWireBudgetWorstCases(t *testing.T) {
+	testvault.SkipIfShort(t, "worst-case get_note wire budgets")
 	e := newEnv(t)
 	rng := newRand(11)
 	cases := map[string]string{
