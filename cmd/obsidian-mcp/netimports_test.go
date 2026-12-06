@@ -18,8 +18,10 @@ import (
 //     parses text; internal/links uses it to unescape a link target.
 //   - crypto/tls: only internal/update, for the version check's transport.
 //   - os/exec: nothing in the shipped code runs a program.
-//   - syscall, golang.org/x/sys/...: internal/vault only, for the write lock
-//     and the atomic rename (file locking, open flags, Windows file APIs).
+//   - syscall, golang.org/x/sys/...: internal/vault, for the write lock and
+//     the atomic rename (file locking, open flags, Windows file APIs), and
+//     cmd/obsidian-mcp, only for syscall.SIGTERM/SIGINT in serveStdio (the
+//     same signals server.ServeStdio handles).
 func denied(path, pkg string) (restricted, allowed bool) {
 	switch {
 	case path == "net/url":
@@ -31,7 +33,7 @@ func denied(path, pkg string) (restricted, allowed bool) {
 	case path == "os/exec":
 		return true, false
 	case path == "syscall", path == "golang.org/x/sys", strings.HasPrefix(path, "golang.org/x/sys/"):
-		return true, pkg == "internal/vault"
+		return true, pkg == "internal/vault" || pkg == "cmd/obsidian-mcp"
 	}
 	return false, false
 }

@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
@@ -157,6 +159,29 @@ func newMCPServer(info update.Info) *server.MCPServer {
 	return server.NewMCPServer("obsidian-mcp", info.Version, tools.ServerOptions()...)
 }
 
+// serveStdio is server.ServeStdio with its answers written through
+// tools.HintRemovedTools, so a call to a removed v1 tool name is answered with
+// its replacement. ServeStdio writes to os.Stdout and offers no way to wrap it,
+// so this builds the same StdioServer (default options, error logger on stderr)
+// and calls Listen with the wrapped writer. SIGINT and SIGTERM cancel the
+// context, Listen then returns context.Canceled, and shutdownError treats that
+// as a clean exit. Stdin EOF makes Listen return nil. stdout carries only
+// JSON-RPC.
+func serveStdio(s *server.MCPServer) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return shutdownError(server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout)))
+}
+
+// shutdownError maps what Listen returns to what main reports: a cancelled
+// context is a signal-driven shutdown, not a failure.
+func shutdownError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
 func main() {
 	cfg, err := parseConfig(os.Args[1:], os.Getenv)
 	if errors.Is(err, flag.ErrHelp) {
@@ -214,7 +239,7 @@ func main() {
 	tools.RegisterAll(s, v)
 
 	// 5. Serve via stdio
-	if err := server.ServeStdio(s); err != nil {
+	if err := serveStdio(s); err != nil {
 		fmt.Fprintf(os.Stderr, "obsidian-mcp: server error: %v\n", err)
 		os.Exit(1)
 	}

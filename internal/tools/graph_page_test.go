@@ -366,6 +366,7 @@ func TestLinkGraphTenThousandNotes(t *testing.T) {
 // ---- the adversarial vault ----
 
 func TestGraphToolsAdversarialVault(t *testing.T) {
+	testvault.SkipIfShort(t, "graph tools over the adversarial vault")
 	e := sharedAdversarialEnv(t)
 	v := sharedAdv.oracleOf(t)
 

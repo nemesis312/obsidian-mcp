@@ -200,6 +200,7 @@ func writeHub(t testing.TB, root string, n int) {
 // A hub with 20,000 backlinks is listed completely: the walk of depth 2 and 3
 // stops at 10,000 neighbors, depth 1 has no such limit.
 func TestNeighborsDepth1HubPagesCompletely(t *testing.T) {
+	testvault.SkipIfShort(t, "pages a 10k-note hub to the end")
 	const n = 20_000
 	e := newEnv(t)
 	writeHub(t, e.root, n)

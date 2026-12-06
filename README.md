@@ -420,7 +420,25 @@ The setting protects notes from this server, not from other programs; see [SECUR
 
 ## Migrating from v1
 
-v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name fails with `unknown tool`. Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+v2 removes four tools whose job another tool does better, and renames one. There are no aliases: a call to an old name is not run, and, since v2.0.1, the server answers with an error that names the replacement (on v2.0.0 the call fails with the generic `tool '<name>' not found` error). Update the calls below. The table is generated from `internal/tools/migration.go`, which a test checks against this section.
+
+### Upgrade checklist
+
+1. **Your vault needs no conversion.** v1 stored nothing besides your notes, so the same `.md` files work in v2. On its first write v2 creates a `.obsidian-mcp/` folder in the vault, with the write lock inside. Add it to `.gitignore` if the vault is a git repository.
+2. **Install the v2 binary.** Run `go install github.com/nemesis312/obsidian-mcp/v2/cmd/obsidian-mcp@latest` (note the `/v2`; the path without it stays on v1), or download a release archive. Point your MCP client configuration at the new binary and restart the client.
+3. **Find the old tool names** in your prompts, `AGENTS.md`, skills and scripts:
+
+   ```bash
+   grep -rnwE 'search_vault|get_backlinks|get_outgoing_links|get_notes_by_tag|patch_note' .
+   ```
+
+   Replace each one using the table below.
+4. **If an agent still calls an old name,** the call is not run. Since v2.0.1 the server answers with an error that names the tool to use and how the call changes, for example `get_backlinks was removed in v2; use get_neighbors: ...`. The old names are not in the tool list.
+5. **Behavior changes to know about.**
+   - A name of only digits (`#1984`) is not a tag, as in Obsidian. `#y1984` and `#1984/q1` still are.
+   - Read-only folders are off until you set `--readonly-folders` or `OBSIDIAN_READONLY_FOLDERS`.
+   - Replacing or deleting a note needs the `expected_version` you got from `get_note`.
+   - Results changed shape for several tools: see the last column below and [Breaking changes](#breaking-changes).
 
 | Old tool | New tool | Call | Result changes |
 | --- | --- | --- | --- |
@@ -643,7 +661,7 @@ See [SECURITY.md](SECURITY.md) for the threat model and how to report vulnerabil
 - **In-memory index**: links, note metadata and the search corpus live in memory and are rebuilt from the notes, which stay the only source of truth. Every query refreshes it first with one stat walk of the vault; only changed notes are re-read, and the server's own writes update it in place. The note text is not kept: snippets re-read the note.
 - **Bounded work**: no tool does work that grows with the square of the vault, of a note or of a note's links. Graph walks are iterative with visit and scan limits, and hostile input (a 5 MB note, a 1 MB word, a note with 100,000 links, a hub with 10,000 backlinks, a cursor of 1 MB, a list of 10,000 seeds) is covered by tests.
 
-Measured on 10,000 generated notes (100 folders, bilingual vocabulary, 40% of the notes with frontmatter), Apple M5 Pro, `go test`, median of 15 runs (3 for the cold build). "Engine" is the work after the stat walk, which every query pays (about 40 ms at 10,000 notes). The gate is what `TestBudgets10k` asserts on CI (fifteen times looser under the race detector, five times on Windows); the target is what the design aims at. The full report, with the write tools, the stdio round trip, the `tools/list` size and the binary sizes, is in [docs/performance.md](docs/performance.md).
+Measured on 10,000 generated notes (100 folders, bilingual vocabulary, 40% of the notes with frontmatter), Apple M5 Pro, `go test`, median of 15 runs (3 for the cold build). "Engine" is the work after the stat walk, which every query pays (about 40 ms at 10,000 notes). The gate is what `TestBudgets10k` asserts when it runs, which is only in the full local suite (`make test-heavy`, race detector on, so fifteen times looser, and five times on Windows); CI runs `-short`, skips that test and widens the wall-clock gates of the tests it still runs twenty times; the target is what the design aims at. The full report, with the write tools, the stdio round trip, the `tools/list` size and the binary sizes, is in [docs/performance.md](docs/performance.md).
 
 | Operation | Measured | Target | Gate |
 | --- | --- | --- | --- |
@@ -679,7 +697,7 @@ The v1 server re-read the whole vault on every call: at 5,000 notes a search too
 - Go 1.26.1+
 - Make (optional)
 
-CI runs `go vet`, `gofmt` and race tests on pull requests (`.github/workflows/ci.yml`).
+CI runs `go vet`, `gofmt` and the fast tests (`go test -short`) on pull requests, on Linux, macOS and Windows, with the race detector on Linux (`.github/workflows/ci.yml`).
 
 ### Build
 
@@ -690,8 +708,11 @@ make build
 ### Test
 
 ```bash
-make test
+make test         # fast suite (go test -short -race): what CI runs
+make test-heavy   # full suite with -race: load and adversarial tests, 10k-note budgets
 ```
+
+`make test-heavy` is local only: it is slow and needs several GB of RAM. Run it before a release and whenever you touch the index, the vault, locking or performance-sensitive code.
 
 ### Coverage
 

@@ -20,7 +20,7 @@ The memory rows add 1,000 memories of one project (50 of them lessons) and 10,00
 - **End to end** is the whole tool call: the stat walk, the engine, and for search the snippet reads. Over stdio it also includes JSON-RPC encoding and the pipe.
 - Each number is the **median of 15 runs** (3 for the cold build).
 
-**Gates.** `TestBudgets10k` and `TestMemoryBudgets10k` fail when a median goes over its gate. The gate is not the target: the target is what the design aims at, the gate is what CI tolerates on a shared runner. Every time gate is multiplied by 15 under the race detector (which CI always uses on Linux and macOS) and by 5 on Windows (`testvault.Factor`). The heap gate is not scaled. A quadratic regression misses a gate by orders of magnitude, not by these factors.
+**Gates.** `TestBudgets10k` and `TestMemoryBudgets10k` fail when a median goes over its gate. The gate is not the target: the target is what the design aims at, the gate is what a shared runner tolerates. Both tests skip themselves under `-short`, so CI does not run them; they run in the local full suite (`make test-heavy`). Every time gate is multiplied by 15 under the race detector and by 5 on Windows (`testvault.Factor`), and by 20 more under `-short`. The heap gate is not scaled. A quadratic regression misses a gate by orders of magnitude, not by these factors.
 
 **Not covered.** Cold-cache disk reads (the vault was in the page cache), network file systems, and vaults of other shapes than the generator's.
 
@@ -157,7 +157,7 @@ The `query_graph` engine is the only row that moved more than noise. It stays fa
 
 ## CI run
 
-Not yet recorded. The run is `go test -run 'Budgets10k' -v ./internal/vault/` on an `ubuntu-latest` runner, after the branch is pushed and the CI workflow has run; its table goes here. Under `-race` the gates are 15 times looser, so the numbers of that run are for comparison with the gates, not with the table above.
+Not yet recorded. CI runs `-short`, which skips these tests, so this needs a manual run (not in the CI workflow). The run is `go test -run 'Budgets10k' -v ./internal/vault/` on an `ubuntu-latest` runner, after the branch is pushed and the CI workflow has run; its table goes here. Under `-race` the gates are 15 times looser, so the numbers of that run are for comparison with the gates, not with the table above.
 
 ## Reproduce
 

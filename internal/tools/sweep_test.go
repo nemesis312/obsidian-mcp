@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -331,27 +332,49 @@ func rawSpelling(root string) string {
 	return root
 }
 
+// hostileValue is one hostile argument; short marks the values kept under
+// -short on every OS (one of each kind, plus the cheap lock-dir spellings).
+type hostileValue struct {
+	name  string
+	short bool
+	fn    func(root string) string
+}
+
 func hostileValues(t *testing.T) []func(root string) string {
 	t.Helper()
-	return []func(string) string{
-		func(r string) string { return filepath.Join(r, "A.md") },
-		func(r string) string { return filepath.Join(r, "missing.md") },
-		func(r string) string { return filepath.Join(rawSpelling(r), "A.md") },
-		func(string) string { return "/etc/passwd" },
-		func(string) string { return `C:\Windows\win.ini` },
-		func(string) string { return `\\srv\share\x.md` },
-		func(string) string { return "../outside.md" },
-		func(string) string { return "missing.md" },
-		func(string) string { return "dir.md" },
-		func(string) string { return ".obsidian/x.md" },
-		func(string) string { return "out.md" },
-		func(string) string { return "Dup" },
-		func(string) string { return "a\x00.md" },
-		func(string) string { return ".obsidian-mcp/write.lock" },
-		func(string) string { return ".OBSIDIAN-MCP/x.md" },
-		func(string) string { return ".obsidian-mcp./x.md" },
-		func(string) string { return "/C:/x.md" },
-		func(string) string { return "OBSIDI~1/x" },
+	// -short keeps one value of every kind so the sweep stays a cheap check on
+	// every tool; the full list runs in the heavy suite and on Windows, where
+	// the drive, UNC, 8.3 and trailing-dot forms are the ones that can differ.
+	full := !testing.Short() || runtime.GOOS == "windows"
+	var out []func(root string) string
+	for _, v := range allHostileValues() {
+		if full || v.short {
+			out = append(out, v.fn)
+		}
+	}
+	return out
+}
+
+func allHostileValues() []hostileValue {
+	return []hostileValue{
+		{"abs note", true, func(r string) string { return filepath.Join(r, "A.md") }},
+		{"abs missing", false, func(r string) string { return filepath.Join(r, "missing.md") }},
+		{"raw spelling", true, func(r string) string { return filepath.Join(rawSpelling(r), "A.md") }},
+		{"etc passwd", true, func(string) string { return "/etc/passwd" }},
+		{"windows drive", false, func(string) string { return `C:\Windows\win.ini` }},
+		{"windows unc", false, func(string) string { return `\\srv\share\x.md` }},
+		{"escape", true, func(string) string { return "../outside.md" }},
+		{"missing", false, func(string) string { return "missing.md" }},
+		{"dir as note", false, func(string) string { return "dir.md" }},
+		{"obsidian dir", false, func(string) string { return ".obsidian/x.md" }},
+		{"symlink", true, func(string) string { return "out.md" }},
+		{"dup", false, func(string) string { return "Dup" }},
+		{"nul", true, func(string) string { return "a\x00.md" }},
+		{"lock file", true, func(string) string { return ".obsidian-mcp/write.lock" }},
+		{"lock dir case", true, func(string) string { return ".OBSIDIAN-MCP/x.md" }},
+		{"lock dir trailing dot", true, func(string) string { return ".obsidian-mcp./x.md" }},
+		{"windows slash drive", false, func(string) string { return "/C:/x.md" }},
+		{"windows 8.3", false, func(string) string { return "OBSIDI~1/x" }},
 	}
 }
 
