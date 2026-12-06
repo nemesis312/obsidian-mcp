@@ -500,6 +500,7 @@ func TestQueryGraphToolQueryNotes(t *testing.T) {
 // every budget, with and without argument notes, except when even the first
 // seed does not fit (the vault's documented case, which says so).
 func TestQueryGraphToolBudget(t *testing.T) {
+	testvault.SkipIfShort(t, "query_graph wall-clock and size budget")
 	e := shared1500Env(t)
 	hub := hubOf(t, e)
 	queries := []map[string]any{
