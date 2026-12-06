@@ -468,6 +468,7 @@ func TestListVaultFilesByTagPaginates(t *testing.T) {
 // For every tag of a generated vault, list_vault_files with tags lists exactly the notes
 // rename_tag changes when it renames that tag (run on a copy of the vault).
 func TestTagToolsAgreeWithRenameTag(t *testing.T) {
+	testvault.SkipIfShort(t, "tag tools against RenameTag on a large vault")
 	src := t.TempDir()
 	testvault.Generate(t, src, testvault.Options{Notes: 450, Folders: 10, Seed: 7, Linked: true})
 	e := newEnv(t)

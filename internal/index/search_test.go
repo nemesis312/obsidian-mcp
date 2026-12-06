@@ -724,6 +724,7 @@ func TestPartialNoteIsFlagged(t *testing.T) {
 }
 
 func TestParseOutsideLock(t *testing.T) {
+	testvault.SkipIfShort(t, "wall-clock reader-latency gate, flaky on shared runners")
 	base := map[string]string{}
 	for i := 0; i < 300; i++ {
 		base[fmt.Sprintf("d%d/base%d.md", i%10, i)] = fmt.Sprintf("---\ntags: [t%d]\n---\n# Base %d\nword%d [[base%d]]\n", i%7, i, i%50, (i+1)%300)

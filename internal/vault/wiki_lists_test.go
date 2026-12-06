@@ -319,6 +319,7 @@ func TestUningestedNoFileReads(t *testing.T) {
 }
 
 func TestUningested50kFiles(t *testing.T) {
+	testvault.SkipIfShort(t, "50,000-file vault with wall-clock gates")
 	v := wikiVault(t, "raw")
 	dir := filepath.Join(v.Root(), "raw")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
