@@ -21,7 +21,7 @@ CI (`.github/workflows/ci.yml`) runs vet, gofmt and `go test -short` on Linux (w
 There are two levels:
 
 - `make test` runs the fast suite (`go test -short -race ./...`). This is what CI and the release workflow run, and what you run before every push.
-- `make test-heavy` runs the full suite with `-race`, including the load and adversarial tests that skip themselves under `-short` (`go test -race -timeout 90m -p 1 ./...`). It is slow, needs several GB of RAM, and never runs in GitHub; run it locally. Run it when you touch the index, vault access, locking or anything performance-sensitive, and always before cutting a release.
+- `make test-heavy` runs the full suite with `-race`, including the load and adversarial tests that skip themselves under `-short` (`go test -race -timeout 90m -p 1 ./...`). It is slow, needs several GB of RAM, and never runs in GitHub; run it locally. Run it when you touch the index, vault access, locking or anything performance-sensitive, and always before cutting a release. GitHub never runs the heavy suite on any OS, and its Windows-tuned gates only run where someone runs `make test-heavy`, so run it on Windows when you touch path, lock or filesystem code.
 
 ## Workflow
 

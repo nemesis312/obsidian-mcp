@@ -8,11 +8,12 @@ import (
 
 // Slowdown factors of the test environments, the only place a wall-clock gate
 // moves. Every time assertion in the repo passes its Linux/macOS limit
-// through Scale or Factor, so the policy is uniform and a gate never gets
-// looser on a plain Linux or macOS run.
+// through Scale or Factor, so the policy is uniform. Without -short a gate
+// never gets looser on a plain Linux or macOS run; under -short it is
+// widened by shortFactor.
 const (
-	// raceFactor covers the race detector, which slows code 5-20x. The CI
-	// Linux and macOS jobs run with -race.
+	// raceFactor covers the race detector, which slows code 5-20x. Only the
+	// CI Linux job runs with -race.
 	raceFactor = 15
 	// windowsFactor covers the Windows runner, which runs without -race. The
 	// failures observed there were 1.0x to 3.6x over the gates tuned on
