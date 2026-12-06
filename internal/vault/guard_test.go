@@ -94,7 +94,6 @@ func startGuardHolder(t *testing.T, root string) (*exec.Cmd, io.WriteCloser) {
 }
 
 func TestGuardExcludesOtherProcess(t *testing.T) {
-	testvault.SkipIfShort(t, "cross-process lock needs a helper subprocess")
 	root := tempRoot(t)
 	_, stdin := startGuardHolder(t, root)
 
@@ -123,7 +122,6 @@ func TestGuardExcludesOtherProcess(t *testing.T) {
 }
 
 func TestGuardReleasedWhenHolderKilled(t *testing.T) {
-	testvault.SkipIfShort(t, "cross-process lock needs a helper subprocess")
 	root := tempRoot(t)
 	cmd, _ := startGuardHolder(t, root)
 
