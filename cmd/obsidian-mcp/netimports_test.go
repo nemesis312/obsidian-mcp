@@ -15,7 +15,8 @@ import (
 // import it.
 //
 //   - net, net/...: open a connection; only internal/update may. net/url only
-//     parses text; internal/links uses it to unescape a link target.
+//     parses text; internal/links and the startup config use it for validation.
+//   - net/netip: parses startup IP literals without opening a connection.
 //   - crypto/tls: only internal/update, for the version check's transport.
 //   - os/exec: nothing in the shipped code runs a program.
 //   - syscall, golang.org/x/sys/...: internal/vault, for the write lock and
@@ -25,7 +26,9 @@ import (
 func denied(path, pkg string) (restricted, allowed bool) {
 	switch {
 	case path == "net/url":
-		return true, pkg == "internal/update" || pkg == "internal/links"
+		return true, pkg == "internal/update" || pkg == "internal/links" || pkg == "cmd/obsidian-mcp"
+	case path == "net/netip":
+		return true, pkg == "cmd/obsidian-mcp"
 	case path == "net" || strings.HasPrefix(path, "net/"):
 		return true, pkg == "internal/update"
 	case path == "crypto/tls":
