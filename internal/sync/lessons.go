@@ -13,13 +13,11 @@ import (
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
-func managedLessons(root string, note Note) bool {
-	projectDir, underRoot := strings.CutPrefix(path.Dir(note.Path), root+"/")
-	return underRoot && projectDir != "" && !strings.Contains(projectDir, "/") &&
-		path.Base(note.Path) == "lessons.md" && bytes.Contains(note.Data, []byte(memory.LessonsStart))
+func managedLessons(note Note) bool {
+	return path.Base(note.Path) == "lessons.md" && bytes.Contains(note.Data, []byte(memory.LessonsStart))
 }
 
-func (p *syncPlan) recomputeLessons(root string, local inventory, remote map[string]Note) {
+func (p *syncPlan) recomputeLessons(local inventory, remote map[string]Note) {
 	excluded := make(map[string]bool)
 	for _, conflict := range p.conflicts {
 		for _, versions := range [][]*Version{conflict.Local, conflict.Remote} {
@@ -30,7 +28,7 @@ func (p *syncPlan) recomputeLessons(root string, local inventory, remote map[str
 	}
 	groups := make(map[string][]memory.Lesson)
 	for _, note := range remote {
-		if excluded[vault.SyncPathKey(note.Path)] || !strings.HasPrefix(note.Path, root+"/") {
+		if excluded[vault.SyncPathKey(note.Path)] {
 			continue
 		}
 		fm, _, err := markdown.ParseFrontmatter(string(note.Data))
@@ -57,7 +55,16 @@ func (p *syncPlan) recomputeLessons(root string, local inventory, remote map[str
 			dateText, _ = fm.ScalarText("date")
 			date, _ = time.Parse("2006-01-02", dateText)
 		}
-		lessonPath := memory.LessonsPath(root, project)
+		// Derivations use shared inputs in the same project directory tree,
+		// regardless of which memory root wrote the original block.
+		dir := path.Dir(note.Path)
+		for dir != "." && path.Base(dir) != memory.Slug(project) {
+			dir = path.Dir(dir)
+		}
+		if dir == "." {
+			continue
+		}
+		lessonPath := path.Join(dir, "lessons.md")
 		groups[lessonPath] = append(groups[lessonPath], memory.Lesson{
 			Path: note.Path, Title: title, Text: correction, Outcome: outcome, Date: date,
 		})
@@ -66,15 +73,15 @@ func (p *syncPlan) recomputeLessons(root string, local inventory, remote map[str
 	for i, op := range p.operations {
 		positions[op.Identity] = i
 	}
-	for path, note := range remote {
-		if excluded[vault.SyncPathKey(path)] || !managedLessons(root, note) {
+	for rel, note := range remote {
+		if excluded[vault.SyncPathKey(rel)] || !bytes.Contains(note.Data, []byte(memory.LessonsStart)) {
 			continue
 		}
 		id, valid := noteIdentity(note)
 		if !valid {
 			continue
 		}
-		group := groups[path]
+		group := groups[rel]
 		slices.SortFunc(group, func(a, b memory.Lesson) int {
 			if order := b.Date.Compare(a.Date); order != 0 {
 				return order
@@ -87,7 +94,7 @@ func (p *syncPlan) recomputeLessons(root string, local inventory, remote map[str
 			continue
 		}
 		note.Data = []byte(rendered)
-		remote[path] = note
+		remote[rel] = note
 		target := &Version{Note: note, Hash: sha256.Sum256(note.Data)}
 		if i, exists := positions[id]; exists {
 			p.operations[i].After = target

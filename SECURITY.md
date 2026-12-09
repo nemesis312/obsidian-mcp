@@ -39,4 +39,12 @@ Untrusted notes do not become lessons. A note anywhere in the vault can carry me
 
 Known limitation (race with a local actor): the read-only check and the write are not one atomic step on any file system. A process that already has write access to the vault and renames or swaps folders at exactly the right moment can still make a write land in a read-only folder, in two ways. A folder moved into a read-only folder after the pinned parent was opened is detected after the write and rolled back, but the rollback is best effort and the window exists. Directories created for a new note (`MkdirAll`) cannot be pinned and may be created in a read-only folder when a symlink is swapped in during that window; they are not removed. Read-only folders protect notes from this server, not from other programs that can write to the vault.
 
+## Shared sync state and recovery
+
+Sync requires the persistent vault marker to match the external journal. If an established vault is copied or partly restored without its marker, sync stops before contacting Git. Back up both as a pair. The journal, object store and displaced files contain shared note copies, so protect local access to them. Sync checks ownership and permissions on the state directories, including Windows discretionary access control lists (ACLs).
+
+Before replacing or deleting a note, sync preserves the live directory entry in a protected local recovery folder and verifies the displaced bytes. A replacement never overwrites a name recreated by another editor. An editor can still change a file through an already-open handle. Keep the retained copy until you have reviewed recovery. On Windows the file data is flushed, but directory metadata cannot be flushed through the confined filesystem API.
+
+Incoming renames that would move a live local file require review. Sync does not scan or rewrite private links for that decision. It rebuilds managed lessons blocks from reconciled shared sources and keeps remote text marked for review in session context.
+
 Out of scope: anything the MCP client or the connected AI model does with data it legitimately reads from the vault, and access to files outside the vault granted by other tools on your machine. Note that the server can modify and delete notes in the vault by design; keep backups or use version control.

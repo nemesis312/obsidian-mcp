@@ -11,10 +11,11 @@ import (
 	"os"
 	"time"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/syncperm"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
-const checkpointFormat = 1
+const checkpointFormat = 2
 
 // A journal can hold the prior base, the input from each replica and the
 // reconciled version. Allow for JSON's binary encoding as well as metadata.
@@ -34,6 +35,7 @@ type operation struct {
 }
 
 type journal struct {
+	Recovery   string
 	Base       Commit
 	Candidate  Commit
 	Operations []operation
@@ -41,6 +43,8 @@ type journal struct {
 
 type checkpoint struct {
 	Initialized  bool
+	Replica      string
+	Revision     uint64
 	LastSuccess  *time.Time
 	Format       int
 	Binding      string
@@ -75,7 +79,7 @@ func (s checkpointStore) open() (*os.Root, error) {
 		return nil, errCheckpoint
 	}
 	info, err := os.Lstat(s.dir)
-	if err != nil || !privateDirectory(info) {
+	if err != nil || !info.IsDir() {
 		return nil, errCheckpoint
 	}
 	root, err := os.OpenRoot(s.dir)
@@ -83,7 +87,7 @@ func (s checkpointStore) open() (*os.Root, error) {
 		return nil, errCheckpoint
 	}
 	actual, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, actual) {
+	if err != nil || !os.SameFile(info, actual) || !privatePath(s.dir, info) {
 		root.Close()
 		return nil, errCheckpoint
 	}
@@ -112,7 +116,7 @@ func (s checkpointStore) load() (checkpoint, error) {
 		}
 		return checkpoint{Format: checkpointFormat, Binding: s.binding, Bases: make(map[string]reconciled), Conflicts: make(map[string]conflict)}, nil
 	}
-	if err != nil || !info.Mode().IsRegular() || !privatePermissions(info.Mode()) || info.Size() > maxCheckpointBytes {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxCheckpointBytes {
 		return checkpoint{}, errCheckpoint
 	}
 	f, err := root.Open(name)
@@ -121,7 +125,7 @@ func (s checkpointStore) load() (checkpoint, error) {
 	}
 	defer f.Close()
 	actual, err := f.Stat()
-	if err != nil || !os.SameFile(info, actual) {
+	if err != nil || !os.SameFile(info, actual) || !syncperm.Private(f) {
 		return checkpoint{}, errCheckpoint
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxCheckpointBytes+1))
@@ -155,6 +159,10 @@ func (s checkpointStore) save(state checkpoint) error {
 		return errCheckpoint
 	}
 	defer root.Remove(temp)
+	if !syncperm.Private(f) {
+		f.Close()
+		return errCheckpoint
+	}
 	_, writeErr := f.Write(data)
 	syncErr := f.Sync()
 	closeErr := f.Close()
@@ -181,7 +189,12 @@ func checkpointTempName(name string) bool {
 
 func (s checkpointStore) valid(state checkpoint) bool {
 	if state.Format != checkpointFormat || state.Binding != s.binding || state.Bases == nil || state.Conflicts == nil ||
-		len(state.Bases) > maxNotes || !validOptionalCommit(state.Fetched) || !validOptionalCommit(state.Acknowledged) {
+		len(state.Bases) > maxNotes || state.Revision > maxConflictRevision ||
+		state.Initialized && state.Replica == "" || state.Replica != "" && !validReplica(state.Replica) || !validOptionalCommit(state.Fetched) || !validOptionalCommit(state.Acknowledged) {
+		return false
+	}
+	if !state.Initialized && (state.LastSuccess != nil || state.Fetched != "" || state.Acknowledged != "" ||
+		state.Revision != 0 || len(state.Bases)+len(state.Conflicts) != 0 || state.Pending != nil) {
 		return false
 	}
 	total := 0
@@ -206,7 +219,7 @@ func (s checkpointStore) valid(state checkpoint) bool {
 		return false
 	}
 	for id, item := range state.Conflicts {
-		if item.ID != id || id != conflictKey(item.Identity) || item.Revision == 0 ||
+		if item.ID != id || id != conflictKey(item.Identity) || item.Revision == 0 || item.Revision > state.Revision ||
 			!validOptionalCommit(item.Tip) || !checkVersion(item.Identity, item.Base) ||
 			!validResolution(item.Resolution) || item.Resolution != nil && !checkVersion(item.Identity, item.Resolution.Custom) {
 			return false
@@ -228,7 +241,7 @@ func (s checkpointStore) valid(state checkpoint) bool {
 		return true
 	}
 	pending := state.Pending
-	if !validOptionalCommit(pending.Base) || !validOptionalCommit(pending.Candidate) || len(pending.Operations) > 2*maxNotes {
+	if !validReplica(pending.Recovery) || !validOptionalCommit(pending.Base) || !validOptionalCommit(pending.Candidate) || len(pending.Operations) > 2*maxNotes {
 		return false
 	}
 	seen := make(map[string]bool, len(pending.Operations))
@@ -243,4 +256,9 @@ func (s checkpointStore) valid(state checkpoint) bool {
 
 func validOptionalCommit(commit Commit) bool {
 	return commit == "" || validCommit(commit)
+}
+
+func validReplica(id string) bool {
+	_, err := hex.DecodeString(id)
+	return len(id) == 64 && err == nil
 }

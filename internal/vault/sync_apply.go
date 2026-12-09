@@ -3,12 +3,15 @@ package vault
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/nemesis312/obsidian-mcp/v2/internal/syncperm"
 )
 
 var ErrSharedChanged = errors.New("sync: shared content changed or cannot be safely applied")
@@ -26,34 +29,19 @@ func (v *Vault) WithSyncLock(run func() error) error {
 	return run()
 }
 
-// CheckSharedMove refuses moves the existing link planner cannot prove safe.
-// Link edits not already in the reconciled snapshot require explicit review.
-func (v *Vault) CheckSharedMove(ctx context.Context, scope SyncScope, from, to string, before []byte) error {
-	if !scope.AllowsMarkdown(from, 0o644) || !scope.AllowsMarkdown(to, 0o644) ||
-		SyncPathKey(from) == SyncPathKey(to) {
-		return ErrSharedChanged
-	}
-	result, err := v.MoveNote(ctx, from, to, VersionOf(before), true)
-	if err != nil || len(result.Updated) != 0 || len(result.Warnings) != 0 ||
-		len(result.Failed) != 0 || result.SkippedReadOnlyTotal != 0 {
-		return ErrSharedChanged
-	}
-	return nil
-}
-
-// ApplyShared compares exact bytes immediately before making a root-confined
-// atomic change. Nil before or after means absence. A matching postcondition
-// makes recovery retryable even if the previous process died after publishing
-// the file but before recording progress in the journal.
-func (v *Vault) ApplyShared(ctx context.Context, scope SyncScope, path string, before, after []byte, maxBytes int) error {
-	if !scope.AllowsMarkdown(path, 0o644) || len(before) > maxBytes || len(after) > maxBytes {
+// ApplyShared compares exact bytes and retains the displaced file under the
+// journal's recovery ID. Nil before or after means absence. A matching
+// postcondition lets an interrupted batch resume without discarding an edit.
+func (v *Vault) ApplyShared(ctx context.Context, scope SyncScope, path string, before, after []byte, maxBytes int, recovery string) error {
+	if _, err := hex.DecodeString(recovery); err != nil || len(recovery) != 64 ||
+		!scope.AllowsMarkdown(path, 0o644) || len(before) > maxBytes || len(after) > maxBytes {
 		return ErrSharedChanged
 	}
 	unlock, err := v.guard.lock()
 	if err != nil {
 		return err
 	}
-	err = v.applySharedLocked(ctx, scope, path, before, after, maxBytes)
+	err = v.applySharedLocked(ctx, scope, path, before, after, maxBytes, recovery)
 	unlock()
 	if err != nil {
 		return err
@@ -66,7 +54,7 @@ func (v *Vault) ApplyShared(ctx context.Context, scope SyncScope, path string, b
 	return nil
 }
 
-func (v *Vault) applySharedLocked(ctx context.Context, scope SyncScope, path string, before, after []byte, maxBytes int) error {
+func (v *Vault) applySharedLocked(ctx context.Context, scope SyncScope, path string, before, after []byte, maxBytes int, recovery string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -100,25 +88,113 @@ func (v *Vault) applySharedLocked(ctx context.Context, scope SyncScope, path str
 		return ErrSharedChanged
 	}
 	same := func(a, b []byte) bool { return (a == nil) == (b == nil) && bytes.Equal(a, b) }
+	if before != nil {
+		recoveryDir := filepath.Join(lockDirName, "sync-"+recovery)
+		backup := filepath.Join(recoveryDir, name)
+		info, statErr := parent.Lstat(recoveryDir)
+		if statErr == nil {
+			if !info.IsDir() {
+				return ErrSharedChanged
+			}
+			// A retry must validate the displaced bytes even if the live
+			// path already looks deleted. The journal may have stopped
+			// between the rename and its verification.
+			if _, err := parent.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+				return resumeSharedChange(parent, name, path, recoveryDir, scope, before, after, maxBytes)
+			}
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return ErrSharedChanged
+		}
+	}
 	if same(current, after) {
 		return nil
 	}
 	if !same(current, before) || info != nil && info.Mode().Perm()&0o200 == 0 {
 		return ErrSharedChanged
 	}
-
-	switch {
-	case after == nil:
-		err = removeFile(parent, name)
-	case before == nil:
-		err = createExclusive(parent, name, after, defaultNoteMode)
-	default:
-		err = replaceSharedVersion(parent, name, path, scope, before, after, info.Mode().Perm(), maxBytes)
+	if before == nil {
+		if err := createExclusive(parent, name, after, defaultNoteMode); err != nil {
+			return ErrSharedChanged
+		}
+		return flushSharedDirectory(parent)
 	}
-	if err != nil || flushSharedDirectory(parent) != nil {
+	recoveryDir := filepath.Join(lockDirName, "sync-"+recovery)
+	dir, err := openOrCreateSharedParent(parent, filepath.ToSlash(recoveryDir), true)
+	if err != nil {
 		return ErrSharedChanged
 	}
-	return nil
+	defer dir.Close()
+	if info, err := dir.Stat("."); err != nil || !safeSyncRecoveryDirectory(dir, info) {
+		return ErrSharedChanged
+	}
+	if err := flushSharedDirectory(parent); err != nil {
+		return err
+	}
+	// Move the actual directory entry instead of unlinking it or replacing
+	// it. An editor that saved just after our check leaves recoverable bytes.
+	if err := replaceFile(parent, name, filepath.Join(recoveryDir, name)); err != nil {
+		return ErrSharedChanged
+	}
+	return resumeSharedChange(parent, name, path, recoveryDir, scope, before, after, maxBytes)
+}
+
+func resumeSharedChange(parent *os.Root, name, path, recoveryDir string, scope SyncScope, before, after []byte, maxBytes int) error {
+	dir, err := openSharedRoot(parent, filepath.ToSlash(recoveryDir))
+	if err != nil {
+		return ErrSharedChanged
+	}
+	defer dir.Close()
+	dirInfo, err := dir.Stat(".")
+	if err != nil || !safeSyncRecoveryDirectory(dir, dirInfo) {
+		return ErrSharedChanged
+	}
+	if err := errors.Join(flushSharedDirectory(dir), flushSharedDirectory(parent)); err != nil {
+		return err
+	}
+	saved, info, err := readSharedVersion(dir, name, path, scope, maxBytes)
+	if err != nil || info == nil {
+		return ErrSharedChanged
+	}
+	if !bytes.Equal(saved, before) || info.Mode().Perm()&0o200 == 0 {
+		restoreDisplacedNote(parent, filepath.Join(recoveryDir, name), name)
+		return ErrSharedChanged
+	}
+	current, _, err := readSharedVersion(parent, name, path, scope, maxBytes)
+	if err != nil {
+		return ErrSharedChanged
+	}
+	if current != nil {
+		if after != nil && bytes.Equal(current, after) {
+			return nil
+		}
+		return ErrSharedChanged
+	}
+	if after == nil {
+		return nil
+	}
+	temp, err := writeTemp(parent, name, after, info.Mode().Perm())
+	if err != nil {
+		return err
+	}
+	defer parent.Remove(temp)
+	if !sameSyncFilePermissions(dir, name, parent, temp) {
+		restoreDisplacedNote(parent, filepath.Join(recoveryDir, name), name)
+		return ErrSharedChanged
+	}
+	// Link publishes a fully written file and fails if an editor has
+	// recreated the live path. There is no partial-write fallback here.
+	if err := parent.Link(temp, name); err != nil {
+		return ErrSharedChanged
+	}
+	return flushSharedDirectory(parent)
+}
+
+// The editor's live file wins if it has already recreated the path. When
+// the filesystem cannot restore without clobbering, leave the backup intact.
+func restoreDisplacedNote(parent *os.Root, backup, name string) {
+	if parent.Link(backup, name) == nil && flushSharedDirectory(parent) == nil {
+		_ = parent.Remove(backup)
+	}
 }
 
 func openOrCreateSharedParent(root *os.Root, rel string, create bool) (*os.Root, error) {
@@ -132,7 +208,11 @@ func openOrCreateSharedParent(root *os.Root, rel string, create bool) (*os.Root,
 		}
 		next, err := openSharedChild(current, component)
 		if errors.Is(err, fs.ErrNotExist) && create {
-			err = current.Mkdir(component, 0o755)
+			mode := fs.FileMode(0o755)
+			if strings.HasPrefix(rel, lockDirName+"/") {
+				mode = 0o700
+			}
+			err = current.Mkdir(component, mode)
 			if err == nil {
 				err = flushSharedDirectory(current)
 			}
@@ -175,25 +255,10 @@ func readSharedVersion(parent *os.Root, name, path string, scope SyncScope, limi
 	return data, info, nil
 }
 
-// Recheck after preparing and flushing the replacement so a slow temp write
-// does not enlarge the editor race window before rename.
-func replaceSharedVersion(parent *os.Root, name, path string, scope SyncScope, before, after []byte, mode fs.FileMode, maxBytes int) error {
-	temp, err := writeTemp(parent, name, after, mode)
-	if err != nil {
-		return err
-	}
-	defer parent.Remove(temp)
-	data, info, err := readSharedVersion(parent, name, path, scope, maxBytes)
-	if err != nil || info == nil || !bytes.Equal(data, before) || info.Mode().Perm()&0o200 == 0 {
-		return ErrSharedChanged
-	}
-	return replaceFile(parent, temp, name)
-}
-
 // LockSyncBinding prevents loss of the external checkpoint from looking like
 // a new replica. It is held under WithSyncLock by the coordinator.
-func (v *Vault) LockSyncBinding(binding string, checkpointExists bool) error {
-	if len(binding) != 64 {
+func (v *Vault) LockSyncBinding(replica string, bootstrap bool) error {
+	if replica != "" && len(replica) != 64 || bootstrap && replica == "" {
 		return ErrSharedChanged
 	}
 	root, err := v.openRoot()
@@ -206,18 +271,22 @@ func (v *Vault) LockSyncBinding(binding string, checkpointExists bool) error {
 		return ErrSharedChanged
 	}
 	defer protected.Close()
+	protectedInfo, err := protected.Stat(".")
+	if err != nil || !safeSyncRecoveryDirectory(protected, protectedInfo) {
+		return ErrSharedChanged
+	}
 	const name = "sync-binding"
 	info, err := protected.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) && checkpointExists {
-		if err := createExclusive(protected, name, []byte(binding), 0o600); err != nil {
+	if errors.Is(err, fs.ErrNotExist) && bootstrap {
+		if err := createExclusive(protected, name, []byte(replica), 0o600); err != nil {
 			return ErrSharedChanged
 		}
 		return flushSharedDirectory(protected)
 	}
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) && replica == "" {
 		return nil
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() != 64 || !checkpointExists {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != 64 || replica == "" {
 		return ErrSharedChanged
 	}
 	file, err := protected.Open(name)
@@ -226,12 +295,36 @@ func (v *Vault) LockSyncBinding(binding string, checkpointExists bool) error {
 	}
 	defer file.Close()
 	opened, err := file.Stat()
-	if err != nil || !os.SameFile(info, opened) || !singleSharedLink(file, opened) {
+	if err != nil || !os.SameFile(info, opened) || !singleSharedLink(file, opened) || !syncperm.Private(file) {
 		return ErrSharedChanged
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 65))
-	if err != nil || string(data) != binding {
+	if err != nil || string(data) != replica {
 		return ErrSharedChanged
 	}
 	return nil
+}
+
+func safeSyncRecoveryDirectory(root *os.Root, info fs.FileInfo) bool {
+	dir, err := root.Open(".")
+	if err != nil {
+		return false
+	}
+	defer dir.Close()
+	actual, err := dir.Stat()
+	return err == nil && os.SameFile(info, actual) && syncperm.Private(dir)
+}
+
+func sameSyncFilePermissions(original *os.Root, originalName string, replacement *os.Root, nextName string) bool {
+	a, err := original.Open(originalName)
+	if err != nil {
+		return false
+	}
+	defer a.Close()
+	b, err := replacement.Open(nextName)
+	if err != nil {
+		return false
+	}
+	defer b.Close()
+	return syncperm.Same(a, b)
 }

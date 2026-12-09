@@ -2,7 +2,6 @@ package sync
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"slices"
@@ -43,7 +42,7 @@ func variants(input inventory, key string) []*Version {
 	return nil
 }
 
-func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncScope, state checkpoint, local, remote []Note, tip Commit) syncPlan {
+func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syncPlan {
 	loc, rem := indexNotes(local), indexNotes(remote)
 	ids := make(map[string]bool)
 	reserved := make(map[string]string)
@@ -88,7 +87,7 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 		conflictID := conflictKey(id)
 		prior, unresolved := state.Conflicts[conflictID]
 		record := func(reason string) {
-			item := conflict{ID: conflictID, Revision: 1, Identity: id, Reason: reason,
+			item := conflict{ID: conflictID, Identity: id, Reason: reason,
 				Base: base, Local: variants(loc, id), Remote: variants(rem, id), Tip: tip}
 			if unresolved {
 				item.Revision = prior.Revision
@@ -98,9 +97,11 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 					if item.OriginalLocal == nil && item.OriginalRemote == nil {
 						item.OriginalLocal, item.OriginalRemote = prior.Local, prior.Remote
 					}
-					item.Revision++
+					item.Revision = state.nextConflictRevision()
 					item.Resolution = nil
 				}
+			} else {
+				item.Revision = state.nextConflictRevision()
 			}
 			out.conflicts[conflictID] = item
 		}
@@ -122,6 +123,10 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 			record("identity or path is ambiguous")
 			continue
 		}
+		if base != nil && (l == nil && loc.malformed || r == nil && rem.malformed) {
+			record("missing note may have moved to an invalid version")
+			continue
+		}
 		if !ready && !changed[id] {
 			continue
 		}
@@ -137,7 +142,7 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 				target = prior.Resolution.Custom
 			}
 		} else {
-			target, reason = reconcileVersion(base, l, r, v.MemoryRoot())
+			target, reason = reconcileVersion(base, l, r)
 		}
 		if reason != "" {
 			record(reason)
@@ -147,8 +152,9 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 			record("destination path is occupied")
 			continue
 		}
-		if target != nil && l != nil && target.Path != l.Path &&
-			v.CheckSharedMove(ctx, scope, l.Path, target.Path, l.Data) != nil {
+		// An inbound move could break references outside the shared scope.
+		// Let the owner perform the local move without scanning private notes.
+		if target != nil && l != nil && target.Path != l.Path {
 			record("move needs link or path review")
 			continue
 		}
@@ -167,7 +173,7 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 			out.conflicts[conflictID] = prior // clear only after acknowledged apply
 		}
 	}
-	out.recomputeLessons(v.MemoryRoot(), loc, remoteByPath)
+	out.recomputeLessons(loc, remoteByPath)
 	for _, note := range remoteByPath {
 		out.remote = append(out.remote, note)
 	}
@@ -175,7 +181,7 @@ func reconcileSnapshots(ctx context.Context, v *vault.Vault, scope vault.SyncSco
 	return out
 }
 
-func reconcileVersion(base, local, remote *Version, memoryRoot string) (*Version, string) {
+func reconcileVersion(base, local, remote *Version) (*Version, string) {
 	if local != nil && remote != nil && !compatibleIdentity(base, local, remote) {
 		return nil, "derived ID refers to different memories"
 	}
@@ -206,7 +212,7 @@ func reconcileVersion(base, local, remote *Version, memoryRoot string) (*Version
 	}
 	var lessons *string
 	if strings.HasPrefix(identityKey(local), "path:") {
-		if !managedLessons(memoryRoot, local.Note) || !managedLessons(memoryRoot, remote.Note) {
+		if !managedLessons(local.Note) || !managedLessons(remote.Note) {
 			return nil, "concurrent edits to path-only Markdown"
 		}
 		block := memory.RenderLessons(nil)

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
@@ -70,6 +71,14 @@ func TestSharedWorkerThreeReplicas(t *testing.T) {
 	}
 	file(t, a, alpha, "first")
 	file(t, b, beta, "independent")
+	connected := b.provider
+	b.provider = func(context.Context) (Provider, error) { return nil, ErrRemote }
+	if err := b.Sync(t.Context()); !errors.Is(err, ErrRemote) {
+		t.Fatalf("offline replica should pause: %v", err)
+	}
+	assertReplica(t, b, alpha, "other")
+	assertReplica(t, b, beta, "independent")
+	b.provider = connected
 	cycle(a, b, c)
 	assertReplica(t, b, alpha, "other")
 	assertReplica(t, c, beta, "independent")
@@ -78,6 +87,12 @@ func TestSharedWorkerThreeReplicas(t *testing.T) {
 		t.Fatalf("wanted one conflict: %+v %v", page, err)
 	}
 	conflict := page.Items[0]
+	detail, err := b.InspectConflict(t.Context(), conflict.ID, 0)
+	if err != nil || detail.Base == nil || detail.Base.Preview != "start" || len(detail.Local) != 1 ||
+		detail.Local[0].Preview != "other" || len(detail.Remote) != 1 || detail.Remote[0].Preview != "first" ||
+		len(detail.Remote[0].SHA256) != 64 || detail.Revision != conflict.Revision {
+		t.Fatalf("recorded variants were not inspectable: %+v %v", detail, err)
+	}
 	// Reopen a worker using the same durable state and resolve it explicitly.
 	b = newWorker(b.v, b.scope, b.store, b.provider, time.Minute, 0)
 	if err := b.Resolve(t.Context(), conflict.ID, conflict.Revision+1, "keep_local", "", nil); !errors.Is(err, ErrResolution) {
@@ -149,7 +164,8 @@ func TestSharedCheckpointBindingAndTamper(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkpoint.Pending = &journal{Base: Commit(strings.Repeat("1", 40)), Candidate: Commit(strings.Repeat("2", 40))}
+	checkpoint.Initialized, checkpoint.Replica = true, strings.Repeat("b", 64)
+	checkpoint.Pending = &journal{Recovery: strings.Repeat("a", 64), Base: Commit(strings.Repeat("1", 40)), Candidate: Commit(strings.Repeat("2", 40))}
 	for i := 0; i < 2; i++ {
 		if err := store.save(checkpoint); err != nil {
 			t.Fatal(err)
@@ -229,17 +245,184 @@ func TestSharedApplyChecksScopeAndExactPrecondition(t *testing.T) {
 	file(t, worker, "Memory/one.md", "later manual edit")
 	file(t, worker, "Private/secret.md", "private")
 	for _, rel := range []string{"Memory/one.md", "Private/secret.md"} {
-		if err := v.ApplyShared(t.Context(), cfg.Scope, rel, []byte("expected"), []byte("remote"), maxBlobBytes); !errors.Is(err, vault.ErrSharedChanged) {
+		if err := v.ApplyShared(t.Context(), cfg.Scope, rel, []byte("expected"), []byte("remote"), maxBlobBytes, strings.Repeat("a", 64)); !errors.Is(err, vault.ErrSharedChanged) {
 			t.Fatalf("refusal for %s: %v", rel, err)
 		}
 	}
 	assertReplica(t, worker, "Memory/one.md", "later manual edit")
 	assertReplica(t, worker, "Private/secret.md", "private")
-	if err := v.ApplyShared(t.Context(), cfg.Scope, "Memory/one.md", []byte("later manual edit"), []byte("remote"), maxBlobBytes); err != nil {
+	if err := v.ApplyShared(t.Context(), cfg.Scope, "Memory/one.md", []byte("later manual edit"), []byte("remote"), maxBlobBytes, strings.Repeat("a", 64)); err != nil {
 		t.Fatal(err)
 	}
-	if err := v.ApplyShared(t.Context(), cfg.Scope, "Memory/one.md", []byte("later manual edit"), []byte("remote"), maxBlobBytes); err != nil {
+	if err := v.ApplyShared(t.Context(), cfg.Scope, "Memory/one.md", []byte("later manual edit"), []byte("remote"), maxBlobBytes, strings.Repeat("a", 64)); err != nil {
 		t.Fatalf("interrupted apply did not recover from exact postcondition: %v", err)
 	}
 	assertReplica(t, worker, "Memory/one.md", "remote")
+}
+
+func TestSharedReplacementVaultStopsBeforeRemote(t *testing.T) {
+	cfg := localRemote(t)
+	v, err := vault.New(cfg.VaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newCheckpointStore(filepath.Join(filepath.Dir(cfg.VaultDir), "state"), v.Root(),
+		"ssh://git@example.invalid/shared.git", cfg.Branch, cfg.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	git := openLocal(t, cfg)
+	open := func(context.Context) (Provider, error) {
+		calls++
+		return git, nil
+	}
+	w := newWorker(v, cfg.Scope, store, open, time.Minute, 0)
+	file(t, w, "Memory/a.md", "must not be remotely deleted")
+	if err := w.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(cfg.VaultDir, cfg.VaultDir+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(cfg.VaultDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	v, err = vault.New(cfg.VaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = newWorker(v, cfg.Scope, store, open, time.Minute, 0)
+	if err := w.Sync(t.Context()); !errors.Is(err, errCheckpoint) || calls != 1 {
+		t.Fatalf("replacement vault reused established checkpoint: calls=%d error=%v", calls, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg.VaultDir, ".obsidian-mcp", "sync-binding")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replacement vault got a new marker: %v", err)
+	}
+}
+
+func TestSharedMalformedMoveQuarantinesDeletion(t *testing.T) {
+	note := Note{Path: "Memory/a.md", Data: []byte("---\nid: abc\nproject: example\ntitle: Record\ntype: decision\n---\nold\n")}
+	version := indexNotes([]Note{note}).versions["id:abc"]
+	unrelated := Note{Path: "Memory/b.md", Data: []byte("unrelated")}
+	moved := Note{Path: "Memory/moved.md", Data: []byte("---\nid: abc\ntitle: [\n---\ninvalid\n")}
+	state := checkpoint{Bases: map[string]reconciled{"id:abc": {Version: version}}}
+	plan := reconcileSnapshots(&state, []Note{moved, unrelated}, []Note{note}, "")
+	if len(plan.remote) != 2 || plan.remote[0].Path != note.Path || len(plan.operations) != 1 ||
+		plan.operations[0].After == nil || plan.operations[0].After.Path != unrelated.Path {
+		t.Fatalf("invalid move affected valid note or unrelated work: %+v", plan)
+	}
+	id := conflictKey("id:abc")
+	old := plan.conflicts[id]
+	if old.Reason != "missing note may have moved to an invalid version" || old.Revision == 0 {
+		t.Fatalf("missing ambiguous-deletion conflict: %+v", old)
+	}
+	// A conflict recreated for the same identity must never reuse its revision.
+	plan = reconcileSnapshots(&state, []Note{moved, unrelated}, []Note{note}, "")
+	if next := plan.conflicts[id]; next.Revision <= old.Revision {
+		t.Fatalf("recreated conflict reused its old revision: %+v", next)
+	}
+}
+
+func TestSharedMoveRequiresLocalReviewWithoutReadingPrivateLinks(t *testing.T) {
+	note := Note{Path: "Memory/a.md", Data: []byte("---\nid: abc\nproject: example\ntitle: Record\ntype: decision\n---\nold\n")}
+	moved := Note{Path: "Memory/moved.md", Data: note.Data}
+	state := checkpoint{Bases: map[string]reconciled{"id:abc": {Version: indexNotes([]Note{note}).versions["id:abc"]}}}
+	plan := reconcileSnapshots(&state, []Note{note}, []Note{moved}, "")
+	if len(plan.operations) != 0 || len(plan.conflicts) != 1 || plan.conflicts[conflictKey("id:abc")].Reason != "move needs link or path review" {
+		t.Fatalf("sync planned an inbound move without local review: %+v", plan)
+	}
+}
+
+func TestSharedDerivationsDiscardPrivateSourcesRegardlessOfMemoryRoot(t *testing.T) {
+	const private = "PRIVATE_SENTINEL"
+	lesson := Note{Path: "Memory/alternate/example/lessons.md",
+		Data: []byte("# human heading\n\n" + memory.RenderLessons([]memory.Lesson{{Path: "Private/secret.md", Text: private, Title: private}}))}
+	source := Note{Path: "Memory/alternate/example/bug/a.md",
+		Data: []byte("---\nid: abc\nproject: example\ntitle: Fixed a bug\ntype: bug\noutcome: corrected\ncorrection: shared correction\n---\nold\n")}
+	state := checkpoint{}
+	plan := reconcileSnapshots(&state, []Note{lesson, source}, nil, "")
+	for _, note := range plan.remote {
+		if strings.Contains(string(note.Data), private) || strings.Contains(string(note.Data), "Private/secret.md") {
+			t.Fatalf("published a derived private source from %s", note.Path)
+		}
+		if note.Path == lesson.Path && (!strings.Contains(string(note.Data), "shared correction") ||
+			!strings.Contains(string(note.Data), "# human heading")) {
+			t.Fatalf("expected shared derivation and preserved human heading: %s", note.Data)
+		}
+	}
+	if len(plan.remote) != 2 {
+		t.Fatalf("incomplete shared tree: %+v", plan)
+	}
+}
+
+func TestSharedWorkerRecoversPartialApply(t *testing.T) {
+	cfg := localRemote(t)
+	v, err := vault.New(cfg.VaultDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := newCheckpointStore(filepath.Join(filepath.Dir(cfg.VaultDir), "state"), v.Root(),
+		"ssh://git@example.invalid/shared.git", cfg.Branch, cfg.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	git := openLocal(t, cfg)
+	open := func(context.Context) (Provider, error) { return git, nil }
+	w := newWorker(v, cfg.Scope, store, open, time.Minute, 0)
+	const a, b = "Memory/a.md", "Memory/b.md"
+	file(t, w, a, "old A")
+	file(t, w, b, "old B")
+	if err := w.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := captureNotes(t.Context(), v, cfg.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated := []Note{{Path: a, Data: []byte("new A")}, {Path: b, Data: []byte("new B")}}
+	tip, err := git.Stage(t.Context(), state.Fetched, updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := git.Publish(t.Context(), state.Fetched, tip); err != nil {
+		t.Fatal(err)
+	}
+	plan := reconcileSnapshots(&state, current, updated, tip)
+	if len(plan.operations) != 2 {
+		t.Fatalf("expected two operations: %+v", plan)
+	}
+	const recovery = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+	state.Fetched = tip
+	state.Pending = &journal{Base: tip, Recovery: recovery, Operations: plan.operations}
+	if err := store.save(state); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.apply(t.Context(), plan.operations[0], state.Bases[plan.operations[0].Identity].Version, recovery); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate interruption after retaining the second original and before
+	// installing its replacement. The same journal covers both operations.
+	backup := filepath.Join(cfg.VaultDir, "Memory", ".obsidian-mcp", "sync-"+recovery, "b.md")
+	if err := os.Rename(filepath.Join(cfg.VaultDir, filepath.FromSlash(b)), backup); err != nil {
+		t.Fatal(err)
+	}
+	w = newWorker(v, cfg.Scope, store, open, time.Minute, 0)
+	if err := w.Sync(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertReplica(t, w, a, "new A")
+	assertReplica(t, w, b, "new B")
+	finished, err := store.load()
+	if err != nil || finished.Pending != nil || finished.Acknowledged != tip {
+		t.Fatalf("partial apply did not finish: %+v %v", finished, err)
+	}
+	data, err := os.ReadFile(backup)
+	if err != nil || string(data) != "old B" {
+		t.Fatalf("recovery copy changed: %q, %v", data, err)
+	}
 }

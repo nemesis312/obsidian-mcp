@@ -36,8 +36,9 @@ type delta struct {
 }
 
 type inventory struct {
-	versions map[string]*Version
-	blocked  map[string][]*Version
+	versions  map[string]*Version
+	blocked   map[string][]*Version
+	malformed bool
 }
 
 // indexNotes must receive a complete, scope-validated snapshot. A malformed
@@ -47,6 +48,9 @@ func indexNotes(notes []Note) inventory {
 	for _, note := range notes {
 		version := &Version{Note: note, Hash: sha256.Sum256(note.Data)}
 		key, trusted := noteIdentity(note)
+		if !trusted {
+			result.malformed = true
+		}
 		if !trusted || len(result.blocked[key]) > 0 {
 			result.blocked[key] = append(result.blocked[key], version)
 			continue
@@ -78,8 +82,11 @@ func noteIdentity(note Note) (key string, trusted bool) {
 	if err != nil {
 		return pathKey, false
 	}
-	if fm == nil || fm.Data["type"] == nil || fm.Data["project"] == nil || fm.Data["title"] == nil {
+	if fm == nil {
 		return pathKey, true
+	}
+	if fm.Data["type"] == nil || fm.Data["project"] == nil || fm.Data["title"] == nil {
+		return pathKey, fm.Data["id"] == nil
 	}
 	id, ok := fm.ScalarText("id")
 	project, projectOK := fm.ScalarText("project")
@@ -121,7 +128,8 @@ func discoverDelta(base, current inventory) []delta {
 	var changes []delta
 	for key := range ids {
 		before, after := base.versions[key], current.versions[key]
-		if len(base.blocked[key]) > 0 || len(current.blocked[key]) > 0 ||
+		if before != nil && after == nil && current.malformed ||
+			len(base.blocked[key]) > 0 || len(current.blocked[key]) > 0 ||
 			(before != nil && paths[vault.SyncPathKey(before.Path)]) ||
 			(after != nil && paths[vault.SyncPathKey(after.Path)]) || sameVersion(before, after) {
 			continue

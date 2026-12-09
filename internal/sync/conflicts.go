@@ -3,14 +3,24 @@ package sync
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"slices"
 	"sort"
+	"strings"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 )
 
 var ErrResolution = errors.New("sync: conflict revision or resolution is invalid")
+
+const maxConflictRevision = 1<<53 - 1
+
+func (state *checkpoint) nextConflictRevision() uint64 {
+	state.Revision++
+	return state.Revision
+}
 
 type resolution struct {
 	Kind   string
@@ -52,7 +62,7 @@ func (w *Worker) Conflicts(ctx context.Context, after string, limit int) (Confli
 	if w == nil || limit < 1 || limit > 25 {
 		return page, ErrConfig
 	}
-	state, err := w.store.load()
+	state, err := w.readConflicts()
 	if err != nil {
 		return page, err
 	}
@@ -82,6 +92,77 @@ func (w *Worker) Conflicts(ctx context.Context, after string, limit int) (Confli
 	return page, nil
 }
 
+type ConflictVersion struct {
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Bytes     int    `json:"bytes"`
+	Preview   string `json:"preview"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+type ConflictDetail struct {
+	ID       string            `json:"id"`
+	Revision uint64            `json:"revision"`
+	Reason   string            `json:"reason"`
+	Base     *ConflictVersion  `json:"base"`
+	Local    []ConflictVersion `json:"local"`
+	Remote   []ConflictVersion `json:"remote"`
+}
+
+func (w *Worker) InspectConflict(ctx context.Context, id string, offset int) (ConflictDetail, error) {
+	out := ConflictDetail{}
+	if err := ctx.Err(); err != nil {
+		return out, err
+	}
+	if _, err := hex.DecodeString(id); w == nil || err != nil || len(id) != 32 || offset < 0 {
+		return out, ErrResolution
+	}
+	state, err := w.readConflicts()
+	if err != nil {
+		return out, err
+	}
+	item, exists := state.Conflicts[id]
+	if !exists || offset > max(len(item.Local), len(item.Remote)) {
+		return out, ErrResolution
+	}
+	out.ID, out.Revision, out.Reason = item.ID, item.Revision, item.Reason
+	version := func(v *Version) *ConflictVersion {
+		if v == nil {
+			return nil
+		}
+		const previewLimit = 768
+		n := min(len(v.Data), previewLimit)
+		if n < len(v.Data) {
+			for n > 0 && !utf8.RuneStart(v.Data[n]) {
+				n--
+			}
+		}
+		return &ConflictVersion{Path: v.Path, SHA256: hex.EncodeToString(v.Hash[:]),
+			Bytes: len(v.Data), Preview: strings.ToValidUTF8(string(v.Data[:n]), "\uFFFD"), Truncated: n != len(v.Data)}
+	}
+	variants := func(items []*Version) []ConflictVersion {
+		start := min(offset, len(items))
+		out := make([]ConflictVersion, 0, 2)
+		for _, v := range items[start:min(start+2, len(items))] {
+			out = append(out, *version(v))
+		}
+		return out
+	}
+	out.Base, out.Local, out.Remote = version(item.Base), variants(item.Local), variants(item.Remote)
+	return out, nil
+}
+
+func (w *Worker) readConflicts() (checkpoint, error) {
+	state, err := w.store.load()
+	if err != nil {
+		return checkpoint{}, err
+	}
+	if state.Initialized && w.v.LockSyncBinding(state.Replica, false) != nil {
+		return checkpoint{}, errCheckpoint
+	}
+	return state, nil
+}
+
 // Resolve queues an explicit, versioned choice without performing network I/O.
 // The next cycle rechecks the variants before trusting it. Multi-note identity
 // collisions must first be disambiguated by the owner.
@@ -100,6 +181,9 @@ func (w *Worker) Resolve(ctx context.Context, id string, revision uint64, kind, 
 		state, err := w.store.load()
 		if err != nil {
 			return err
+		}
+		if !state.Initialized || w.v.LockSyncBinding(state.Replica, false) != nil {
+			return errCheckpoint
 		}
 		item, exists := state.Conflicts[id]
 		if !exists || item.Revision != revision || state.Pending != nil ||
@@ -135,7 +219,7 @@ func (w *Worker) Resolve(ctx context.Context, id string, revision uint64, kind, 
 			choice.Custom = &Version{Note: note, Hash: sha256.Sum256(content)}
 		}
 		item.Resolution = choice
-		item.Revision++
+		item.Revision = state.nextConflictRevision()
 		state.Conflicts[id] = item
 		return w.store.save(state)
 	})

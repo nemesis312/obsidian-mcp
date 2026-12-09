@@ -2,6 +2,8 @@ package sync
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"errors"
 	"math/rand/v2"
 	"os"
@@ -25,6 +27,7 @@ type Status struct {
 	Pending     int        `json:"pending"`
 	Conflicts   int        `json:"conflicts"`
 	Problem     string     `json:"problem,omitempty"`
+	ProblemCode string     `json:"problem_code,omitempty"`
 	NextRetry   *time.Time `json:"next_retry,omitempty"`
 }
 
@@ -67,7 +70,7 @@ func NewWorker(v *vault.Vault, cfg WorkerConfig) (*Worker, error) {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return nil, ErrStore
 	}
-	if info, err := os.Lstat(dir); err != nil || !privateDirectory(info) {
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() || !privatePath(dir, info) {
 		return nil, ErrStore
 	}
 	store, err := newCheckpointStore(filepath.Join(dir, "state"), v.Root(), cfg.Remote, cfg.Branch, cfg.Scope)
@@ -176,50 +179,69 @@ func (w *Worker) Sync(ctx context.Context) error {
 	})
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.status.State, w.status.Problem = "idle", ""
+	w.status.State, w.status.Problem, w.status.ProblemCode = "idle", "", ""
 	if err != nil {
-		w.status.State, w.status.Problem = "waiting", StatusProblem(err)
+		w.status.State = "waiting"
+		w.status.ProblemCode, w.status.Problem = statusProblem(err)
 	}
 	return err
 }
 
 func (w *Worker) initialize(state *checkpoint) error {
-	if err := w.v.LockSyncBinding(w.store.binding, state.Initialized); err != nil {
-		return errCheckpoint
-	}
 	if state.Initialized {
+		if err := w.v.LockSyncBinding(state.Replica, false); err != nil {
+			return errCheckpoint
+		}
 		return nil
 	}
-	state.Initialized = true
-	if err := w.store.save(*state); err != nil {
-		return err
+	if state.Replica == "" {
+		// Refuse an orphaned marker before writing any new checkpoint.
+		if err := w.v.LockSyncBinding("", false); err != nil {
+			return errCheckpoint
+		}
+		var nonce [32]byte
+		if _, err := cryptorand.Read(nonce[:]); err != nil {
+			return errCheckpoint
+		}
+		state.Replica = hex.EncodeToString(nonce[:])
+		if err := w.store.save(*state); err != nil {
+			return err
+		}
 	}
-	if err := w.v.LockSyncBinding(w.store.binding, true); err != nil {
+	// No remote I/O has taken place yet, so a prepared bootstrap can
+	// finish even if the process stopped before installing its marker.
+	if err := w.v.LockSyncBinding(state.Replica, true); err != nil {
 		return errCheckpoint
 	}
-	return nil
+	state.Initialized = true
+	return w.store.save(*state)
 }
 
 func StatusProblem(err error) string {
+	code, message := statusProblem(err)
+	return code + ": " + message
+}
+
+func statusProblem(err error) (code, message string) {
 	switch {
+	case errors.Is(err, ErrPublishUnknown), errors.Is(err, ErrRejected):
+		return "publication_unconfirmed", "publication needs reconfirmation"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "cancelled or timed out"
+		return "cancelled_or_timed_out", "cancelled or timed out"
 	case errors.Is(err, vault.ErrBusy):
-		return "another sync or vault write is in progress"
+		return "busy", "another sync or vault write is in progress"
 	case errors.Is(err, ErrRemote):
-		return "remote unavailable or authentication failed"
+		return "remote_or_authentication", "remote unavailable or authentication failed"
 	case errors.Is(err, ErrHistory):
-		return "remote history diverged or disappeared"
+		return "history_diverged", "remote history diverged or disappeared"
 	case errors.Is(err, ErrInvalidTree):
-		return "unsafe or oversized shared snapshot"
-	case errors.Is(err, ErrRejected), errors.Is(err, ErrPublishUnknown):
-		return "publication needs reconfirmation"
+		return "invalid_shared_snapshot", "unsafe or oversized shared snapshot"
 	case errors.Is(err, ErrResolution):
-		return ErrResolution.Error()
+		return "invalid_conflict_resolution", ErrResolution.Error()
 	case errors.Is(err, errCheckpoint):
-		return "checkpoint inaccessible or invalid"
+		return "invalid_checkpoint", "checkpoint inaccessible or invalid"
 	default:
-		return "sync could not complete"
+		return "sync_failed", "sync could not complete"
 	}
 }
 
@@ -259,14 +281,18 @@ func (w *Worker) cycle(ctx context.Context, p Provider, state *checkpoint) error
 	if err != nil {
 		return err
 	}
-	plan := reconcileSnapshots(ctx, w.v, w.scope, *state, local, snapshot.Notes, snapshot.Tip)
+	plan := reconcileSnapshots(state, local, snapshot.Notes, snapshot.Tip)
 	state.Fetched, state.Conflicts = snapshot.Tip, plan.conflicts
 	if len(plan.operations) == 0 && sameTree(plan.remote, snapshot) {
 		state.Acknowledged = snapshot.Tip
 		return w.complete(state)
 	}
 
-	pending := &journal{Base: snapshot.Tip, Operations: plan.operations}
+	var recovery [32]byte
+	if _, err := cryptorand.Read(recovery[:]); err != nil {
+		return errCheckpoint
+	}
+	pending := &journal{Base: snapshot.Tip, Operations: plan.operations, Recovery: hex.EncodeToString(recovery[:])}
 	if !sameTree(plan.remote, snapshot) {
 		candidate, err := p.Stage(ctx, snapshot.Tip, plan.remote)
 		if err != nil {
@@ -317,7 +343,7 @@ func (w *Worker) recover(ctx context.Context, p Provider, state *checkpoint, sna
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		err := w.apply(ctx, op, state.Bases[op.Identity].Version)
+		err := w.apply(ctx, op, state.Bases[op.Identity].Version, pending.Recovery)
 		if err != nil {
 			if !errors.Is(err, vault.ErrSharedChanged) {
 				return err
@@ -345,7 +371,7 @@ func (w *Worker) recordApplyConflict(ctx context.Context, state *checkpoint, op 
 	}
 	id := conflictKey(op.Identity)
 	prior := state.Conflicts[id]
-	item := conflict{ID: id, Revision: prior.Revision + 1, Identity: op.Identity,
+	item := conflict{ID: id, Revision: state.nextConflictRevision(), Identity: op.Identity,
 		Reason: "local content changed during application", Base: state.Bases[op.Identity].Version,
 		Local: variants(indexNotes(notes), op.Identity), Tip: tip}
 	if op.After != nil {
@@ -361,9 +387,9 @@ func (w *Worker) recordApplyConflict(ctx context.Context, state *checkpoint, op 
 	return nil
 }
 
-func (w *Worker) apply(ctx context.Context, op operation, base *Version) error {
+func (w *Worker) apply(ctx context.Context, op operation, base *Version, recovery string) error {
 	check := func(path string, before, after *Version) error {
-		return w.v.ApplyShared(ctx, w.scope, path, versionBytes(before), versionBytes(after), maxBlobBytes)
+		return w.v.ApplyShared(ctx, w.scope, path, versionBytes(before), versionBytes(after), maxBlobBytes, recovery)
 	}
 	switch {
 	case op.Before == nil && op.After == nil:
@@ -378,23 +404,7 @@ func (w *Worker) apply(ctx context.Context, op operation, base *Version) error {
 	case op.Before.Path == op.After.Path:
 		return check(op.Before.Path, op.Before, op.After)
 	}
-	// A move is journaled as two path operations. Recover a crash after
-	// destination creation by recognizing exact bytes at that destination.
-	if err := check(op.After.Path, op.After, op.After); err != nil {
-		if !errors.Is(err, vault.ErrSharedChanged) {
-			return err
-		}
-		if err := check(op.Before.Path, op.Before, op.Before); err != nil {
-			return err
-		}
-		if w.v.CheckSharedMove(ctx, w.scope, op.Before.Path, op.After.Path, op.Before.Data) != nil {
-			return vault.ErrSharedChanged
-		}
-		if err := check(op.After.Path, nil, op.After); err != nil {
-			return err
-		}
-	}
-	return check(op.Before.Path, op.Before, nil)
+	return vault.ErrSharedChanged
 }
 
 func (w *Worker) complete(state *checkpoint) error {
