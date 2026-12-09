@@ -37,6 +37,17 @@ func (s SyncScope) AllowsMarkdown(rel string, mode fs.FileMode) bool {
 		strings.EqualFold(path.Ext(rel), ".md") && portableSyncPath(rel)
 }
 
+// AllowsDirectory accepts directory entries below or leading to the shared
+// root. It never allows a directory with a different spelling of that root.
+func (s SyncScope) AllowsDirectory(rel string) bool {
+	return s.root != "" && portableSyncPath(rel) &&
+		(rel == s.root || strings.HasPrefix(s.root, rel+"/") || strings.HasPrefix(rel, s.root+"/"))
+}
+
+// SyncPathKey is the cross-platform identity used to detect aliases in a
+// validated portable sync tree. Its result must never be used to open a file.
+func SyncPathKey(component string) string { return readOnlyKey(component) }
+
 // ValidateSyncScope checks existing ancestors under the vault root and
 // disallows overlap with read-only folders in either direction. A missing
 // suffix is valid on a new replica. Snapshot/apply must recheck the filesystem

@@ -313,7 +313,11 @@ See [Read-only folders](README.md#read-only-folders) and [Memory](README.md#memo
 
 ## Shared memory startup settings (v2.1)
 
-This feature is under development. The current server validates the startup configuration and reports the result on stderr. Git transport and the background sync worker will ship separately.
+This feature is under development. The server validates the startup configuration and reports the result on stderr. The Git transport is available to the internal sync coordinator. The background worker will connect it to vault startup in a later change.
+
+The transport uses a dedicated, private bare Git store outside the live vault. Allow normal fast-forward updates on the shared branch and protect it against rewrites and deletion. Use system Git with a standard SHA-1 repository. SSH uses default OpenSSH keys or an agent, and requires the server key to be in known hosts. HTTPS requires a trusted TLS certificate and an explicitly selected credential helper for private repos. The provider recognizes Git Credential Manager, the macOS Keychain helper, libsecret, and Windows Credential Manager. Pre-provision credentials outside Obsidian MCP.
+
+The shared snapshot admits up to 4,096 regular Markdown files, 2 MiB per file, and 32 MiB total. Git can fetch branch history into the isolated store before the provider validates the tip. Only a complete, validated snapshot is returned to the coordinator.
 
 | Flag | Environment variable | Value |
 |---|---|---|
