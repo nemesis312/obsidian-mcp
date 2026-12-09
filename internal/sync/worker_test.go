@@ -2,7 +2,9 @@ package sync
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -358,6 +360,16 @@ func TestSharedDerivationsDiscardPrivateSourcesRegardlessOfMemoryRoot(t *testing
 }
 
 func TestSharedWorkerRecoversPartialApply(t *testing.T) {
+	t.Run("interrupted after displacement", func(t *testing.T) {
+		checkPartialApplyRecovery(t, false)
+	})
+	t.Run("earlier conflict and interrupted installation", func(t *testing.T) {
+		checkPartialApplyRecovery(t, true)
+	})
+}
+
+func checkPartialApplyRecovery(t *testing.T, conflictFirst bool) {
+	t.Helper()
 	cfg := localRemote(t)
 	v, err := vault.New(cfg.VaultDir)
 	if err != nil {
@@ -403,24 +415,51 @@ func TestSharedWorkerRecoversPartialApply(t *testing.T) {
 	if err := store.save(state); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.apply(t.Context(), plan.operations[0], state.Bases[plan.operations[0].Identity].Version, recovery); err != nil {
+	wantA := "new A"
+	backup := filepath.Join(cfg.VaultDir, "Memory", ".obsidian-mcp", "sync-"+recovery, "b.md")
+	stage := filepath.Join(filepath.Dir(backup), fmt.Sprintf(".next-%x", sha256.Sum256([]byte("b.md"))))
+	live := filepath.Join(cfg.VaultDir, filepath.FromSlash(b))
+	if conflictFirst {
+		wantA = "late local A"
+		file(t, w, a, wantA)
+		if err := os.MkdirAll(filepath.Dir(backup), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := w.apply(t.Context(), plan.operations[0], state.Bases[plan.operations[0].Identity].Version, recovery); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate interruption after retaining the second original and before
-	// installing its replacement. The same journal covers both operations.
-	backup := filepath.Join(cfg.VaultDir, "Memory", ".obsidian-mcp", "sync-"+recovery, "b.md")
-	if err := os.Rename(filepath.Join(cfg.VaultDir, filepath.FromSlash(b)), backup); err != nil {
+	if err := os.Rename(live, backup); err != nil {
 		t.Fatal(err)
+	}
+	if conflictFirst {
+		// Simulate interruption after installing B and before unlinking
+		// the stage. A still needs conflict capture before this fix.
+		if err := os.WriteFile(stage, []byte("new B"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(stage, live); err != nil {
+			t.Fatal(err)
+		}
 	}
 	w = newWorker(v, cfg.Scope, store, open, time.Minute, 0)
 	if err := w.Sync(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	assertReplica(t, w, a, "new A")
+	assertReplica(t, w, a, wantA)
 	assertReplica(t, w, b, "new B")
 	finished, err := store.load()
 	if err != nil || finished.Pending != nil || finished.Acknowledged != tip {
 		t.Fatalf("partial apply did not finish: %+v %v", finished, err)
+	}
+	if conflictFirst {
+		item := finished.Conflicts[conflictKey(plan.operations[0].Identity)]
+		if len(item.Local) != 1 || string(item.Local[0].Data) != wantA ||
+			len(item.Remote) != 1 || string(item.Remote[0].Data) != "new A" {
+			t.Fatalf("the conflict lost a version: %+v", item)
+		}
+		if _, err := os.Lstat(stage); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("journal alias remains: %v", err)
+		}
 	}
 	data, err := os.ReadFile(backup)
 	if err != nil || string(data) != "old B" {

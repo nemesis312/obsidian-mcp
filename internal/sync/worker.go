@@ -339,6 +339,7 @@ func (w *Worker) recover(ctx context.Context, p Provider, state *checkpoint, sna
 	if err := w.store.save(*state); err != nil {
 		return err
 	}
+	var conflicts []operation
 	for _, op := range pending.Operations {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -348,9 +349,7 @@ func (w *Worker) recover(ctx context.Context, p Provider, state *checkpoint, sna
 			if !errors.Is(err, vault.ErrSharedChanged) {
 				return err
 			}
-			if err := w.recordApplyConflict(ctx, state, op, applied); err != nil {
-				return err
-			}
+			conflicts = append(conflicts, op)
 			continue
 		}
 		if op.After == nil {
@@ -360,20 +359,29 @@ func (w *Worker) recover(ctx context.Context, p Provider, state *checkpoint, sna
 		}
 		delete(state.Conflicts, conflictKey(op.Identity))
 	}
+	// An interrupted operation may still have its staging link. Let every
+	// journal entry finish recovery before the vault-wide capture rejects
+	// any hard links that remain.
+	if len(conflicts) != 0 {
+		notes, err := captureNotes(ctx, w.v, w.scope)
+		if err != nil {
+			return err
+		}
+		local := indexNotes(notes)
+		for _, op := range conflicts {
+			recordApplyConflict(state, op, applied, local)
+		}
+	}
 	state.Pending = nil
 	return w.complete(state)
 }
 
-func (w *Worker) recordApplyConflict(ctx context.Context, state *checkpoint, op operation, tip Commit) error {
-	notes, err := captureNotes(ctx, w.v, w.scope)
-	if err != nil {
-		return err
-	}
+func recordApplyConflict(state *checkpoint, op operation, tip Commit, local inventory) {
 	id := conflictKey(op.Identity)
 	prior := state.Conflicts[id]
 	item := conflict{ID: id, Revision: state.nextConflictRevision(), Identity: op.Identity,
 		Reason: "local content changed during application", Base: state.Bases[op.Identity].Version,
-		Local: variants(indexNotes(notes), op.Identity), Tip: tip}
+		Local: variants(local, op.Identity), Tip: tip}
 	if op.After != nil {
 		item.Remote = []*Version{op.After}
 	}
@@ -384,7 +392,6 @@ func (w *Worker) recordApplyConflict(ctx context.Context, state *checkpoint, op 
 		}
 	}
 	state.Conflicts[id] = item
-	return nil
 }
 
 func (w *Worker) apply(ctx context.Context, op operation, base *Version, recovery string) error {
