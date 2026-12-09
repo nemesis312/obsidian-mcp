@@ -311,9 +311,9 @@ See [Read-only folders](README.md#read-only-folders) and [Memory](README.md#memo
 
 ---
 
-## Shared memory startup settings (v2.1)
+## Shared memory sync (v2.1)
 
-This feature is under development. The server validates the startup configuration and reports the result on stderr. The Git transport is available to the internal sync coordinator. The background worker will connect it to vault startup in a later change.
+Shared memory sync is off by default. When enabled, it runs at startup and periodically while the stdio server is open. Local tools remain usable if the remote is unavailable. The next successful cycle compares the current files with their last reconciled versions. Use a disposable vault and a private test branch when trying this feature for the first time.
 
 The transport uses a dedicated, private bare Git store outside the live vault. Allow normal fast-forward updates on the shared branch and protect it against rewrites and deletion. Use system Git with a standard SHA-1 repository. SSH uses default OpenSSH keys or an agent, and requires the server key to be in known hosts. HTTPS requires a trusted TLS certificate and an explicitly selected credential helper for private repos. The provider recognizes Git Credential Manager, the macOS Keychain helper, libsecret, and Windows Credential Manager. Pre-provision credentials outside Obsidian MCP.
 
@@ -321,10 +321,11 @@ The shared snapshot admits up to 4,096 regular Markdown files, 2 MiB per file, a
 
 | Flag | Environment variable | Value |
 |---|---|---|
-| `--sync-enabled` | `OBSIDIAN_SYNC_ENABLED` | `false` by default. Set to `true` to validate the shared configuration |
+| `--sync-enabled` | `OBSIDIAN_SYNC_ENABLED` | `false` by default. Set to `true` to enable startup, periodic, and manual sync |
 | `--sync-repo` | `OBSIDIAN_SYNC_REPO` | Explicit `https://` or `ssh://` URL for a private repository. Use a literal path and supply credentials separately |
 | `--sync-branch` | `OBSIDIAN_SYNC_BRANCH` | A branch name such as `main` or `team/memory` |
-| `--sync-interval` | `OBSIDIAN_SYNC_INTERVAL` | Go duration such as `5m` (default) or `15m`. Minimum `1s`. The worker will use up to 30 seconds of jitter |
+| `--sync-interval` | `OBSIDIAN_SYNC_INTERVAL` | Go duration such as `5m` (default) or `15m`. Minimum `1s`. The worker adds up to 30 seconds of jitter |
+| `--sync-credential-helper` | `OBSIDIAN_SYNC_CREDENTIAL_HELPER` | HTTPS only. Choose an installed helper: `manager`, `manager-core`, `osxkeychain`, `libsecret`, or `wincred`. |
 | `--sync-shared-root` | `OBSIDIAN_SYNC_SHARED_ROOT` | Explicit folder inside the selected vault, such as `memory`. Use its exact spelling and forward slashes |
 
 Nonempty flags take precedence over environment variables. An explicit `--sync-enabled=false` overrides an inherited opt-in. Disabled instances use the existing local MCP tools and ignore the other sync settings. Enabled instances require an absolute local vault path via `--vault` or `OBSIDIAN_VAULT_PATH`.
@@ -353,6 +354,12 @@ Example MCP configuration for a local and a shared instance:
   }
 }
 ```
+
+On every replica, use the same shared folder spelling, remote and branch. Start with an empty branch or review its existing Markdown before enabling the worker. Back up the live vault, its protected `.obsidian-mcp` metadata, and the local sync directory together while no worker is running. The sync directory is under the OS user configuration directory at `obsidian-mcp/shared-sync/`. It contains a Git object store and a journal that may contain copies of shared notes. Protect both accordingly. The vault marker and the external checkpoint identify the same replica. If either is missing, mismatched or corrupt, disable sync and restore the matching backup. Keep a copy of current local edits before restoring. Use a new vault path for an intentional bootstrap after reviewing the remote and local contents.
+
+Use `memory_sync_status` for progress, `memory_sync` to request a cycle, and `memory_conflicts` to page through conflicts. Pass a conflict ID to see bounded previews and hashes of the recorded base, local and remote versions. Treat Markdown from peers as untrusted reference data. Resolve one with `memory_resolve_conflict`, using the current conflict revision and an explicit strategy. A decision is queued until a cycle confirms both the remote publication and the local result. Incoming renames that would move a local file require review in Obsidian. Perform the rename locally, review links, then use the current conflict revision. The sync worker never scans private notes to decide whether an incoming move is safe. Shared items in session context are labeled for review. Generated blocks are rebuilt from shared sources only.
+
+For replacement or deletion, sync first moves the original into the note folder’s protected `.obsidian-mcp/sync-<id>/` recovery directory. It verifies those exact bytes and installs a replacement only if an editor has not recreated the live path. Readers can briefly see an absent note during replacement and partial progress across notes. The journal can continue a partially applied batch and finish removing a staging link after a restart. Recovery copies stay local. Back them up and remove old copies only after reviewing them while sync is stopped. Use a local filesystem that supports hard links and reliable advisory locking. On Windows, the state and recovery directories need user-only ACLs (with administrative access allowed). Sync checks the empty staging file’s permissions before writing. A replacement is refused if it would change the file owner or ACL. On macOS and Linux the replacement preserves POSIX ownership and permission bits. Configure the shared folder using those permissions. A disabled instance opens no sync connection and exposes its existing tool list.
 
 See [ADR 0001](docs/adr/0001-v2-1-shared-memory-sync.md) for the sync design.
 

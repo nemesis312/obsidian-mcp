@@ -126,11 +126,15 @@ func TestSyncStartupProcess(t *testing.T) {
 		args := append([]string{"-test.run=^TestSyncStartupProcess$", "--", "--vault", root}, flags...)
 		cmd := exec.CommandContext(ctx, os.Args[0], args...)
 		for _, e := range os.Environ() {
-			if !strings.HasPrefix(strings.ToUpper(e), "OBSIDIAN_") && !strings.HasPrefix(strings.ToUpper(e), "PATH=") {
+			key, _, _ := strings.Cut(strings.ToUpper(e), "=")
+			if !strings.HasPrefix(key, "OBSIDIAN_") && key != "PATH" && key != "HOME" &&
+				key != "XDG_CONFIG_HOME" && key != "APPDATA" {
 				cmd.Env = append(cmd.Env, e)
 			}
 		}
-		cmd.Env = append(cmd.Env, child+"=1", "PATH="+t.TempDir())
+		configHome := t.TempDir()
+		cmd.Env = append(cmd.Env, child+"=1", "PATH="+t.TempDir(), "HOME="+configHome,
+			"XDG_CONFIG_HOME="+configHome, "APPDATA="+configHome)
 		cmd.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}` + "\n")
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr
@@ -176,16 +180,17 @@ func TestSyncStartupProcess(t *testing.T) {
 			sharedTools = names
 		})
 	})
-	if !slices.Equal(personalTools, sharedTools) {
-		t.Fatal("sync settings changed the MCP tool list")
+	extra := []string{"memory_conflicts", "memory_resolve_conflict", "memory_sync", "memory_sync_status"}
+	expected := append(slices.Clone(personalTools), extra...)
+	slices.Sort(expected)
+	if !slices.Equal(expected, sharedTools) {
+		t.Fatal("only the four sync tools should be added to the opted-in instance")
 	}
 	_, log, err := run(t, shared, append(flags, "--memory-root=elsewhere", "--readonly-folders=memory/protected")...)
 	if err == nil || !strings.Contains(log, "overlaps a read-only folder") || strings.Contains(log, repo) {
 		t.Fatalf("overlapping startup: %v, %s", err, log)
 	}
-	for _, d := range []string{personal, shared} {
-		if _, err := os.Stat(filepath.Join(d, ".obsidian-mcp")); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("startup touched sync state: %v", err)
-		}
+	if _, err := os.Stat(filepath.Join(personal, ".obsidian-mcp")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("disabled startup touched sync state: %v", err)
 	}
 }

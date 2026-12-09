@@ -11,23 +11,25 @@ import (
 )
 
 const (
-	envSyncEnabled    = "OBSIDIAN_SYNC_ENABLED"
-	envSyncRepo       = "OBSIDIAN_SYNC_REPO"
-	envSyncBranch     = "OBSIDIAN_SYNC_BRANCH"
-	envSyncInterval   = "OBSIDIAN_SYNC_INTERVAL"
-	envSyncSharedRoot = "OBSIDIAN_SYNC_SHARED_ROOT"
+	envSyncEnabled          = "OBSIDIAN_SYNC_ENABLED"
+	envSyncRepo             = "OBSIDIAN_SYNC_REPO"
+	envSyncBranch           = "OBSIDIAN_SYNC_BRANCH"
+	envSyncInterval         = "OBSIDIAN_SYNC_INTERVAL"
+	envSyncSharedRoot       = "OBSIDIAN_SYNC_SHARED_ROOT"
+	envSyncCredentialHelper = "OBSIDIAN_SYNC_CREDENTIAL_HELPER"
 )
 
 type syncConfig struct {
-	Repo     string
-	Branch   string
-	Interval time.Duration
-	Jitter   time.Duration // upper bound for the future worker
-	Scope    vault.SyncScope
+	Repo             string
+	Branch           string
+	Interval         time.Duration
+	Jitter           time.Duration
+	CredentialHelper string
+	Scope            vault.SyncScope
 }
 
 type syncFlags struct {
-	enabled, repo, branch, interval, sharedRoot string
+	enabled, repo, branch, interval, sharedRoot, helper string
 }
 
 func addSyncFlags(fs *flag.FlagSet) *syncFlags {
@@ -37,6 +39,7 @@ func addSyncFlags(fs *flag.FlagSet) *syncFlags {
 	fs.StringVar(&f.branch, "sync-branch", "", "Branch name of the shared repository (env "+envSyncBranch+")")
 	fs.StringVar(&f.interval, "sync-interval", "", "Shared sync interval, default 5m (env "+envSyncInterval+")")
 	fs.StringVar(&f.sharedRoot, "sync-shared-root", "", "Explicit vault-relative shared folder (env "+envSyncSharedRoot+")")
+	fs.StringVar(&f.helper, "sync-credential-helper", "", "Installed HTTPS credential helper (env "+envSyncCredentialHelper+")")
 	return f
 }
 
@@ -76,5 +79,9 @@ func (f *syncFlags) config(getenv func(string) string) (*syncConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &syncConfig{Repo: repo, Branch: branch, Interval: interval, Jitter: jitter, Scope: scope}, nil
+	helper := value(f.helper, envSyncCredentialHelper)
+	if !memorysync.ValidCredentialHelper(repo, helper) {
+		return nil, errors.New("sync: --sync-credential-helper must be an allowed HTTPS credential helper")
+	}
+	return &syncConfig{Repo: repo, Branch: branch, Interval: interval, Jitter: jitter, Scope: scope, CredentialHelper: helper}, nil
 }

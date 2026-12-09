@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	memorysync "github.com/nemesis312/obsidian-mcp/v2/internal/sync"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/update"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
@@ -183,9 +184,20 @@ func newMCPServer(info update.Info) *server.MCPServer {
 // context, Listen then returns context.Canceled, and shutdownError treats that
 // as a clean exit. Stdin EOF makes Listen return nil. stdout carries only
 // JSON-RPC.
-func serveStdio(s *server.MCPServer) error {
+func serveStdio(s *server.MCPServer, worker *memorysync.Worker) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if worker != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Run(ctx)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
+	}
 	return shutdownError(server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout)))
 }
 
@@ -238,12 +250,22 @@ func main() {
 		os.Exit(1)
 	}
 
+	var worker *memorysync.Worker
 	if cfg.Sync != nil {
 		if err := v.ValidateSyncScope(cfg.Sync.Scope); err != nil {
 			fmt.Fprintf(os.Stderr, "obsidian-mcp: %v\n", err)
 			os.Exit(1)
 		}
-		fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync configuration validated (transport pending)")
+		worker, err = memorysync.NewWorker(v, memorysync.WorkerConfig{
+			Remote: cfg.Sync.Repo, Branch: cfg.Sync.Branch, Scope: cfg.Sync.Scope, Interval: cfg.Sync.Interval,
+			Jitter: cfg.Sync.Jitter, CredentialHelper: cfg.Sync.CredentialHelper,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync state could not be initialized")
+			os.Exit(1)
+		}
+		v.SetContextSyncScope(cfg.Sync.Scope)
+		fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync configuration validated and worker enabled")
 	}
 
 	fmt.Fprintf(os.Stderr, "obsidian-mcp: using vault at %s\n", v.Root())
@@ -261,9 +283,10 @@ func main() {
 
 	// 4. Register every tool (the set of tools lives in the tools package)
 	tools.RegisterAll(s, v)
+	tools.RegisterSharedSync(s, v, worker)
 
 	// 5. Serve via stdio
-	if err := serveStdio(s); err != nil {
+	if err := serveStdio(s, worker); err != nil {
 		fmt.Fprintf(os.Stderr, "obsidian-mcp: server error: %v\n", err)
 		os.Exit(1)
 	}

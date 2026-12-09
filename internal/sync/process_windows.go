@@ -2,17 +2,12 @@ package sync
 
 import (
 	"context"
-	"io/fs"
 	"os/exec"
 	"syscall"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
-
-// The operator-controlled parent supplies the Windows user-only ACL. POSIX
-// permission bits returned by os.Stat do not describe that ACL.
-func privatePermissions(fs.FileMode) bool { return true }
 
 func runProcess(ctx context.Context, cmd *exec.Cmd) error {
 	job, err := windows.CreateJobObject(nil, nil)

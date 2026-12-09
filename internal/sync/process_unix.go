@@ -4,13 +4,10 @@ package sync
 
 import (
 	"context"
-	"io/fs"
 	"os"
 	"os/exec"
 	"syscall"
 )
-
-func privatePermissions(mode fs.FileMode) bool { return mode.Perm()&0o077 == 0 }
 
 func runProcess(_ context.Context, cmd *exec.Cmd) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

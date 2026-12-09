@@ -28,6 +28,9 @@ func denied(importPath, source string) (restricted, allowed bool) {
 		return true, pkg == "internal/update"
 	case importPath == "os/exec":
 		return true, gitProcess || source == "internal/sync/git.go"
+	case source == "internal/syncperm/permissions_unix.go" && importPath == "syscall",
+		source == "internal/syncperm/permissions_windows.go" && importPath == "golang.org/x/sys/windows":
+		return true, true
 	case importPath == "syscall", importPath == "golang.org/x/sys", strings.HasPrefix(importPath, "golang.org/x/sys/"):
 		return true, pkg == "internal/vault" || pkg == "cmd/obsidian-mcp" || gitProcess
 	}

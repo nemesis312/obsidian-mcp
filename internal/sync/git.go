@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nemesis312/obsidian-mcp/v2/internal/syncperm"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
 )
 
@@ -109,6 +110,12 @@ func (p *GitProvider) begin(ctx context.Context) (context.Context, func(), error
 	}
 }
 
+// ValidCredentialHelper validates an explicit helper without invoking Git.
+func ValidCredentialHelper(remote, helper string) bool {
+	protocol, _, _ := strings.Cut(remote, ":")
+	return validHelper(protocol, helper)
+}
+
 func validHelper(protocol, helper string) bool {
 	if helper == "" {
 		return true
@@ -168,7 +175,7 @@ func (p *GitProvider) openStore(ctx context.Context) error {
 		return ErrStore
 	}
 	info, err := os.Lstat(p.dir)
-	if err != nil || !privateDirectory(info) {
+	if err != nil || !info.IsDir() || !privatePath(p.dir, info) {
 		return ErrStore
 	}
 	hooks := filepath.Join(p.dir, "empty-hooks")
@@ -190,7 +197,7 @@ func (p *GitProvider) openStore(ctx context.Context) error {
 	}
 	for _, dir := range []string{hooks, objects} {
 		info, err := os.Lstat(dir)
-		if err != nil || !privateDirectory(info) {
+		if err != nil || !info.IsDir() || !privatePath(dir, info) {
 			return ErrStore
 		}
 	}
@@ -199,7 +206,7 @@ func (p *GitProvider) openStore(ctx context.Context) error {
 		return ErrStore
 	}
 	info, err = os.Lstat(marker)
-	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(binding)) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(binding)) || !privatePath(marker, info) {
 		return ErrStore
 	}
 	data, err := os.ReadFile(marker)
@@ -213,8 +220,14 @@ func (p *GitProvider) openStore(ctx context.Context) error {
 	return nil
 }
 
-func privateDirectory(info fs.FileInfo) bool {
-	return info.IsDir() && privatePermissions(info.Mode())
+func privatePath(path string, before fs.FileInfo) bool {
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	actual, err := file.Stat()
+	return err == nil && os.SameFile(before, actual) && syncperm.Private(file)
 }
 
 func (p *GitProvider) Fetch(ctx context.Context, previous Commit) (Snapshot, error) {
