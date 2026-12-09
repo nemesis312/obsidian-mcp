@@ -173,7 +173,7 @@ func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syn
 			out.conflicts[conflictID] = prior // clear only after acknowledged apply
 		}
 	}
-	out.recomputeLessons(loc, remoteByPath)
+	out.recomputeLessons(state, loc, rem, remoteByPath, tip)
 	for _, note := range remoteByPath {
 		out.remote = append(out.remote, note)
 	}

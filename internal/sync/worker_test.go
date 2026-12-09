@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/memory"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
@@ -424,5 +425,54 @@ func TestSharedWorkerRecoversPartialApply(t *testing.T) {
 	data, err := os.ReadFile(backup)
 	if err != nil || string(data) != "old B" {
 		t.Fatalf("recovery copy changed: %q, %v", data, err)
+	}
+}
+
+func TestSharedDerivationsNeverPublishUnsanitizedFallback(t *testing.T) {
+	const sentinel = "PRIVATE_SENTINEL"
+	const lessonPath = "Memory/example/lessons.md"
+	const sourcePath = "Memory/example/bug/a.md"
+	source := Note{Path: sourcePath, Data: []byte("---\nid: abc\nproject: example\ntitle: Fixed a bug\ntype: bug\noutcome: corrected\ncorrection: " +
+		strings.Repeat("words ", 200) + "\n---\n")}
+	privateBlock := memory.RenderLessons([]memory.Lesson{{Path: "Private/secret.md", Text: sentinel}})
+	for _, tc := range []struct {
+		name, data string
+		published  bool
+	}{
+		{name: "overflow drops generated entries", data: strings.Repeat("x", maxBlobBytes-len(privateBlock)-2) + "\n\n" + privateBlock, published: true},
+		{name: "malformed markers", data: memory.LessonsStart + "\n" + sentinel + "\n"},
+		{name: "end without start", data: sentinel + "\n" + memory.LessonsEnd + "\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := checkpoint{}
+			lesson := Note{Path: lessonPath, Data: []byte(tc.data)}
+			plan := reconcileSnapshots(&state, []Note{lesson, source}, nil, "")
+			found := false
+			for _, note := range plan.remote {
+				if note.Path == lessonPath {
+					found = true
+					if len(note.Data) > maxBlobBytes || strings.Contains(string(note.Data), sentinel) {
+						t.Fatal("the publication contains an unsafe derivation")
+					}
+				}
+			}
+			for _, op := range plan.operations {
+				if op.After != nil && strings.Contains(string(op.After.Data), sentinel) {
+					t.Fatal("the apply plan contains an unsafe derivation")
+				}
+			}
+			if found != tc.published || len(plan.remote) < 1 || (len(plan.conflicts) == 0) != tc.published {
+				t.Fatalf("unexpected plan: published lesson=%v, tree entries=%d conflicts=%d", found, len(plan.remote), len(plan.conflicts))
+			}
+		})
+	}
+}
+
+func TestSharedConflictPreviewKeepsUTF8AndByteLimit(t *testing.T) {
+	for _, data := range []string{strings.Repeat("a", 767) + "😀", strings.Repeat("a\xff", 380)} {
+		preview := conflictPreview(&Version{Note: Note{Data: []byte(data)}})
+		if !preview.Truncated || len(preview.Preview) > 768 || !utf8.ValidString(preview.Preview) || preview.Bytes != len(data) {
+			t.Fatalf("invalid bounded preview: %d bytes, truncated=%v", len(preview.Preview), preview.Truncated)
+		}
 	}
 }

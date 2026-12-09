@@ -8,9 +8,13 @@ import (
 	"syscall"
 )
 
-func singleSharedLink(_ *os.File, info fs.FileInfo) bool {
+func singleSharedLink(file *os.File, info fs.FileInfo) bool {
+	return sharedLinkCount(file, info, 1)
+}
+
+func sharedLinkCount(_ *os.File, info fs.FileInfo, want uint32) bool {
 	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && stat.Nlink == 1
+	return ok && uint64(stat.Nlink) == uint64(want)
 }
 
 func flushSharedDirectory(root *os.Root) error {

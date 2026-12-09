@@ -9,9 +9,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func singleSharedLink(file *os.File, _ fs.FileInfo) bool {
+func singleSharedLink(file *os.File, info fs.FileInfo) bool {
+	return sharedLinkCount(file, info, 1)
+}
+
+func sharedLinkCount(file *os.File, _ fs.FileInfo, want uint32) bool {
 	var info windows.ByHandleFileInformation
-	return windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &info) == nil && info.NumberOfLinks == 1
+	return windows.GetFileInformationByHandle(windows.Handle(file.Fd()), &info) == nil && info.NumberOfLinks == want
 }
 
 // File data is flushed before replacement. os.Root does not provide an

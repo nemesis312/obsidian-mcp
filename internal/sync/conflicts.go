@@ -109,6 +109,29 @@ type ConflictDetail struct {
 	Remote   []ConflictVersion `json:"remote"`
 }
 
+func conflictPreview(v *Version) *ConflictVersion {
+	if v == nil {
+		return nil
+	}
+	const previewLimit = 768
+	n := min(len(v.Data), previewLimit)
+	if n < len(v.Data) {
+		for n > 0 && !utf8.RuneStart(v.Data[n]) {
+			n--
+		}
+	}
+	preview := strings.ToValidUTF8(string(v.Data[:n]), "\uFFFD")
+	length := len(preview)
+	if length > previewLimit {
+		length = previewLimit
+		for !utf8.RuneStart(preview[length]) {
+			length--
+		}
+	}
+	return &ConflictVersion{Path: v.Path, SHA256: hex.EncodeToString(v.Hash[:]),
+		Bytes: len(v.Data), Preview: preview[:length], Truncated: n != len(v.Data) || length != len(preview)}
+}
+
 func (w *Worker) InspectConflict(ctx context.Context, id string, offset int) (ConflictDetail, error) {
 	out := ConflictDetail{}
 	if err := ctx.Err(); err != nil {
@@ -126,29 +149,15 @@ func (w *Worker) InspectConflict(ctx context.Context, id string, offset int) (Co
 		return out, ErrResolution
 	}
 	out.ID, out.Revision, out.Reason = item.ID, item.Revision, item.Reason
-	version := func(v *Version) *ConflictVersion {
-		if v == nil {
-			return nil
-		}
-		const previewLimit = 768
-		n := min(len(v.Data), previewLimit)
-		if n < len(v.Data) {
-			for n > 0 && !utf8.RuneStart(v.Data[n]) {
-				n--
-			}
-		}
-		return &ConflictVersion{Path: v.Path, SHA256: hex.EncodeToString(v.Hash[:]),
-			Bytes: len(v.Data), Preview: strings.ToValidUTF8(string(v.Data[:n]), "\uFFFD"), Truncated: n != len(v.Data)}
-	}
 	variants := func(items []*Version) []ConflictVersion {
 		start := min(offset, len(items))
 		out := make([]ConflictVersion, 0, 2)
 		for _, v := range items[start:min(start+2, len(items))] {
-			out = append(out, *version(v))
+			out = append(out, *conflictPreview(v))
 		}
 		return out
 	}
-	out.Base, out.Local, out.Remote = version(item.Base), variants(item.Local), variants(item.Remote)
+	out.Base, out.Local, out.Remote = conflictPreview(item.Base), variants(item.Local), variants(item.Remote)
 	return out, nil
 }
 

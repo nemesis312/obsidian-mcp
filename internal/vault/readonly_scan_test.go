@@ -32,11 +32,15 @@ var writers = map[string]string{
 	"removeFile":                 "primitive",
 	"writeTemp":                  "primitive",
 	"resumeSharedChange":         "primitive",
+	"(*Vault).LockSyncBinding":   "exempt: writes only a replica marker inside the protected metadata directory",
+	"finishSharedLink":           "primitive",
+	"installSharedNote":          "primitive",
+	"openPrivateSyncDirectory":   "primitive",
+	"writeSharedStage":           "primitive",
 	"restoreDisplacedNote":       "primitive",
 	"openOrCreateSharedParent":   "primitive",
 	"(*pinnedDir).rollbackWrite": "primitive",
 	// Exempt: writes that never touch vault content.
-	"(*Vault).LockSyncBinding":   "exempt: writes only a replica marker inside the protected metadata directory",
 	"(*writeGuard).openLockFile": "exempt: creates only the lock file in .obsidian-mcp, a protected segment never addressable as a note",
 	// Callers. The text says where the check is for each.
 	"(*Vault).writeNoteLocked":   "checks the resolved path before MkdirAll, then pins and verifies the parent folder; the last line of defence for modifyNote and RenameTagContext",

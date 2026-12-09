@@ -3,8 +3,10 @@ package vault
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -83,71 +85,79 @@ func (v *Vault) applySharedLocked(ctx context.Context, scope SyncScope, path str
 	if checkSyncSpelling(parent, ".", name) != nil {
 		return ErrSharedChanged
 	}
+	recoveryDir := filepath.Join(lockDirName, "sync-"+recovery)
+	backup := filepath.Join(recoveryDir, name)
+	stage := filepath.Join(recoveryDir, sharedStageName(name))
+	if _, err := parent.Lstat(recoveryDir); err == nil {
+		dir, err := openPrivateSyncDirectory(parent, recoveryDir, false)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		// Only the names reserved by this journal may be unlinked on
+		// recovery, and only while they still name the live inode.
+		for _, hidden := range []string{stage, backup} {
+			if err := finishSharedLink(parent, name, hidden, dir); err != nil {
+				return err
+			}
+		}
+		if before != nil {
+			if _, err := parent.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
+				return resumeSharedChange(parent, dir, name, path, backup, stage, scope, before, after, maxBytes)
+			}
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return ErrSharedChanged
+	}
 	current, info, err := readSharedVersion(parent, name, path, scope, maxBytes)
 	if err != nil {
 		return ErrSharedChanged
 	}
 	same := func(a, b []byte) bool { return (a == nil) == (b == nil) && bytes.Equal(a, b) }
-	if before != nil {
-		recoveryDir := filepath.Join(lockDirName, "sync-"+recovery)
-		backup := filepath.Join(recoveryDir, name)
-		info, statErr := parent.Lstat(recoveryDir)
-		if statErr == nil {
-			if !info.IsDir() {
-				return ErrSharedChanged
-			}
-			// A retry must validate the displaced bytes even if the live
-			// path already looks deleted. The journal may have stopped
-			// between the rename and its verification.
-			if _, err := parent.Lstat(backup); !errors.Is(err, fs.ErrNotExist) {
-				return resumeSharedChange(parent, name, path, recoveryDir, scope, before, after, maxBytes)
-			}
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			return ErrSharedChanged
-		}
-	}
 	if same(current, after) {
 		return nil
 	}
 	if !same(current, before) || info != nil && info.Mode().Perm()&0o200 == 0 {
 		return ErrSharedChanged
 	}
-	if before == nil {
-		if err := createExclusive(parent, name, after, defaultNoteMode); err != nil {
-			return ErrSharedChanged
-		}
-		return flushSharedDirectory(parent)
-	}
-	recoveryDir := filepath.Join(lockDirName, "sync-"+recovery)
-	dir, err := openOrCreateSharedParent(parent, filepath.ToSlash(recoveryDir), true)
+	dir, err := openPrivateSyncDirectory(parent, recoveryDir, true)
 	if err != nil {
-		return ErrSharedChanged
+		return err
 	}
 	defer dir.Close()
-	if info, err := dir.Stat("."); err != nil || !safeSyncRecoveryDirectory(dir, info) {
-		return ErrSharedChanged
-	}
-	if err := flushSharedDirectory(parent); err != nil {
+	if before == nil {
+		err := installSharedNote(parent, dir, name, stage, after, defaultNoteMode, "")
+		_ = dir.Close()
+		if err == nil && parent.Remove(recoveryDir) == nil {
+			err = flushSharedDirectory(parent)
+		}
 		return err
 	}
 	// Move the actual directory entry instead of unlinking it or replacing
 	// it. An editor that saved just after our check leaves recoverable bytes.
-	if err := replaceFile(parent, name, filepath.Join(recoveryDir, name)); err != nil {
+	if err := replaceFile(parent, name, backup); err != nil {
 		return ErrSharedChanged
 	}
-	return resumeSharedChange(parent, name, path, recoveryDir, scope, before, after, maxBytes)
+	return resumeSharedChange(parent, dir, name, path, backup, stage, scope, before, after, maxBytes)
 }
 
-func resumeSharedChange(parent *os.Root, name, path, recoveryDir string, scope SyncScope, before, after []byte, maxBytes int) error {
-	dir, err := openSharedRoot(parent, filepath.ToSlash(recoveryDir))
+func sharedStageName(name string) string {
+	return fmt.Sprintf(".next-%x", sha256.Sum256([]byte(name)))
+}
+
+func openPrivateSyncDirectory(parent *os.Root, rel string, create bool) (*os.Root, error) {
+	dir, err := openOrCreateSharedParent(parent, filepath.ToSlash(rel), create)
 	if err != nil {
-		return ErrSharedChanged
+		return nil, ErrSharedChanged
 	}
-	defer dir.Close()
-	dirInfo, err := dir.Stat(".")
-	if err != nil || !safeSyncRecoveryDirectory(dir, dirInfo) {
-		return ErrSharedChanged
+	if info, err := dir.Stat("."); err != nil || !safeSyncRecoveryDirectory(dir, info) {
+		dir.Close()
+		return nil, ErrSharedChanged
 	}
+	return dir, nil
+}
+
+func resumeSharedChange(parent, dir *os.Root, name, path, backup, stage string, scope SyncScope, before, after []byte, maxBytes int) error {
 	if err := errors.Join(flushSharedDirectory(dir), flushSharedDirectory(parent)); err != nil {
 		return err
 	}
@@ -156,7 +166,9 @@ func resumeSharedChange(parent *os.Root, name, path, recoveryDir string, scope S
 		return ErrSharedChanged
 	}
 	if !bytes.Equal(saved, before) || info.Mode().Perm()&0o200 == 0 {
-		restoreDisplacedNote(parent, filepath.Join(recoveryDir, name), name)
+		if err := restoreDisplacedNote(parent, dir, backup, name); err != nil {
+			return err
+		}
 		return ErrSharedChanged
 	}
 	current, _, err := readSharedVersion(parent, name, path, scope, maxBytes)
@@ -172,29 +184,113 @@ func resumeSharedChange(parent *os.Root, name, path, recoveryDir string, scope S
 	if after == nil {
 		return nil
 	}
-	temp, err := writeTemp(parent, name, after, info.Mode().Perm())
+	err = installSharedNote(parent, dir, name, stage, after, info.Mode().Perm(), name)
+	if errors.Is(err, errSharedStagePermissions) {
+		if err := restoreDisplacedNote(parent, dir, backup, name); err != nil {
+			return err
+		}
+		return ErrSharedChanged
+	}
+	return err
+}
+
+var errSharedStagePermissions = errors.New("sync: cannot preserve staging permissions")
+
+func installSharedNote(parent, dir *os.Root, name, stage string, data []byte, mode fs.FileMode, original string) error {
+	stagedName := filepath.Base(stage)
+	// A prior attempt may have stopped while populating the stage. The
+	// directory is private and this name belongs to the current journal.
+	if err := dir.Remove(stagedName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := writeSharedStage(dir, stagedName, data, mode, original); err != nil {
+		if original == "" && errors.Is(err, errSharedStagePermissions) {
+			return ErrSharedChanged
+		}
+		return err
+	}
+	if err := flushSharedDirectory(dir); err != nil {
+		return err
+	}
+	if err := parent.Link(stage, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return ErrSharedChanged
+		}
+		return err
+	}
+	return finishSharedLink(parent, name, stage, dir)
+}
+
+func writeSharedStage(dir *os.Root, stage string, data []byte, mode fs.FileMode, original string) error {
+	file, err := dir.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	defer parent.Remove(temp)
-	if !sameSyncFilePermissions(dir, name, parent, temp) {
-		restoreDisplacedNote(parent, filepath.Join(recoveryDir, name), name)
-		return ErrSharedChanged
+	defer file.Close()
+	// On Windows the mode does not protect an inherited ACL. Verify that
+	// the empty file is private before giving it any content.
+	if !syncperm.Private(file) || dir.Chmod(stage, mode) != nil ||
+		original != "" && !sameSyncFilePermissions(dir, original, dir, stage) {
+		return errSharedStagePermissions
 	}
-	// Link publishes a fully written file and fails if an editor has
-	// recreated the live path. There is no partial-write fallback here.
-	if err := parent.Link(temp, name); err != nil {
-		return ErrSharedChanged
+	if _, err := file.Write(data); err != nil {
+		return err
 	}
-	return flushSharedDirectory(parent)
+	return file.Sync()
 }
 
 // The editor's live file wins if it has already recreated the path. When
 // the filesystem cannot restore without clobbering, leave the backup intact.
-func restoreDisplacedNote(parent *os.Root, backup, name string) {
-	if parent.Link(backup, name) == nil && flushSharedDirectory(parent) == nil {
-		_ = parent.Remove(backup)
+func restoreDisplacedNote(parent, dir *os.Root, backup, name string) error {
+	if err := parent.Link(backup, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return nil
+		}
+		return err
 	}
+	return finishSharedLink(parent, name, backup, dir)
+}
+
+// finishSharedLink handles the crash window between creating the live name
+// and unlinking a journal-owned name. Flush the live entry first so it can
+// survive loss of the staging entry. Never unlink unknown hard links.
+func finishSharedLink(parent *os.Root, name, hidden string, dir *os.Root) error {
+	live, err := parent.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	saved, err := dir.Lstat(filepath.Base(hidden))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !live.Mode().IsRegular() || !saved.Mode().IsRegular() || !os.SameFile(live, saved) {
+		return nil
+	}
+	file, err := dir.Open(filepath.Base(hidden))
+	if err != nil {
+		return err
+	}
+	actual, err := file.Stat()
+	valid := err == nil && os.SameFile(saved, actual) && sharedLinkCount(file, actual, 2)
+	if err := file.Close(); err != nil {
+		return err
+	}
+	if !valid {
+		return ErrSharedChanged
+	}
+	if err := flushSharedDirectory(parent); err != nil {
+		return err
+	}
+	if err := dir.Remove(filepath.Base(hidden)); err != nil {
+		return err
+	}
+	return flushSharedDirectory(dir)
 }
 
 func openOrCreateSharedParent(root *os.Root, rel string, create bool) (*os.Root, error) {
@@ -277,11 +373,15 @@ func (v *Vault) LockSyncBinding(replica string, bootstrap bool) error {
 	}
 	const name = "sync-binding"
 	info, err := protected.Lstat(name)
-	if errors.Is(err, fs.ErrNotExist) && bootstrap {
-		if err := createExclusive(protected, name, []byte(replica), 0o600); err != nil {
-			return ErrSharedChanged
+	if bootstrap {
+		const stage = ".sync-binding-next"
+		if err := finishSharedLink(protected, name, stage, protected); err != nil {
+			return err
 		}
-		return flushSharedDirectory(protected)
+		if errors.Is(err, fs.ErrNotExist) {
+			return installSharedNote(protected, protected, name, stage, []byte(replica), 0o600, "")
+		}
+		info, err = protected.Lstat(name)
 	}
 	if errors.Is(err, fs.ErrNotExist) && replica == "" {
 		return nil

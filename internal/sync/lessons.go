@@ -3,6 +3,7 @@ package sync
 import (
 	"bytes"
 	"crypto/sha256"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -14,10 +15,11 @@ import (
 )
 
 func managedLessons(note Note) bool {
-	return path.Base(note.Path) == "lessons.md" && bytes.Contains(note.Data, []byte(memory.LessonsStart))
+	return path.Base(note.Path) == "lessons.md" &&
+		(bytes.Contains(note.Data, []byte(memory.LessonsStart)) || bytes.Contains(note.Data, []byte(memory.LessonsEnd)))
 }
 
-func (p *syncPlan) recomputeLessons(local inventory, remote map[string]Note) {
+func (p *syncPlan) recomputeLessons(state *checkpoint, local, fetched inventory, remote map[string]Note, tip Commit) {
 	excluded := make(map[string]bool)
 	for _, conflict := range p.conflicts {
 		for _, versions := range [][]*Version{conflict.Local, conflict.Remote} {
@@ -73,12 +75,14 @@ func (p *syncPlan) recomputeLessons(local inventory, remote map[string]Note) {
 	for i, op := range p.operations {
 		positions[op.Identity] = i
 	}
-	for rel, note := range remote {
-		if excluded[vault.SyncPathKey(rel)] || !bytes.Contains(note.Data, []byte(memory.LessonsStart)) {
+	for _, rel := range slices.Sorted(maps.Keys(remote)) {
+		note := remote[rel]
+		if !managedLessons(note) {
 			continue
 		}
 		id, valid := noteIdentity(note)
-		if !valid {
+		position, planned := positions[id]
+		if !valid || excluded[vault.SyncPathKey(rel)] && !planned {
 			continue
 		}
 		group := groups[rel]
@@ -90,17 +94,36 @@ func (p *syncPlan) recomputeLessons(local inventory, remote map[string]Note) {
 		})
 		block := memory.RenderLessons(group[:min(50, len(group))])
 		rendered, err := memory.ReplaceBlock(string(note.Data), block)
-		if err != nil || len(rendered) > maxBlobBytes || rendered == string(note.Data) {
+		if err == nil && len(rendered) > maxBlobBytes {
+			rendered, err = memory.ReplaceBlock(string(note.Data), memory.RenderLessons(nil))
+		}
+		if err != nil || len(rendered) > maxBlobBytes {
+			delete(remote, rel)
+			if previous := fetched.versions[id]; previous != nil {
+				remote[previous.Path] = previous.Note
+			}
+			key := conflictKey(id)
+			p.conflicts[key] = conflict{ID: key, Identity: id, Revision: state.nextConflictRevision(),
+				Reason: "generated lessons block cannot be safely synchronized", Tip: tip,
+				Base: state.Bases[id].Version, Local: variants(local, id), Remote: variants(fetched, id)}
+			if planned {
+				// Keep indices valid until all derivations are processed.
+				p.operations[position] = operation{}
+			}
+			continue
+		}
+		if rendered == string(note.Data) {
 			continue
 		}
 		note.Data = []byte(rendered)
 		remote[rel] = note
 		target := &Version{Note: note, Hash: sha256.Sum256(note.Data)}
-		if i, exists := positions[id]; exists {
-			p.operations[i].After = target
+		if planned {
+			p.operations[position].After = target
 		} else if !sameVersion(local.versions[id], target) {
 			p.operations = append(p.operations, operation{Identity: id, Before: local.versions[id], After: target})
 		}
 	}
+	p.operations = slices.DeleteFunc(p.operations, func(op operation) bool { return op.Identity == "" })
 	slices.SortFunc(p.operations, func(a, b operation) int { return strings.Compare(a.Identity, b.Identity) })
 }
