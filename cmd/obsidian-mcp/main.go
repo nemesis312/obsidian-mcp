@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
@@ -50,6 +51,8 @@ type config struct {
 	// MemoryRoot is the normalized vault-relative memory root ("memory" when
 	// none is set). It is checked against ReadOnly here and again by vault.New.
 	MemoryRoot string
+	// Sync is nil unless explicitly enabled by trusted startup settings.
+	Sync *syncConfig
 }
 
 // parseConfig reads args (without the program name) and the environment
@@ -67,6 +70,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	checkUpdateFlag := fs.Bool("check-update", false, "Print the version, ask GitHub for the latest release once, and exit (the only network request this program makes besides get_server_version check_latest)")
 	roFlag := fs.String("readonly-folders", "", "Comma-separated vault-relative folders no write tool may change (env "+envReadOnlyFolders+")")
 	memFlag := fs.String("memory-root", "", "Vault-relative folder that holds memories (env "+envMemoryRoot+")")
+	syncOptions := addSyncFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(os.Stderr)
@@ -107,6 +111,18 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.ReadOnly = clean
+	cfg.Sync, err = syncOptions.config(getenv)
+	if err != nil {
+		return config{}, err
+	}
+	if cfg.Sync != nil {
+		if cfg.Vault == "" {
+			cfg.Vault = getenv("OBSIDIAN_VAULT_PATH")
+		}
+		if !filepath.IsAbs(cfg.Vault) || strings.HasPrefix(cfg.Vault, `\\`) || strings.HasPrefix(cfg.Vault, "//") {
+			return config{}, errors.New("sync: --vault or OBSIDIAN_VAULT_PATH must explicitly name a local vault with an absolute path")
+		}
+	}
 	return cfg, nil
 }
 
@@ -220,6 +236,14 @@ func main() {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "obsidian-mcp: failed to initialize vault: %v\n", err)
 		os.Exit(1)
+	}
+
+	if cfg.Sync != nil {
+		if err := v.ValidateSyncScope(cfg.Sync.Scope); err != nil {
+			fmt.Fprintf(os.Stderr, "obsidian-mcp: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync configuration validated (transport pending)")
 	}
 
 	fmt.Fprintf(os.Stderr, "obsidian-mcp: using vault at %s\n", v.Root())

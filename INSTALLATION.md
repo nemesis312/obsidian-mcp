@@ -311,6 +311,49 @@ See [Read-only folders](README.md#read-only-folders) and [Memory](README.md#memo
 
 ---
 
+## Shared memory startup settings (v2.1)
+
+This feature is under development. The current server validates the startup configuration and reports the result on stderr. Git transport and the background sync worker will ship separately.
+
+| Flag | Environment variable | Value |
+|---|---|---|
+| `--sync-enabled` | `OBSIDIAN_SYNC_ENABLED` | `false` by default. Set to `true` to validate the shared configuration |
+| `--sync-repo` | `OBSIDIAN_SYNC_REPO` | Explicit `https://` or `ssh://` URL for a private repository. Use a literal path and supply credentials separately |
+| `--sync-branch` | `OBSIDIAN_SYNC_BRANCH` | A branch name such as `main` or `team/memory` |
+| `--sync-interval` | `OBSIDIAN_SYNC_INTERVAL` | Go duration such as `5m` (default) or `15m`. Minimum `1s`. The worker will use up to 30 seconds of jitter |
+| `--sync-shared-root` | `OBSIDIAN_SYNC_SHARED_ROOT` | Explicit folder inside the selected vault, such as `memory`. Use its exact spelling and forward slashes |
+
+Nonempty flags take precedence over environment variables. An explicit `--sync-enabled=false` overrides an inherited opt-in. Disabled instances use the existing local MCP tools and ignore the other sync settings. Enabled instances require an absolute local vault path via `--vault` or `OBSIDIAN_VAULT_PATH`.
+
+Use two separate, non-nested vaults for personal and shared memory. Point the shared instance at a private repository you control. Choose a named folder for the shared scope and set `--memory-root` to the same folder if you want new memories in that scope. The scope admits regular, non-executable Markdown and excludes hidden and protected paths. Startup rejects symlinked ancestors, ambiguous folder spellings, and overlaps with read-only folders. Keep secrets and personal notes in the personal vault.
+
+Example MCP configuration for a local and a shared instance:
+
+```json
+{
+  "mcpServers": {
+    "obsidian-personal": {
+      "command": "/usr/local/bin/obsidian-mcp",
+      "args": ["--vault", "/path/to/personal-vault", "--sync-enabled=false"]
+    },
+    "obsidian-team": {
+      "command": "/usr/local/bin/obsidian-mcp",
+      "args": ["--vault", "/path/to/team-vault", "--memory-root", "memory"],
+      "env": {
+        "OBSIDIAN_SYNC_ENABLED": "true",
+        "OBSIDIAN_SYNC_REPO": "ssh://git@example.com/team/private-memory.git",
+        "OBSIDIAN_SYNC_BRANCH": "main",
+        "OBSIDIAN_SYNC_SHARED_ROOT": "memory"
+      }
+    }
+  }
+}
+```
+
+See [ADR 0001](docs/adr/0001-v2-1-shared-memory-sync.md) for the sync design.
+
+---
+
 ## Other MCP clients
 
 Any client that starts a stdio MCP server can run `obsidian-mcp`. The generic form is a command, its arguments and optional environment variables:
