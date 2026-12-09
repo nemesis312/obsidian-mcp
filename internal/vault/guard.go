@@ -35,6 +35,7 @@ const (
 // lock. Advisory locks over network filesystems (NFS, SMB) are not reliable.
 type writeGuard struct {
 	root    string
+	file    string
 	timeout time.Duration
 	// mu is a one-slot semaphore rather than a sync.Mutex so that waiting
 	// for it is bounded by timeout too.
@@ -44,7 +45,7 @@ type writeGuard struct {
 // newWriteGuard makes a guard for the vault at root. It does no filesystem
 // call; the lock directory and file are created on the first lock.
 func newWriteGuard(root string, timeout time.Duration) *writeGuard {
-	return &writeGuard{root: root, timeout: timeout, mu: make(chan struct{}, 1)}
+	return &writeGuard{root: root, file: lockFileName, timeout: timeout, mu: make(chan struct{}, 1)}
 }
 
 // lock takes the in-process lock, then the OS lock on the lock file. It
@@ -74,7 +75,7 @@ func (g *writeGuard) lock() (unlock func(), err error) {
 		if err != nil {
 			_ = f.Close()
 			release()
-			return nil, lockError(err)
+			return nil, g.lockError(err)
 		}
 		if ok {
 			break
@@ -110,41 +111,41 @@ func (g *writeGuard) lock() (unlock func(), err error) {
 func (g *writeGuard) openLockFile() (*os.File, error) {
 	r, err := os.OpenRoot(g.root)
 	if err != nil {
-		return nil, lockError(err)
+		return nil, g.lockError(err)
 	}
 	defer r.Close()
 
 	if err := r.Mkdir(lockDirName, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, lockError(err)
+		return nil, g.lockError(err)
 	}
 	fi, err := r.Lstat(lockDirName)
 	if err != nil {
-		return nil, lockError(err)
+		return nil, g.lockError(err)
 	}
 	if fi.Mode().Type() != fs.ModeDir {
-		return nil, lockError(fmt.Errorf("%s is not a directory", lockDirName))
+		return nil, g.lockError(fmt.Errorf("%s is not a directory", lockDirName))
 	}
 
-	name := lockDirName + "/" + lockFileName
+	name := lockDirName + "/" + g.file
 	// On darwin, openat(O_CREAT) can fail with ENOENT while another process
 	// creates the same file, so a fresh vault's first concurrent locks need
 	// a few bounded retries.
-	errNotRegular := fmt.Errorf("%s is not a regular file", lockFileName)
+	errNotRegular := fmt.Errorf("%s is not a regular file", g.file)
 	var f *os.File
 	for attempt := 0; ; attempt++ {
 		fi, err = r.Lstat(name)
 		switch {
 		case err == nil && !fi.Mode().IsRegular():
-			return nil, lockError(errNotRegular)
+			return nil, g.lockError(errNotRegular)
 		case err != nil && !errors.Is(err, fs.ErrNotExist):
-			return nil, lockError(err)
+			return nil, g.lockError(err)
 		}
 		f, err = r.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)
 		if err == nil {
 			break
 		}
 		if !errors.Is(err, fs.ErrNotExist) || attempt == lockOpenRetries {
-			return nil, lockError(err)
+			return nil, g.lockError(err)
 		}
 		time.Sleep(lockMinBackoff)
 	}
@@ -157,7 +158,7 @@ func (g *writeGuard) openLockFile() (*os.File, error) {
 	}
 	if err != nil {
 		_ = f.Close()
-		return nil, lockError(err)
+		return nil, g.lockError(err)
 	}
 	return f, nil
 }
@@ -165,7 +166,7 @@ func (g *writeGuard) openLockFile() (*os.File, error) {
 // lockError reports a lock setup failure with the vault-relative lock path
 // only: the cause is unwrapped from any *fs.PathError, whose path may be
 // absolute.
-func lockError(err error) error {
+func (g *writeGuard) lockError(err error) error {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
 		err = pe.Err
@@ -174,5 +175,5 @@ func lockError(err error) error {
 	if errors.As(err, &le) {
 		err = le.Err
 	}
-	return fmt.Errorf("write lock %s/%s: %w", lockDirName, lockFileName, err)
+	return fmt.Errorf("write lock %s/%s: %w", lockDirName, g.file, err)
 }

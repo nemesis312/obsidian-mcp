@@ -160,3 +160,9 @@ func syncReservedName(part string) bool {
 	}
 	return false
 }
+
+// SetContextSyncScope labels shared notes in session context. A replica may
+// be offline or another instance may have advanced its conflict journal.
+func (v *Vault) SetContextSyncScope(scope SyncScope) {
+	v.contextSyncScope.Store(&scope)
+}

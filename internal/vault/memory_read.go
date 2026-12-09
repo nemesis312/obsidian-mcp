@@ -48,12 +48,13 @@ type ContextRequest struct {
 // first 200 bytes of the body), or a lesson's text (a correction is kept to
 // 500 bytes in the index).
 type ContextItem struct {
-	Path    string `json:"path"`
-	Title   string `json:"title"`
-	Type    string `json:"type,omitempty"`
-	Status  string `json:"status,omitempty"`
-	Date    string `json:"date,omitempty"`
-	Summary string `json:"summary,omitempty"`
+	Path                string `json:"path"`
+	Title               string `json:"title"`
+	Type                string `json:"type,omitempty"`
+	Status              string `json:"status,omitempty"`
+	Date                string `json:"date,omitempty"`
+	Summary             string `json:"summary,omitempty"`
+	SharedPendingReview bool   `json:"shared_pending_review,omitempty"`
 }
 
 // ContextSection is one section. Total counts every note that belongs in it
@@ -143,6 +144,15 @@ func (v *Vault) SessionContext(ctx context.Context, r ContextRequest) (ContextRe
 		return ContextResult{}, err
 	}
 	fillBudget(&res, secs, budget)
+	if scope := v.contextSyncScope.Load(); scope != nil {
+		for _, section := range res.Sections {
+			for i := range section.Items {
+				item := &section.Items[i]
+				item.SharedPendingReview = scope.AllowsMarkdown(item.Path, 0o644)
+			}
+		}
+		res.Notes = append(res.Notes, "Shared items marked shared_pending_review may have unresolved variants. Check memory_conflicts before relying on them as authoritative.")
+	}
 
 	if p := memory.ProjectIndexPath(v.contextRoot(), project); indexHas(ix, p) {
 		res.IndexPath = p

@@ -109,6 +109,12 @@ func (p *GitProvider) begin(ctx context.Context) (context.Context, func(), error
 	}
 }
 
+// ValidCredentialHelper validates an explicit helper without invoking Git.
+func ValidCredentialHelper(remote, helper string) bool {
+	protocol, _, _ := strings.Cut(remote, ":")
+	return validHelper(protocol, helper)
+}
+
 func validHelper(protocol, helper string) bool {
 	if helper == "" {
 		return true
