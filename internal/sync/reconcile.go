@@ -107,7 +107,11 @@ func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syn
 		}
 		ready := unresolved && prior.Resolution != nil &&
 			equalVariants(prior.Local, variants(loc, id)) && equalVariants(prior.Remote, variants(rem, id))
-		if unresolved && !ready {
+		// The owner settled a path review by moving the local note to the
+		// remote path. Reconcile it again; this can still record a conflict.
+		reviewedMove := unresolved && !ready && prior.Reason == moveNeedsReview &&
+			l != nil && r != nil && l.Path == r.Path
+		if unresolved && !ready && !reviewedMove {
 			record(prior.Reason)
 			continue
 		}
@@ -155,7 +159,7 @@ func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syn
 		// An inbound move could break references outside the shared scope.
 		// Let the owner perform the local move without scanning private notes.
 		if target != nil && l != nil && target.Path != l.Path {
-			record("move needs link or path review")
+			record(moveNeedsReview)
 			continue
 		}
 		if !sameVersion(target, r) {
@@ -166,10 +170,11 @@ func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syn
 				remoteByPath[target.Path] = target.Note
 			}
 		}
-		if ready || !sameVersion(target, l) || !sameVersion(target, base) {
+		applies := ready || !sameVersion(target, l) || !sameVersion(target, base)
+		if applies {
 			out.operations = append(out.operations, operation{Identity: id, Before: l, After: target})
 		}
-		if ready {
+		if ready || reviewedMove && applies {
 			out.conflicts[conflictID] = prior // clear only after acknowledged apply
 		}
 	}
@@ -180,6 +185,9 @@ func reconcileSnapshots(state *checkpoint, local, remote []Note, tip Commit) syn
 	slices.SortFunc(out.remote, func(a, b Note) int { return strings.Compare(a.Path, b.Path) })
 	return out
 }
+
+// moveNeedsReview marks an inbound move left for the owner to perform locally.
+const moveNeedsReview = "move needs link or path review"
 
 func reconcileVersion(base, local, remote *Version) (*Version, string) {
 	if local != nil && remote != nil && !compatibleIdentity(base, local, remote) {
