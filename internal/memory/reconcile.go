@@ -3,9 +3,11 @@ package memory
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nemesis312/obsidian-mcp/v2/internal/markdown"
@@ -166,6 +168,10 @@ func mergeMetadata(base, local, remote noteParts) (string, error) {
 		case reflect.DeepEqual(b, l):
 			chosen = r
 		default:
+			if stamp, ok := mergeTimestamp(key, l, r); ok {
+				chosen = stamp
+				break
+			}
 			list, ok := mergeMetadataList(key, b, l, r)
 			if !ok {
 				return "", ErrReconcileConflict
@@ -185,6 +191,49 @@ func mergeMetadata(base, local, remote noteParts) (string, error) {
 		return "", ErrReconcileConflict
 	}
 	return header, nil
+}
+
+// mergeTimestamp settles the server-managed stamps when both sides changed
+// them: created keeps the earliest instant and updated the latest. Ties use
+// the smaller text, so the result does not depend on which side is local.
+// A missing or unparseable stamp still conflicts.
+func mergeTimestamp(key string, local, remote metadataValue) (metadataValue, bool) {
+	if key != "created" && key != "updated" {
+		return metadataValue{}, false
+	}
+	lt, lOK := timestampValue(local)
+	rt, rOK := timestampValue(remote)
+	if !lOK || !rOK {
+		return metadataValue{}, false
+	}
+	switch {
+	case lt.Equal(rt):
+		if fmt.Sprint(remote.value) < fmt.Sprint(local.value) {
+			return remote, true
+		}
+		return local, true
+	case (key == "created") == rt.Before(lt):
+		return remote, true
+	default:
+		return local, true
+	}
+}
+
+func timestampValue(value metadataValue) (time.Time, bool) {
+	if !value.present {
+		return time.Time{}, false
+	}
+	switch v := value.value.(type) {
+	case time.Time:
+		return v, true
+	case string:
+		for _, layout := range []string{TimeLayout, time.RFC3339} {
+			if t, err := time.Parse(layout, v); err == nil {
+				return t, true
+			}
+		}
+	}
+	return time.Time{}, false
 }
 
 func mergeMetadataList(key string, base, local, remote metadataValue) ([]string, bool) {
