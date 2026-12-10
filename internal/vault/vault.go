@@ -17,7 +17,8 @@ type Vault struct {
 	rawRoot  string // absolute root as given, before resolving symlinks
 	security *SecurityLayer
 	// guard serializes writes to this vault across goroutines and processes.
-	guard *writeGuard
+	guard            *writeGuard
+	contextSyncScope atomic.Pointer[SyncScope]
 
 	// The link index is built lazily on the first graph call. idx is nil
 	// until a Build succeeds; writers update it only once it exists. idxMu

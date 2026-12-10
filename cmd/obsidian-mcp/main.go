@@ -8,11 +8,13 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
+	memorysync "github.com/nemesis312/obsidian-mcp/v2/internal/sync"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/tools"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/update"
 	"github.com/nemesis312/obsidian-mcp/v2/internal/vault"
@@ -50,6 +52,8 @@ type config struct {
 	// MemoryRoot is the normalized vault-relative memory root ("memory" when
 	// none is set). It is checked against ReadOnly here and again by vault.New.
 	MemoryRoot string
+	// Sync is nil unless explicitly enabled by trusted startup settings.
+	Sync *syncConfig
 }
 
 // parseConfig reads args (without the program name) and the environment
@@ -67,6 +71,7 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 	checkUpdateFlag := fs.Bool("check-update", false, "Print the version, ask GitHub for the latest release once, and exit (the only network request this program makes besides get_server_version check_latest)")
 	roFlag := fs.String("readonly-folders", "", "Comma-separated vault-relative folders no write tool may change (env "+envReadOnlyFolders+")")
 	memFlag := fs.String("memory-root", "", "Vault-relative folder that holds memories (env "+envMemoryRoot+")")
+	syncOptions := addSyncFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fs.SetOutput(os.Stderr)
@@ -107,6 +112,18 @@ func parseConfig(args []string, getenv func(string) string) (config, error) {
 		return config{}, err
 	}
 	cfg.ReadOnly = clean
+	cfg.Sync, err = syncOptions.config(getenv)
+	if err != nil {
+		return config{}, err
+	}
+	if cfg.Sync != nil {
+		if cfg.Vault == "" {
+			cfg.Vault = getenv("OBSIDIAN_VAULT_PATH")
+		}
+		if !filepath.IsAbs(cfg.Vault) || strings.HasPrefix(cfg.Vault, `\\`) || strings.HasPrefix(cfg.Vault, "//") {
+			return config{}, errors.New("sync: --vault or OBSIDIAN_VAULT_PATH must explicitly name a local vault with an absolute path")
+		}
+	}
 	return cfg, nil
 }
 
@@ -167,9 +184,20 @@ func newMCPServer(info update.Info) *server.MCPServer {
 // context, Listen then returns context.Canceled, and shutdownError treats that
 // as a clean exit. Stdin EOF makes Listen return nil. stdout carries only
 // JSON-RPC.
-func serveStdio(s *server.MCPServer) error {
+func serveStdio(s *server.MCPServer, worker *memorysync.Worker) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	if worker != nil {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			worker.Run(ctx)
+		}()
+		defer func() {
+			stop()
+			<-done
+		}()
+	}
 	return shutdownError(server.NewStdioServer(s).Listen(ctx, os.Stdin, tools.HintRemovedTools(os.Stdout)))
 }
 
@@ -222,6 +250,24 @@ func main() {
 		os.Exit(1)
 	}
 
+	var worker *memorysync.Worker
+	if cfg.Sync != nil {
+		if err := v.ValidateSyncScope(cfg.Sync.Scope); err != nil {
+			fmt.Fprintf(os.Stderr, "obsidian-mcp: %v\n", err)
+			os.Exit(1)
+		}
+		worker, err = memorysync.NewWorker(v, memorysync.WorkerConfig{
+			Remote: cfg.Sync.Repo, Branch: cfg.Sync.Branch, Scope: cfg.Sync.Scope, Interval: cfg.Sync.Interval,
+			Jitter: cfg.Sync.Jitter, CredentialHelper: cfg.Sync.CredentialHelper,
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync state could not be initialized")
+			os.Exit(1)
+		}
+		v.SetContextSyncScope(cfg.Sync.Scope)
+		fmt.Fprintln(os.Stderr, "obsidian-mcp: shared sync configuration validated and worker enabled")
+	}
+
 	fmt.Fprintf(os.Stderr, "obsidian-mcp: using vault at %s\n", v.Root())
 	for _, line := range startupLines(v) {
 		fmt.Fprintln(os.Stderr, line)
@@ -237,9 +283,10 @@ func main() {
 
 	// 4. Register every tool (the set of tools lives in the tools package)
 	tools.RegisterAll(s, v)
+	tools.RegisterSharedSync(s, v, worker)
 
 	// 5. Serve via stdio
-	if err := serveStdio(s); err != nil {
+	if err := serveStdio(s, worker); err != nil {
 		fmt.Fprintf(os.Stderr, "obsidian-mcp: server error: %v\n", err)
 		os.Exit(1)
 	}

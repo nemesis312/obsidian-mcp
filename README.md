@@ -104,6 +104,10 @@ Add to your MCP client configuration (e.g., Claude Desktop):
 }
 ```
 
+## Shared Memory Sync (v2.1)
+
+Use an explicitly selected folder in a dedicated shared vault to synchronize Markdown through a private Git branch. Sync is disabled on existing configurations and runs only while the opted-in stdio instance is open. The worker compares exact contents, retains unresolved variants for review, and keeps personal notes and the local journal outside the shared snapshot. The [installation guide](INSTALLATION.md#shared-memory-sync-v21) covers SSH/HTTPS setup, backups and the four optional sync tools.
+
 ## Available Tools
 
 ### Addressing, versions and errors

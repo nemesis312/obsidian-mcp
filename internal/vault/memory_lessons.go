@@ -67,6 +67,9 @@ func (v *Vault) MaterializeLessons(ctx context.Context, project string, maxLesso
 		return res, errInvalid
 	}
 	res.Path = rel
+	if scope := v.contextSyncScope.Load(); scope != nil && scope.AllowsMarkdown(rel, 0o644) {
+		return res, errors.New("sync: shared lessons are derived by the sync worker from shared notes")
+	}
 	// Refused before any lock or file system call; checked again by the
 	// write itself under the guard.
 	if err := v.checkWritable(rel); err != nil {

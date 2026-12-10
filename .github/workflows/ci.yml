@@ -86,8 +86,8 @@ jobs:
           version: "~> v2"
           args: check
 
-  # Builds the release binary the way goreleaser does (-trimpath, ldflags) and
-  # checks it runs. Nothing is published.
+  # Build the production archive matrix without creating a tag or publishing.
+  # Verify the artifact manifest and run the native Linux binary.
   goreleaser-snapshot:
     runs-on: ubuntu-latest
     steps:
@@ -102,11 +102,14 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: build --snapshot --clean --single-target --skip=before
+          args: release --snapshot --clean
+      - name: Verify archive checksums
+        working-directory: dist
+        run: sha256sum --check checksums.txt
       - name: Run the snapshot binary
         run: |
           set -euo pipefail
-          bin="$(find dist -type f -name obsidian-mcp -perm -u+x | head -n 1)"
+          bin="$(find dist -type f -path '*linux_amd64*/obsidian-mcp' -perm -u+x -print -quit)"
           test -n "$bin"
           "$bin" --version | tee version.txt
           grep -q '^obsidian-mcp v' version.txt
